@@ -1074,12 +1074,32 @@ fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
     send(&mut tab, InputEvent::mouse(MouseButton::Left, true, at), at);
     send(&mut tab, InputEvent::mouse(MouseButton::Left, false, at), at);
     // This is the answer that the renderer sends after the quick click has already ended.
-    let strand = StrandLook { at: StrandAt { number: 0, along: 0.5 }, position: Vec3::Y, pose: Affine3A::IDENTITY };
-    tab.supply_strand_pick(view, strand);
+    let strand = StrandLook { at: StrandAt { number: 0, along: 0.5 }, position: Vec3::Y, pose: Affine3A::IDENTITY, root_pose: Affine3A::IDENTITY };
+    tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
     assert!(tab.is_unsaved(), "the viewport did not cut the selected strand");
     let undo = Event { time: 0.0, event: InputEvent::key(Key::Z, true), modifiers: Modifiers { control: true, ..Modifiers::default() }, mouse: at };
     tab.event(&mut event_ctx(), &undo, WINDOW);
     assert!(!tab.is_unsaved(), "Undo did not restore the groom");
+
+    // Alt over hair edits the region; an Alt drag that starts beside it still steers the camera.
+    let alt = |event, mouse| Event { time: 0.0, event, modifiers: Modifiers { alt: true, ..Modifiers::default() }, mouse };
+    let there = at + Vec2::new(42.0, 12.0);
+    let camera = tab.stage.camera.clone();
+    let start = alt(InputEvent::mouse(MouseButton::Left, true, at), at);
+    let drag = alt(InputEvent::Pointer(horizon_input::Pointer::mouse(horizon_input::Phase::Move, there, MouseButton::Left)), there);
+    let release = alt(InputEvent::mouse(MouseButton::Left, false, there), there);
+    tab.event(&mut event_ctx(), &start, WINDOW);
+    tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
+    assert_eq!(tab.stage.camera, camera);
+    tab.event(&mut event_ctx(), &release, WINDOW);
+    tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
+    assert_eq!(tab.stage.camera, camera);
+    tab.event(&mut event_ctx(), &start, WINDOW);
+    tab.event(&mut event_ctx(), &drag, WINDOW);
+    tab.event(&mut event_ctx(), &release, WINDOW);
+    tab.supply_strand_pick(&mut event_ctx(), view, None);
+    assert_ne!(tab.stage.camera.angles, camera.angles);
+    assert!(!tab.stage.is_held());
 }
 
 #[test]

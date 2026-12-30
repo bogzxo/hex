@@ -10,9 +10,10 @@ use std::time::Instant;
 
 use glam::{Affine3A, Vec3};
 use horizon::assets3d::AssetPath;
+use horizon::assets3d::thumbnails::shrink;
 use horizon::components3d::{GarmentFile, Hair3D};
 use horizon::graphics::{Filter, Image};
-use horizon::hair3d::{HairEdit, HairHint, HairHintMark, HairTool};
+use horizon::hair3d::{HairEdit, HairHint, HairHintMark, HairRegionRoot, HairTool};
 use horizon::render3d::StrandAt;
 use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, HeadField, LONGEST};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles};
@@ -64,14 +65,14 @@ const FALLOFFS: [f64; 2] = [0.0, 1.0];
 const LARGER: f32 = 1.2;
 
 const TOOLS: [(HairTool, &str, &str, Icon); 9] = [
-    (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length.", Icon::BRUSH),
+    (HairTool::Comb, "Comb", "Turns hair along the drag. Keep length locks the guide lengths.", Icon::BRUSH),
     (HairTool::Cut, "Cut", "Shortens the guides that cross the brush.", Icon::SPLIT),
-    (HairTool::Grow, "Grow", "Lengthens the hair under the brush along its guide.", Icon::ADD),
+    (HairTool::Grow, "Grow", "Lengthens the hair along its guide. Hold Ctrl to shorten it gradually.", Icon::ADD),
     (HairTool::Thicken, "Thicken", "Increases the density of hair at the roots. Hold Ctrl to thin it.", Icon::LAYERS),
     (HairTool::ThinOut, "Thin Out", "Reduces density at the roots. Hold Ctrl to thicken it.", Icon::DASH),
-    (HairTool::Clump, "Clump", "Paint how strongly the strands gather together. Hold Ctrl to reduce it.", Icon::GROUP),
-    (HairTool::Wave, "Wave", "Paint longer bends into the strands. Hold Ctrl to reduce them.", Icon::PATH),
-    (HairTool::Frizz, "Frizz", "Paint small irregular bends. Hold Ctrl to reduce them.", Icon::PARTICLES),
+    (HairTool::Clump, "Clump", "Paint how strongly the strands gather together. Hold Ctrl to reduce the painted amount.", Icon::GROUP),
+    (HairTool::Wave, "Wave", "Paint longer bends into the strands. Hold Ctrl to reduce the painted amount.", Icon::PATH),
+    (HairTool::Frizz, "Frizz", "Paint small irregular bends. Hold Ctrl to reduce the painted amount.", Icon::PARTICLES),
     (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush.", Icon::PATH),
 ];
 
@@ -79,6 +80,7 @@ const TOOLS: [(HairTool, &str, &str, Icon); 9] = [
 struct Held {
     tool: HairTool,
     reverse: bool,
+    root: Option<u32>,
     last: Vec3,
     ahead: Vec3,
     pose: Affine3A,
@@ -87,6 +89,7 @@ struct Held {
 #[derive(Clone, Copy)]
 struct Over {
     place: Vec3,
+    root: Option<u32>,
     ahead: Vec3,
     pose: Affine3A,
 }
@@ -101,7 +104,7 @@ struct RegionDrag {
     region: HairRegion,
     plane: Vec3,
     ahead: Vec3,
-    last: f32,
+    length: f32,
 }
 
 /// What a thread reads: the hair, and the fingerprint of its file.
@@ -167,11 +170,15 @@ pub(super) struct HairPage {
     held: Option<Held>,
     region: Option<HairRegion>,
     region_drag: Option<RegionDrag>,
+    region_number: Option<(HairRegion, bool)>,
     uses_handles: bool,
     handle_strand: Option<u32>,
     handle_index: Option<usize>,
     handle_drag: Option<HandleDrag>,
     view_stats: (u32, Option<u32>),
+    timing: Option<f32>,
+    stats_at: Option<Instant>,
+    stats_revision: u64,
     hint_style: Option<Arc<HairStyle>>,
     hints: [Vec<HairHintMark>; 3],
     shown_hint: Option<usize>,
@@ -240,6 +247,7 @@ impl HairPage {
         self.hints = Default::default();
         self.shown_hint = None;
         self.region_drag = None;
+        self.region_number = None;
         self.handle_drag = None;
         self.handle_strand = None;
         self.handle_index = None;
@@ -359,7 +367,7 @@ impl HairPage {
                 Err(_) => self.say("The clothing check stopped before it finished", true),
             }
         }
-        if self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some() {
+        if self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some() || self.region_number.is_some() {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -428,19 +436,23 @@ impl HairPage {
 
     fn choose_region(&mut self, region: HairRegion) {
         if self.region != Some(region) {
+            self.finish_number(true);
             self.region = Some(region);
             self.revision += 1;
         }
     }
 
     fn adjust_region(&mut self, length: Option<f32>, density: Option<f32>) {
-        self.let_go(true);
-        if let Some((open, region)) = self.open.as_mut().zip(self.region) {
+        let Some(region) = self.region else { return };
+        let number = (region, length.is_some());
+        if self.region_number != Some(number) {
+            self.let_go(true);
+            self.region_number = Some(number);
+        }
+        if let Some(open) = &mut self.open {
             let field = if length.is_some() { "Length" } else { "Density" };
             open.edit.begin_named_stroke(format!("{field} in {}", REGION_NAMES[region as usize]));
-            let changed = open.edit.set_region(region, length, density);
-            open.edit.end_stroke();
-            self.revision += u64::from(changed);
+            self.revision += u64::from(open.edit.set_region(region, length, density));
         }
     }
 
@@ -449,7 +461,7 @@ impl HairPage {
         let (strands, time) = self.view_stats;
         let mut text = format!("{strands} strands drawn");
         if let Some(tenths) = time {
-            text.push_str(&format!(" ? {:.1} ms GPU", tenths as f32 / 10.0));
+            text.push_str(&format!(" \u{b7} {:.1} ms GPU", tenths as f32 / 10.0));
         }
         Some(text)
     }
@@ -501,36 +513,44 @@ impl HairPage {
 
     fn over_at(&self, look: &Look, tool: HairTool) -> Option<Over> {
         let open = self.open.as_ref()?;
-        let (place, pose) = if look.pick_strands {
+        let (place, pose, root) = if look.pick_strands {
             let hit = look.strand?;
-            let place = if matches!(tool, HairTool::Thicken | HairTool::ThinOut) {
-                open.edit.strand_root(hit.at.number)?
+            if matches!(tool, HairTool::Thicken | HairTool::ThinOut) {
+                let (guide, place) = open.edit.strand_root_of(hit.at.number)?;
+                (place, hit.root_pose, Some(guide))
             } else {
-                open.edit.guide_at_strand(hit.at.number, hit.at.along)?.place
-            };
-            // Use the skin's axes and anchor it at the pixel that was under the pointer.
-            let mut pose = hit.pose;
-            pose.translation = (hit.position - pose.transform_vector3(place)).into();
-            (place, pose)
+                let place = open.edit.guide_at_strand(hit.at.number, hit.at.along)?.place;
+                // The visible strand can be offset from its guide by clumping or its pose.
+                let mut pose = hit.pose;
+                pose.translation = (hit.position - pose.transform_vector3(place)).into();
+                (place, pose, None)
+            }
         } else {
             let back = look.model.inverse();
             let picked = open.edit.pick(back.transform_point3(look.ray.0), back.transform_vector3(look.ray.1))?;
-            (picked.place, look.model)
+            if matches!(tool, HairTool::Thicken | HairTool::ThinOut) {
+                let place = open.edit.style().places[picked.guide as usize * open.edit.groom().points as usize];
+                (place, look.model, Some(picked.guide))
+            } else {
+                (picked.place, look.model, None)
+            }
         };
         let ahead = pose.inverse().transform_vector3(look.ahead).normalize_or(Vec3::NEG_Z);
-        Some(Over { place, ahead, pose })
+        Some(Over { place, ahead, pose, root })
     }
 
-    fn go_to(&mut self, place: Vec3) {
+    fn go_to(&mut self, over: Over) {
         let (Some(held), Some(open)) = (&mut self.held, &mut self.open) else { return };
-        open.edit.stroke_with_reverse(held.tool, &self.brush, held.last, place, held.reverse);
-        held.last = place;
-        self.revision += 1;
+        let jumps = over.root.is_some() && over.root != held.root && held.last.distance(over.place) > self.brush.radius * 0.5;
+        if !jumps {
+            self.revision += u64::from(open.edit.stroke_with_reverse(held.tool, &self.brush, held.last, over.place, held.reverse));
+        }
+        (held.last, held.root) = (over.place, over.root);
     }
 
     /// The ring of the brush in the world, facing the camera.
     fn rings(&self, theme: &Theme) -> Vec<Shape> {
-        let Some(Over { place: middle, ahead, pose }) = self.over else { return vec![] };
+        let Some(Over { place: middle, ahead, pose, .. }) = self.over else { return vec![] };
         let (x, y) = ahead.any_orthonormal_pair();
         let ink = if self.held.as_ref().map_or(self.tool, |held| held.tool) == HairTool::Cut { theme.danger } else { theme.accent };
         let ring = |is_mirrored| {
@@ -765,7 +785,7 @@ impl PageModel for HairPage {
                         ListLine {
                             name: REGION_NAMES[region as usize].to_owned(),
                             is_quiet: amounts.is_none(),
-                            says: amounts.map(|(length, density)| (format!("{length:.1}?  {density:.1}?"), Tone::Neutral)).into_iter().collect(),
+                            says: amounts.map(|(length, density)| (format!("{length:.1}\u{d7}  {density:.1}\u{d7}"), Tone::Neutral)).into_iter().collect(),
                             ..ListLine::default()
                         }
                     }).collect::<Vec<_>>();
@@ -793,6 +813,7 @@ impl PageModel for HairPage {
                 self.choose_tool(index);
             }
             Said::Chose(Some(step)) if part == HISTORY => {
+                self.finish_number(true);
                 self.let_go(false);
                 if self.open.as_mut().is_some_and(|open| open.edit.go_to_history(step)) {
                     self.shows_saved = false;
@@ -812,6 +833,7 @@ impl PageModel for HairPage {
                 self.revision += 1;
             }
             Said::Details(DetailsEvent::Pressed(id)) => self.use_hint(&id),
+            Said::Details(DetailsEvent::Entered(id) | DetailsEvent::Left(id)) if id == LENGTH || id == DENSITY => self.finish_number(true),
             Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
             Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
             Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
@@ -903,9 +925,9 @@ impl PageModel for HairPage {
             (.., HairTool::Grow) => "Drag over the hair to grow it. [ and ] change the radius.",
             (.., HairTool::Thicken) => "Drag across the roots to thicken them. Ctrl thins them.",
             (.., HairTool::ThinOut) => "Drag across the roots to thin them. Ctrl thickens them.",
-            (.., HairTool::Frizz) => "Paint small irregular bends. Hold Ctrl to reduce them.",
-            (.., HairTool::Wave) => "Paint longer bends into the strands. Hold Ctrl to reduce them.",
-            (.., HairTool::Clump) => "Paint how strongly the strands gather together. Hold Ctrl to reduce it.",
+            (.., HairTool::Frizz) => "Paint small irregular bends. Hold Ctrl to reduce the painted amount.",
+            (.., HairTool::Wave) => "Paint longer bends into the strands. Hold Ctrl to reduce the painted amount.",
+            (.., HairTool::Clump) => "Paint how strongly the strands gather together. Hold Ctrl to reduce the painted amount.",
         };
         (says.into(), false)
     }
@@ -931,6 +953,7 @@ impl PageModel for HairPage {
         if self.saving.is_some() {
             return;
         }
+        self.finish_number(true);
         self.let_go(false);
         let is_done = self.open.as_mut().is_some_and(|open| if redo { open.edit.redo() } else { open.edit.undo() });
         if !is_done {
@@ -1040,15 +1063,17 @@ impl PageModel for HairPage {
 
     fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
         if self.shows_saved { return false; }
+        self.finish_number(true);
         if held.alt {
             let Some(hit) = look.strand else { return false };
             let Some(region) = self.open.as_ref().and_then(|open| open.edit.strand_region(hit.at.number)) else { return false };
+            let Some((length, _)) = self.open.as_ref().and_then(|open| open.edit.region_amounts(region)) else { return false };
             self.choose_region(region);
             if let Some(open) = &mut self.open {
                 open.edit.begin_named_stroke(format!("Length in {}", REGION_NAMES[region as usize]));
             }
             self.over = None;
-            self.region_drag = Some(RegionDrag { region, plane: hit.position, ahead: look.ahead, last: hit.position.y });
+            self.region_drag = Some(RegionDrag { region, plane: hit.position, ahead: look.ahead, length });
             return true;
         }
         if self.uses_handles {
@@ -1056,16 +1081,16 @@ impl PageModel for HairPage {
         }
         let tool = if held.shift { HairTool::Smooth } else { self.tool };
         self.over = self.over_at(look, tool);
-        let Some(Over { place: last, ahead, pose }) = self.over else { return false };
+        let Some(over) = self.over else { return false };
         self.said = None;
         if let Some(open) = &mut self.open {
             let name = look.strand.and_then(|hit| open.edit.strand_region(hit.at.number))
                 .map(|region| format!("{} {}", tool.name(), REGION_NAMES[region as usize]));
             open.edit.begin_named_stroke(name.unwrap_or_else(|| tool.name().into()));
         }
-        self.held = Some(Held { tool, reverse: held.control, last, ahead, pose });
-        // Combing needs a way to go, and the others begin at once.
-        self.go_to(last);
+        let Over { place: last, ahead, pose, root } = over;
+        self.held = Some(Held { tool, reverse: held.control, last, ahead, pose, root });
+        self.go_to(over);
         true
     }
 
@@ -1080,14 +1105,12 @@ impl PageModel for HairPage {
             }
             return;
         }
-        if let Some(drag) = &mut self.region_drag {
+        if let Some(drag) = &self.region_drag {
             if let Some(open) = &mut self.open
                 && let Some(point) = plane_meets(look.ray, drag.plane, drag.ahead)
-                && let Some((length, _)) = open.edit.region_amounts(drag.region)
             {
-                let length = length + (point.y - drag.last) * 4.0;
+                let length = drag.length + (point.y - drag.plane.y) * 4.0;
                 self.revision += u64::from(open.edit.set_region(drag.region, Some(length), None));
-                drag.last = point.y;
             }
             return;
         }
@@ -1098,10 +1121,14 @@ impl PageModel for HairPage {
         let over = if let Some(over) = self.over_at(look, held.tool) {
             over
         } else {
+            if held.root.is_some() {
+                self.over = None;
+                return;
+            }
             let Some(place) = plane_meets(ray, held.last, held.ahead) else { return };
-            Over { place, ahead: held.ahead, pose }
+            Over { place, ahead: held.ahead, pose, root: None }
         };
-        self.go_to(over.place);
+        self.go_to(over);
         if let Some(held) = &mut self.held {
             (held.pose, held.ahead) = (over.pose, over.ahead);
         }
@@ -1110,7 +1137,8 @@ impl PageModel for HairPage {
 
     /// The stroke is one step of Undo.
     fn let_go(&mut self, keeps: bool) {
-        let was_held = self.held.take().is_some() | self.region_drag.take().is_some() | self.handle_drag.take().is_some();
+        let was_held = self.held.take().is_some() | self.region_drag.take().is_some() | self.handle_drag.take().is_some()
+            | self.region_number.take().is_some();
         let Some(open) = self.open.as_mut().filter(|_| was_held) else { return };
         if keeps {
             open.edit.end_stroke();
@@ -1122,6 +1150,12 @@ impl PageModel for HairPage {
             open.edit.cancel_stroke();
         }
         self.revision += 1;
+    }
+
+    fn finish_number(&mut self, keeps: bool) {
+        if self.region_number.is_some() {
+            self.let_go(keeps);
+        }
     }
 
     fn key(&mut self, key: Key, held: Modifiers) -> bool {
@@ -1155,15 +1189,27 @@ impl PageModel for HairPage {
             return None;
         }
         let tool = self.held.as_ref().map_or(self.tool, |held| held.tool);
-        Some(format!("{} ? {:.1} cm ? {:.0}%", tool.name(), self.brush.radius * 100.0, self.brush.strength * 100.0))
+        Some(format!("{} \u{b7} {:.1} cm \u{b7} {:.0}%", tool.name(), self.brush.radius * 100.0, self.brush.strength * 100.0))
     }
 
-    fn hair_view_stats(&mut self, strands: u32, gpu_ms: Option<f32>) {
-        let stats = (strands, gpu_ms.filter(|ms| ms.is_finite() && *ms >= 0.0).map(|ms| (ms * 10.0).round() as u32));
-        if stats != self.view_stats {
-            self.view_stats = stats;
-            self.revision += 1;
+    fn hair_view_stats(&mut self, now: Instant, strands: u32, gpu_ms: Option<f32>) -> bool {
+        let count_changed = self.view_stats.0 != strands;
+        let sample = gpu_ms.filter(|ms| ms.is_finite() && *ms >= 0.0);
+        self.timing = sample.map(|ms| self.timing.map_or(ms, |mean| mean + (ms - mean) * 0.2));
+        let is_due = self.stats_at.is_none_or(|at| now.saturating_duration_since(at).as_millis() >= 500);
+        if count_changed || is_due {
+            let next = (strands, self.timing.map(|ms| (ms * 10.0).round() as u32));
+            if next != self.view_stats {
+                self.view_stats = next;
+                self.stats_revision += 1;
+            }
+            self.stats_at = Some(now);
         }
+        count_changed
+    }
+
+    fn panel_revision(&self) -> u64 {
+        self.stats_revision
     }
 
     fn guide_handles(&self) -> Vec<GuideHandle> {
@@ -1175,7 +1221,7 @@ impl PageModel for HairPage {
         self.handle_drag.as_ref().map(|drag| drag.chosen.strand)
     }
 
-    fn region_roots(&self) -> Vec<(StrandAt, Vec3)> {
+    fn region_roots(&self) -> Vec<HairRegionRoot> {
         self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_roots(region))
     }
 
@@ -1205,7 +1251,7 @@ impl PageModel for HairPage {
         let (send, results) = channel();
         let started = std::thread::Builder::new().name("hair reference".into()).spawn(move || {
             let result = Image::load(&file, Filter::Linear).map_err(|error| format!("Can't read {name}: {error}"))
-                .map(|image| (name, image));
+                .map(|image| (name, shrink(&image, 480)));
             let _ = send.send(result);
         });
         match started {
@@ -1219,8 +1265,8 @@ impl PageModel for HairPage {
         true
     }
 
-    fn reference(&self) -> Option<&Image> {
-        self.reference.as_ref().map(|(_, image)| image)
+    fn reference(&self) -> Option<(&str, &Image)> {
+        self.reference.as_ref().map(|(name, image)| (name.as_str(), image))
     }
 
     fn shapes(&self, theme: &Theme, _: &Affine3A) -> Vec<Shape> {
@@ -1345,7 +1391,7 @@ mod tests {
         assert!(rest.distance(position) > page.brush.radius);
         let look = Look {
             ray, ahead: ray.1, model: Affine3A::IDENTITY, pick_strands: true,
-            strand: Some(StrandLook { at: StrandAt { number, along }, position, pose: bones[head] }),
+            strand: Some(StrandLook { at: StrandAt { number, along }, position, pose: bones[head], root_pose: bones[head] }),
             handle: None,
             held_pose: None,
         };
@@ -1354,6 +1400,39 @@ mod tests {
         let ring = page.over.unwrap().pose.transform_point3(got);
         assert_eq!(got, guide.place);
         assert!(ring.distance(position) < 1.0e-6);
+    }
+
+    #[test]
+    fn density_ring_follows_the_posed_root_and_a_jump_does_not_paint_between_roots() {
+        use super::super::page::StrandLook;
+        let (_, mut page, ..) = page("density-root");
+        assert!(page.choose_tool(3));
+        let edit = &page.open.as_ref().unwrap().edit;
+        let rest = edit.strand_root(0).unwrap();
+        let other = (1..edit.groom().strands()).find(|&strand| {
+            edit.strand_root(strand).is_some_and(|root| root.distance(rest) > page.brush.radius)
+        }).unwrap();
+        let before = edit.style().marks.clone();
+        let root_pose = Affine3A::from_translation(Vec3::new(0.17, 0.0, 0.10));
+        let position = Vec3::new(0.4, 1.4, 0.2);
+        let mut look = Look {
+            ray: (position + Vec3::Z, Vec3::NEG_Z),
+            ahead: Vec3::NEG_Z,
+            model: Affine3A::IDENTITY,
+            pick_strands: true,
+            strand: Some(StrandLook { at: StrandAt { number: 0, along: 0.8 }, position, pose: Affine3A::IDENTITY, root_pose }),
+            handle: None,
+            held_pose: None,
+        };
+        assert!(page.grab(&look, Modifiers::default()));
+        let over = page.over.unwrap();
+        assert_eq!(over.pose.transform_point3(over.place), root_pose.transform_point3(rest));
+        assert!(over.pose.transform_point3(over.place).distance(position) > page.brush.radius);
+        look.strand.as_mut().unwrap().at.number = other;
+        page.drag(&look);
+        page.let_go(true);
+        assert_eq!(page.style().unwrap().marks, before);
+        assert_eq!(page.steps(), [false, false]);
     }
 
     #[test]
@@ -1423,9 +1502,14 @@ mod tests {
     #[test]
     fn hair_stats_use_the_drawn_count_and_the_measured_gpu_time() {
         let (_, mut page, ..) = page("view-stats");
-        page.hair_view_stats(2480, Some(1.94));
-        assert_eq!(page.view_stats_text().as_deref(), Some("2480 strands drawn ? 1.9 ms GPU"));
-        page.hair_view_stats(2500, None);
+        let now = Instant::now();
+        let revision = page.revision();
+        assert!(page.hair_view_stats(now, 2480, Some(1.94)));
+        assert!(!page.hair_view_stats(now, 2480, Some(2.04)));
+        assert!(!page.hair_view_stats(now + Duration::from_millis(500), 2480, Some(1.94)));
+        assert_eq!(page.revision(), revision);
+        assert_eq!(page.view_stats_text().as_deref(), Some("2480 strands drawn \u{b7} 1.9 ms GPU"));
+        assert!(page.hair_view_stats(now, 2500, None));
         assert_eq!(page.view_stats_text().as_deref(), Some("2500 strands drawn"));
     }
 
@@ -1444,6 +1528,23 @@ mod tests {
     }
 
     #[test]
+    fn region_number_changes_share_one_undo_step_and_recover_from_zero() {
+        let (_, mut page, ..) = page("region-number");
+        let region = page.open.as_ref().unwrap().edit.strand_region(0).unwrap();
+        page.choose_region(region);
+        let original = page.style().unwrap().marks.clone();
+        let number = |page: &mut HairPage, value| page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Number(LENGTH.into(), value)));
+        number(&mut page, 0.0);
+        number(&mut page, 0.4);
+        number(&mut page, 0.8);
+        page.finish_number(true);
+        assert_eq!(page.open.as_ref().unwrap().edit.history_position(), 1);
+        page.history(false);
+        assert_eq!(page.style().unwrap().marks, original);
+        assert!(!page.is_changed());
+    }
+
+    #[test]
     fn a_drag_on_a_posed_strand_edits_its_whole_region_once() {
         use super::super::page::StrandLook;
         let (_, mut page, ..) = page("region");
@@ -1455,7 +1556,7 @@ mod tests {
             ahead: Vec3::NEG_Z,
             model: Affine3A::IDENTITY,
             pick_strands: true,
-            strand: Some(StrandLook { at: StrandAt { number: 0, along: 0.4 }, position, pose: Affine3A::IDENTITY }),
+            strand: Some(StrandLook { at: StrandAt { number: 0, along: 0.4 }, position, pose: Affine3A::IDENTITY, root_pose: Affine3A::IDENTITY }),
             handle: None,
             held_pose: None,
         };
@@ -1489,7 +1590,7 @@ mod tests {
         assert!(!page.grab(&look(0.9, high), Modifiers::default()) && page.shapes(&Theme::default(), &Affine3A::IDENTITY).is_empty());
         let began = Instant::now();
         page.hover(Some(&look(0.03, high)));
-        assert_eq!(page.note().as_deref(), Some("Comb ? 3.0 cm ? 100%"));
+        assert_eq!(page.note().as_deref(), Some("Comb \u{b7} 3.0 cm \u{b7} 100%"));
         assert!(began.elapsed() <= Duration::from_millis(16), "hover took {:?}", began.elapsed());
         assert!(page.grab(&look(0.03, high), Modifiers::default()));
         for step in 0..10 {

@@ -11,6 +11,7 @@ use std::time::Instant;
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::GarmentFile;
 use horizon::graphics::Image;
+use horizon::hair3d::HairRegionRoot;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
@@ -85,6 +86,7 @@ pub(super) struct StrandLook {
     pub at: horizon::render3d::StrandAt,
     pub position: Vec3,
     pub pose: Affine3A,
+    pub root_pose: Affine3A,
 }
 
 #[derive(Clone, Copy)]
@@ -206,6 +208,7 @@ pub(super) trait PageModel {
     fn drag(&mut self, _look: &Look) {}
     /// The end of a drag. Without `keeps` it is taken back.
     fn let_go(&mut self, _keeps: bool) {}
+    fn finish_number(&mut self, _keeps: bool) {}
     /// Whether it wants to know which component of the figure is under the pointer.
     fn has_picks(&self) -> bool {
         false
@@ -224,13 +227,14 @@ pub(super) trait PageModel {
     fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
     fn guide_handles(&self) -> Vec<GuideHandle> { vec![] }
     fn held_strand(&self) -> Option<horizon::render3d::StrandAt> { None }
-    fn hair_view_stats(&mut self, _strands: u32, _gpu_ms: Option<f32>) {}
+    fn hair_view_stats(&mut self, _now: Instant, _strands: u32, _gpu_ms: Option<f32>) -> bool { false }
+    fn panel_revision(&self) -> u64 { 0 }
     /// Scalp points of the selected hair region, with their strands for the preview pose.
-    fn region_roots(&self) -> Vec<(horizon::render3d::StrandAt, Vec3)> { vec![] }
+    fn region_roots(&self) -> Vec<HairRegionRoot> { vec![] }
     fn hair_clothing(&mut self, _worn: Vec<Arc<GarmentFile>>) {}
     fn hint_places(&self) -> Vec<(Option<horizon::render3d::StrandAt>, Vec3)> { vec![] }
     fn drop_reference(&mut self, _file: &Path) -> bool { false }
-    fn reference(&self) -> Option<&Image> { None }
+    fn reference(&self) -> Option<(&str, &Image)> { None }
     /// What is drawn over the viewport.
     fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
         vec![]
@@ -316,7 +320,7 @@ pub(super) struct Paged {
     right: UiPane<View<Half>>,
     view: Rc<Cell<Rect>>,
     /// The revision that the panels show, and the one that the figure does.
-    seen: Option<u64>,
+    seen: Option<(u64, u64)>,
     shown: Option<u64>,
 }
 
@@ -339,7 +343,8 @@ impl Paged {
 
     /// Asks the page again if something in it is different.
     pub fn refresh(&mut self) {
-        let now = self.page.borrow().revision();
+        let page = self.page.borrow();
+        let now = (page.revision(), page.panel_revision());
         if self.seen.replace(now) != Some(now) {
             for pane in [&mut self.left, &mut self.cards, &mut self.right] {
                 pane.get_mut().touch();

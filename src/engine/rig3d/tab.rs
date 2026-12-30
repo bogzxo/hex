@@ -16,9 +16,9 @@ use horizon::nature::Weather;
 use horizon::render3d::{Pick3D, PickAnswer, PickTicket, Stats3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
-use horizon_core::{Color, Rect};
+use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::{Form, SceneOverlay, Shape};
+use horizon_ui::overlay::{Form, SceneOverlay, Shape, paint_reference};
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
@@ -60,6 +60,12 @@ enum HairPickFor {
     Drag,
 }
 
+struct AltOrbit {
+    press: Event,
+    movement: Option<Event>,
+    release: Option<Event>,
+}
+
 #[derive(Default)]
 struct HairPointer {
     next: Option<(Vec2, HairPickFor)>,
@@ -67,6 +73,7 @@ struct HairPointer {
     last_hover: Option<Vec2>,
     released: bool,
     release_at: Option<Vec2>,
+    orbit: Option<AltOrbit>,
 }
 
 pub(in super::super) struct RigTab {
@@ -334,6 +341,7 @@ impl RigTab {
                 && view.contains(p.position) && !self.stage.hand && !self.stage.is_held() && self.room.is_some() =>
             {
                 self.hair_pointer.next = Some((p.position, HairPickFor::Start(event.modifiers)));
+                self.hair_pointer.orbit = event.modifiers.alt.then(|| AltOrbit { press: event.clone(), movement: None, release: None });
                 self.hair_pointer.released = false;
                 self.hair_pointer.release_at = None;
                 self.is_captured = true;
@@ -341,6 +349,9 @@ impl RigTab {
                 ctx.focus();
             }
             InputEvent::Pointer(p) if self.is_captured && p.phase == Phase::Move => {
+                if let Some(orbit) = &mut self.hair_pointer.orbit {
+                    orbit.movement = Some(event.clone());
+                }
                 if self.drags && view.contains(p.position) {
                     self.hair_pointer.next = Some((p.position, HairPickFor::Drag));
                 }
@@ -349,6 +360,9 @@ impl RigTab {
                 self.let_go(ctx);
             }
             InputEvent::Pointer(p) if self.is_captured && p.button == MouseButton::Left && p.phase == Phase::Up => {
+                if let Some(orbit) = &mut self.hair_pointer.orbit {
+                    orbit.release = Some(event.clone());
+                }
                 self.hair_pointer.released = true;
                 self.hair_pointer.release_at = view.contains(p.position).then_some(p.position);
                 self.is_captured = false;
@@ -373,36 +387,49 @@ impl RigTab {
         })
     }
 
-    fn hair_region(&self, page: &dyn PageModel, theme: &horizon_ui::Theme, view: Rect) -> Option<Shape> {
+    fn hair_region(&self, page: &dyn PageModel, theme: &horizon_ui::Theme, view: Rect) -> Vec<Shape> {
         let sight = self.stage.sight(view);
-        let mut points: Vec<_> = page.region_roots().into_iter().filter_map(|(strand, root)| {
-            let pose = self.stage.extractor.strand_pose_of(self.figure, strand)?;
-            let root = pose.transform_point3(root);
-            Some((sight.on_screen(root)?, root))
-        }).collect();
-        points.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
+        let camera = &self.stage.camera;
+        let mut sides = [Vec::new(), Vec::new()];
+        for root in page.region_roots() {
+            let Some(pose) = self.stage.extractor.strand_pose_of(self.figure, root.strand) else { continue };
+            let place = pose.transform_point3(root.place);
+            let normal = pose.transform_vector3(root.normal);
+            let towards = if camera.is_orthographic { -camera.ahead() } else { camera.position - place };
+            if normal.dot(towards) > 0.0
+                && let Some(screen) = sight.on_screen(place)
+            {
+                sides[usize::from(root.separate_side)].push((screen, place));
+            }
+        }
         let chain = |points: &mut dyn Iterator<Item = &(Vec2, Vec3)>| {
-            let mut sides: Vec<(Vec2, Vec3)> = vec![];
+            let mut side: Vec<(Vec2, Vec3)> = vec![];
             for &(screen, world) in points {
-                while let [.., (before, _), (end, _)] = sides.as_slice() {
-                    if (end - before).perp_dot(screen - end) > 0.0 {
+                while let [.., (before, _), (end, _)] = side.as_slice() {
+                    if (*end - *before).perp_dot(screen - *end) > 0.0 {
                         break;
                     }
-                    sides.pop();
+                    side.pop();
                 }
-                sides.push((screen, world));
+                side.push((screen, world));
             }
-            sides.pop();
-            sides.into_iter().map(|(_, place)| place)
+            side.pop();
+            side.into_iter().map(|(_, place)| place)
         };
-        let places: Vec<_> = chain(&mut points.iter()).chain(chain(&mut points.iter().rev())).collect();
-        (places.len() >= 3).then(|| Shape::new(Form::Line { places, is_closed: true }).lined(1.5, theme.accent))
+        sides.into_iter().filter_map(|mut points| {
+            points.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
+            let places: Vec<_> = chain(&mut points.iter()).chain(chain(&mut points.iter().rev())).collect();
+            (places.len() >= 3).then(|| Shape::new(Form::Area(places)).filled(theme.accent.with_alpha(0.14)).lined(1.5, theme.accent))
+        }).collect()
     }
 
     fn strand_of(&self, hit: &Pick3D) -> Option<StrandLook> {
         (self.stage.extractor.entity_at(hit)? == self.figure).then_some(())?;
         let pose = self.stage.extractor.strand_pose(hit)?;
-        pose.is_finite().then_some(StrandLook { at: hit.strand?, position: hit.position, pose })
+        let at = hit.strand?;
+        let root = horizon::render3d::StrandAt { number: at.number, along: 0.0 };
+        let root_pose = self.stage.extractor.strand_pose_of(self.figure, root).unwrap_or(pose);
+        (pose.is_finite() && root_pose.is_finite()).then_some(StrandLook { at, position: hit.position, pose, root_pose })
     }
 
     fn look_at_strand(&mut self, ctx: &mut EventCtx, view: Rect) {
@@ -413,7 +440,7 @@ impl RigTab {
                 PickAnswer::Hit(hit) => self.strand_of(&hit),
             };
             self.hair_pointer.waits = None;
-            self.apply_strand_pick(at, view, reason, strand);
+            self.apply_strand_pick(ctx, at, view, reason, strand);
             ctx.redraw();
         }
         if let Some((at, reason)) = self.hair_pointer.next.take() {
@@ -422,7 +449,7 @@ impl RigTab {
         }
     }
 
-    fn apply_strand_pick(&mut self, at: Vec2, view: Rect, reason: HairPickFor, strand: Option<StrandLook>) {
+    fn apply_strand_pick(&mut self, ctx: &mut EventCtx, at: Vec2, view: Rect, reason: HairPickFor, strand: Option<StrandLook>) {
         let mut look = self.look(at, view);
         look.strand = strand;
         match reason {
@@ -433,6 +460,16 @@ impl RigTab {
             }
             HairPickFor::Start(held) => {
                 self.drags = self.paged().is_some_and(|page| page.page.borrow_mut().grab(&look, held));
+                if let Some(orbit) = self.hair_pointer.orbit.take() && !self.drags {
+                    self.is_captured = false;
+                    self.hair_pointer = HairPointer::default();
+                    let about = self.editor.bounds(&self.place()).or(self.room).map(|(low, high)| (low + high) * 0.5);
+                    self.stage.event_in(ctx, &orbit.press, view, |_| about);
+                    for event in orbit.movement.iter().chain(orbit.release.iter()) {
+                        self.stage.event_in(ctx, event, view, |_| about);
+                    }
+                    return;
+                }
                 if self.hair_pointer.released {
                     if self.drags && let Some(there) = self.hair_pointer.release_at.filter(|there| *there != at) {
                         self.hair_pointer.next = Some((there, HairPickFor::Drag));
@@ -456,9 +493,9 @@ impl RigTab {
     }
 
     #[cfg(test)]
-    pub(super) fn supply_strand_pick(&mut self, view: Rect, strand: StrandLook) {
+    pub(super) fn supply_strand_pick(&mut self, ctx: &mut EventCtx, view: Rect, strand: Option<StrandLook>) {
         let (at, reason) = self.hair_pointer.next.take().unwrap();
-        self.apply_strand_pick(at, view, reason, Some(strand));
+        self.apply_strand_pick(ctx, at, view, reason, strand);
     }
 
     /// Says to the page where the pointer is.
@@ -1295,8 +1332,10 @@ impl FileEditor for RigTab {
             self.stage.extractor.read_stats(&mut self.hair_stats);
             let strands = self.hair_stats.hair_strands;
             let gpu_ms = self.hair_stats.gpu_ms.iter().find(|(name, _)| *name == "hair").map(|(_, ms)| *ms);
-            if let Some(paged) = self.paged() {
-                paged.page.borrow_mut().hair_view_stats(strands, gpu_ms);
+            if let Some(paged) = self.paged()
+                && paged.page.borrow_mut().hair_view_stats(Instant::now(), strands, gpu_ms)
+            {
+                ctx.redraw();
             }
             self.hover(room.view);
         }
@@ -1328,6 +1367,17 @@ impl FileEditor for RigTab {
         let is_free = !self.stage.is_held() && !self.drags && !self.is_captured && self.pressed.is_none();
         if is_free {
             let had = self.keys.event(ctx, event, &mut panes(&mut self.desk, &mut self.pages, self.page));
+            let ends_number = match &event.event {
+                InputEvent::Pointer(p) if p.button == MouseButton::Left && matches!(p.phase, Phase::Up | Phase::Cancel) => {
+                    Some(p.phase == Phase::Up)
+                }
+                InputEvent::Focus(false) => Some(true),
+                InputEvent::Key { key: Key::Escape, down: true, .. } => Some(false),
+                _ => None,
+            };
+            if let Some(keeps) = ends_number && let Some(paged) = self.seen_page() {
+                paged.page.borrow_mut().finish_number(keeps);
+            }
             self.grant(ctx);
             if had.is_some() {
                 return self.hover(view);
@@ -1357,13 +1407,8 @@ impl FileEditor for RigTab {
         self.spots.clear();
         if let Some(paged) = self.seen_page() {
             let page = paged.page.borrow();
-            if let Some(image) = page.reference() {
-                let edge = (view.width * 0.22).min(view.height * 0.42).min(240.0);
-                if edge > 24.0 {
-                    let size = image.size() * (edge / image.size().max_element());
-                    let bounds = Rect::from_min_size(vec2(view.x + 12.0, view.bottom() - size.y - 12.0), size);
-                    ctx.canvas.image(image, bounds, Color::WHITE.with_alpha(0.6));
-                }
+            if let Some((name, image)) = page.reference() {
+                paint_reference(ctx, view, image, name, 0.6);
             }
             let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {

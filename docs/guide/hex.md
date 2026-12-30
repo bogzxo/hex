@@ -254,9 +254,11 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 
 Select a figure and choose **Edit Character > Hair**. The page opens the groom named by that figure. A model opened directly uses the groom beside it.
 
-- Press **1**, **2** or **3** for **Comb**, **Cut** or **Grow**. Select **Smooth** in Tools. Drag across the hair to make a stroke. Hold **Shift** to smooth with the current tool.
+- Press **1** through **8** for **Comb**, **Cut**, **Grow**, **Thicken**, **Thin Out**, **Clump**, **Wave** and **Frizz**. Drag across the hair to make a stroke. Hold **Shift** to smooth, or **Ctrl** to reverse Grow, density and map brushes.
+- Turn off **Keep length** to stretch a guide while combing or smoothing. Use **H** to drag guide handles while keeping the segment lengths.
+- Drop a PNG or JPEG onto the viewport to show it beside the head. Use **Remove** to clear the reference.
 - Adjust Radius with **[** and **]**, or use the Radius, Strength and Falloff controls. **Mirror** shows the brush on both sides of the head and applies it to both.
-- Select a region in the right panel to adjust its length and density. **Alt+click** a strand to select its region, or **Alt+drag** vertically to change the region?s length.
+- Select a region in the right panel to adjust its length and density. **Alt+click** a strand to select its region, or **Alt+drag** vertically to change the region's length.
 - Select **Handles** or press **H** to choose a guide. Drag one of its points to move it while the guide keeps its segment lengths.
 - Use **Undo** to take back a stroke, or choose a step in **History** to jump there. Select **Compare** or hold **C** to see the saved groom. **Save** writes the changes to its file.
 
