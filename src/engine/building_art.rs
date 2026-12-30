@@ -53,17 +53,22 @@ impl<T: Send + 'static> Catalogue<T> {
 
         let (send, entries) = channel();
         let (next, priority) = channel::<String>();
-        std::thread::Builder::new().name("hex-building-assets".into()).spawn(move || {
+        let worker = std::thread::Builder::new().name("hex-building-assets".into()).spawn(move || {
             while !remaining.is_empty() {
                 let preferred = priority.try_iter().last()
                     .and_then(|file| remaining.iter().position(|known| *known == file));
                 let file = preferred.and_then(|at| remaining.remove(at)).or_else(|| remaining.pop_front()).unwrap();
-                let result = read(&file);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&file)))
+                    .ok().flatten();
                 if send.send((file, result)).is_err() {
                     break;
                 }
             }
-        }).map_err(|why| format!("Can't start reading project assets. {why}"))?;
+        });
+        if let Err(why) = worker {
+            self.fail_unread();
+            return Err(format!("Can't start reading project assets. {why}"));
+        }
         self.reading = Some(Reading { next, entries });
         Ok(())
     }
@@ -88,7 +93,16 @@ impl<T: Send + 'static> Catalogue<T> {
             }
         }
         self.reading = None;
+        self.fail_unread();
         true
+    }
+
+    fn fail_unread(&mut self) {
+        for file in &self.files {
+            if !self.entries.contains_key(file) {
+                self.entries.insert(file.clone(), None);
+            }
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -199,6 +213,9 @@ fn asset_bounds_using(
         }
         let mut scene = DocumentWorld3D::new(root);
         scene.read(&doc);
+        for include in scene.document_includes(&path) {
+            uses(&include);
+        }
         let world = &scene.world;
         let origin = doc
             .root_of_prefab()
@@ -285,6 +302,25 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_bad_asset_does_not_stop_the_reader_from_measuring_the_rest() {
+        let files = vec!["first.obj".into(), "second.obj".into(), "third.obj".into()];
+        let mut entries = Catalogue::default();
+        entries.start(files, |file| {
+            assert_ne!(file, "second.obj", "a model reader can panic on a broken file");
+            Some(file.len())
+        }).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while entries.busy() {
+            entries.poll();
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(entries.get("first.obj").is_some());
+        assert_eq!(entries.entries().get("second.obj"), Some(&None));
+        assert!(entries.get("third.obj").is_some());
+    }
 
     #[test]
     fn the_asset_index_shows_names_immediately_and_reloads_only_changed_entries() {
