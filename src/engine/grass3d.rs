@@ -150,6 +150,8 @@ pub(super) struct Brush {
     turn: f32,
     /// Metres of a step.
     step: f32,
+    /// The angle a scree slope settles at, in degrees.
+    talus: f32,
     /// How far a ramp runs out to its sides, as a share of its width, and how much higher its end is than the ground.
     shoulder: f32,
     higher: f32,
@@ -184,6 +186,7 @@ impl Default for Brush {
             tall: 20.0,
             turn: 0.0,
             step: 2.0,
+            talus: 35.0,
             shoulder: 0.5,
             higher: 0.0,
             map: None,
@@ -352,6 +355,7 @@ impl Brush {
                 Paints::Land(terrain::Tool::Terrace) => {
                     ((self.step / STEP.0).ln() / (STEP.1 / STEP.0).ln(), format!("Step height  {:.1} m", self.step))
                 }
+                Paints::Land(terrain::Tool::Thermal) => ((self.talus - 5.0) / 80.0, format!("Talus angle  {:.0}°", self.talus)),
                 Paints::Land(_) => (self.edge as f32 / 2.0, format!("Edge  {}", sculpt3d::EDGES[self.edge].1)),
             },
         ]
@@ -376,6 +380,7 @@ impl Brush {
                 Paints::Stamp(_) => self.tall = TALL.0 * (TALL.1 / TALL.0).powf(share),
                 Paints::Ramp => self.higher = ((share * 2.0 - 1.0) * HIGHER * 2.0).round() * 0.5,
                 Paints::Land(terrain::Tool::Terrace) => self.step = STEP.0 * (STEP.1 / STEP.0).powf(share),
+                Paints::Land(terrain::Tool::Thermal) => self.talus = (5.0 + 80.0 * share).round(),
                 Paints::Land(_) => self.edge = (share * 2.0).round() as usize,
             },
         }
@@ -702,8 +707,8 @@ impl EngineWorkspaceView {
         let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
         let Some(lies) = view.brush.canvas.land.clone() else { return true };
-        let Brush { wide: radius, strength, edge, step, .. } = view.brush;
-        let brush = terrain::Brush { tool, radius, strength, step, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
+        let Brush { wide: radius, strength, edge, step, talus, .. } = view.brush;
+        let brush = terrain::Brush { tool, radius, strength, step, talus, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
         let before = document.source.clone();
         let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
         match sculpt3d::begin(document, &view.library.root, &view.scene.world, lies, brush, at) {
@@ -747,8 +752,8 @@ impl EngineWorkspaceView {
 
     /// Whether what the brush does can be done to the whole terrain at once.
     pub(super) fn works_everywhere(paints: Paints) -> bool {
-        use terrain::Tool::{Erode, Smooth, Terrace};
-        matches!(paints, Paints::Stamp(sculpt3d::MAP) | Paints::Land(Erode | Smooth | Terrace))
+        use terrain::Tool::{Erode, Smooth, Terrace, Thermal};
+        matches!(paints, Paints::Stamp(sculpt3d::MAP) | Paints::Land(Erode | Smooth | Terrace | Thermal))
     }
 
     /// Does what the brush is set to on the whole terrain, as one step of undo.
@@ -756,10 +761,11 @@ impl EngineWorkspaceView {
         let Some(paints) = self.paints().filter(|paints| Self::works_everywhere(*paints)) else { return };
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let Some(lies) = view.brush.canvas.land.clone() else { return };
-        let Brush { strength, step, tall, .. } = view.brush;
+        let Brush { strength, step, tall, talus, .. } = view.brush;
         let map = if let Paints::Stamp(which) = paints { view.brush.map(which) } else { None };
         let work = match (paints, &map) {
             (Paints::Land(terrain::Tool::Erode), _) => Work::Everywhere(terrain::Shape::Erode(strength, document::next_revision())),
+            (Paints::Land(terrain::Tool::Thermal), _) => Work::Everywhere(terrain::Shape::Thermal { amount: strength, talus }),
             (Paints::Land(terrain::Tool::Terrace), _) => Work::Everywhere(terrain::Shape::Terrace(step)),
             (Paints::Land(terrain::Tool::Smooth), _) => Work::Everywhere(terrain::Shape::Smooth(strength)),
             (_, Some(map)) => Work::Map(map, [0.0, tall]),

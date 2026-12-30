@@ -37,6 +37,9 @@ pub(super) fn tabs() -> Vec<Vec<Tab>> {
         ],
         vec![
             tab(Tool::Erode, "Erode", "Wash out valleys as rain does. Edit layers store the difference to the terrain you see now."),
+            tab(Tool::Thermal, "Thermal Erosion", "Move scree down slopes steeper than the talus angle. Edit layers store the difference to the terrain you see now."),
+        ],
+        vec![
             Tab { paints: Paints::Ramp, name: "Ramp".into(), says: "Drag from the start to the end of an even slope".into() },
         ],
         vec![stamp(0), stamp(1), stamp(2)],
@@ -65,7 +68,7 @@ pub(super) fn undoes(tool: Tool) -> &'static str {
         Tool::Lower => "raises, Shift smooths",
         Tool::Smooth => "roughens",
         Tool::Flatten => "has no effect, Shift smooths",
-        Tool::Noise | Tool::Terrace | Tool::Erode => "smooths",
+        Tool::Noise | Tool::Terrace | Tool::Erode | Tool::Thermal => "smooths",
     }
 }
 

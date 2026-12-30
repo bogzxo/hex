@@ -60,6 +60,7 @@ pub(crate) struct Shaping {
     pub points: Vec<Vec<f32>>,
     pub radius: Option<f32>,
     pub amount: Option<f32>,
+    pub talus: Option<f32>,
     pub with: Option<String>,
     pub layer: Option<String>,
     pub target: Option<String>,
@@ -514,7 +515,13 @@ impl<'a> Land<'a> {
             let heights = self.change(Shape::Terrace(step), &line, reach)?;
             return Ok(format!("Made steps of {} m on {} within {} m. {heights}", metres(step), self.name, metres(radius)));
         }
-        let heights = self.change(Shape::Erode(asked.amount.unwrap_or(0.5).min(1.0), document::next_revision()), &line, reach)?;
+        let amount = asked.amount.unwrap_or(0.5).min(1.0);
+        if let Some(talus) = asked.talus {
+            if !(0.0..90.0).contains(&talus) { return Err("The talus angle must be at least 0 and below 90 degrees.".into()); }
+            let heights = self.change(Shape::Thermal { amount, talus }, &line, reach)?;
+            return Ok(format!("Eroded scree on {} within {} m to a talus angle of {} degrees. {heights}", self.name, metres(radius), metres(talus)));
+        }
+        let heights = self.change(Shape::Erode(amount, document::next_revision()), &line, reach)?;
         Ok(format!("Eroded {} within {} m. {heights}", self.name, metres(radius)))
     }
 
