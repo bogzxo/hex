@@ -25,6 +25,7 @@ use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
 use horizon_ui::{EventCtx, Theme};
 
 use super::super::project_names::Index;
+use super::desk::{HairButtons, HairOverlay};
 use super::panel::Layout;
 use super::{Swap, Wearer};
 
@@ -242,6 +243,10 @@ pub(super) trait PageModel {
     /// Scalp points of the selected hair region, with their strands for the preview pose.
     fn region_points(&self) -> Vec<HairRegionPoint> { vec![] }
     fn selected_region(&self) -> Option<usize> { None }
+    fn hair_buttons(&self) -> Option<HairButtons> { None }
+    fn toggle_hair_overlay(&mut self, _overlay: HairOverlay) {}
+    fn guide_points(&self) -> Vec<HairRegionPoint> { vec![] }
+    fn viewport_stats(&self) -> Option<String> { None }
     fn hair_clothing(&mut self, _worn: Vec<Arc<GarmentFile>>) {}
     fn hint_places(&self) -> Vec<(Option<horizon::render3d::StrandAt>, Vec3)> { vec![] }
     fn drop_reference(&mut self, _file: &Path) -> bool { false }

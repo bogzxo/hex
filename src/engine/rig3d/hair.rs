@@ -34,7 +34,7 @@ use super::super::document::{number, unquote};
 use super::super::file_editor::{ProjectSave, ProjectTask, save_confirmed_project_copy, save_project_file};
 use super::super::prefabs::parse_tint;
 use super::Wearer;
-use super::desk::is_plain;
+use super::desk::{HairButtons, HairOverlay, is_plain};
 use super::page::{GuideHandle, HandleKind, Look, PageModel, Side};
 
 const TOOL: &str = "tool";
@@ -45,7 +45,6 @@ const PAGE: &str = "brush";
 const RADIUS: &str = "radius";
 const STRENGTH: &str = "strength";
 const FALLOFF: &str = "falloff";
-const MIRROR: &str = "mirror";
 const KEEP_LENGTH: &str = "keep-length";
 const REGION_PICK: [&str; 5] = ["region-fringe", "region-crown", "region-sides", "region-nape", "region-tail"];
 const CLEAR_REFERENCE: &str = "clear-reference";
@@ -216,6 +215,8 @@ pub(super) struct HairPage {
     brush: Brush,
     held: Option<Held>,
     region: Option<HairRegion>,
+    hides_regions: bool,
+    shows_guides: bool,
     region_drag: Option<RegionDrag>,
     region_number: Option<(HairRegion, &'static str)>,
     control: Option<ControlTool>,
@@ -229,7 +230,6 @@ pub(super) struct HairPage {
     view_stats: (u32, Option<u32>),
     timing: Option<f32>,
     stats_at: Option<Instant>,
-    stats_revision: u64,
     hint_style: Option<Arc<HairStyle>>,
     hints: [Vec<HairHintMark>; 3],
     shown_hint: Option<usize>,
@@ -338,7 +338,6 @@ impl HairPage {
             let holds = Holds::Number { value: f64::from(now), range, step, unit, has_slider: true, is_whole: false };
             Block::Row(PageRow::new(id, name, holds).changed(now != usual))
         };
-        let mirror = PageRow::new(MIRROR, "Mirror", Holds::Switch(self.brush.is_mirrored)).tipped("The other side of the head gets the same strokes");
         let brush = CONTROLS.iter().find_map(|&(tool, name, _)| (self.control == Some(tool)).then_some(name))
             .unwrap_or_else(|| self.tool.name());
         let mut blocks = vec![
@@ -350,9 +349,6 @@ impl HairPage {
                 row(STRENGTH, "Strength", self.brush.strength, usual.strength, STRENGTHS, 0.05, Unit::PERCENT),
                 row(FALLOFF, "Falloff", self.brush.falloff, usual.falloff, FALLOFFS, 0.05, Unit::PERCENT),
             ]);
-        }
-        if self.control.is_none() {
-            blocks.push(Block::Row(mirror.changed(self.brush.is_mirrored != usual.is_mirrored)));
         }
         if self.control.is_none() && matches!(self.tool, HairTool::Comb | HairTool::Smooth) {
             blocks.push(Block::Row(PageRow::new(KEEP_LENGTH, "Keep length", Holds::Switch(self.brush.keeps_length))));
@@ -971,18 +967,17 @@ impl PageModel for HairPage {
                 parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected).compact());
                 if let Some(open) = &self.open {
                     parts.head(HISTORY, "History", vec![]);
-                    let lines: Vec<_> = std::iter::once("Start of history").chain(open.edit.history_names())
-                        .map(|name| ListLine { name: name.to_owned(), ..ListLine::default() }).collect();
+                    let lines: Vec<_> = std::iter::once(("Start of history", None)).chain(open.edit.history_entries())
+                        .map(|(name, amount)| ListLine {
+                            name: name.to_owned(),
+                            says: amount.into_iter().map(|amount| (amount.to_owned(), Tone::Neutral)).collect(),
+                            ..ListLine::default()
+                        }).collect();
                     parts.list(HISTORY, Rows::new(Rc::new(lines)).chosen(Some(open.edit.history_position())));
                 }
             }
             Side::Cards => {}
-            Side::Right => {
-                parts.details(PAGE, self.page());
-                if let Some(stats) = self.view_stats_text() {
-                    parts.words("hair-timing", stats, Tone::Neutral);
-                }
-            }
+            Side::Right => parts.details(PAGE, self.page()),
         }
     }
 
@@ -1041,10 +1036,6 @@ impl PageModel for HairPage {
             }
             Said::Details(DetailsEvent::Switched(id, is_on)) if id == KEEP_LENGTH => {
                 self.brush.keeps_length = is_on;
-                self.revision += 1;
-            }
-            Said::Details(DetailsEvent::Switched(id, is_on)) if id == MIRROR => {
-                self.brush.is_mirrored = is_on;
                 self.revision += 1;
             }
             _ => {}
@@ -1425,15 +1416,10 @@ impl PageModel for HairPage {
             let next = (strands, self.timing.map(|ms| (ms * 10.0).round() as u32));
             if next != self.view_stats {
                 self.view_stats = next;
-                self.stats_revision += 1;
             }
             self.stats_at = Some(now);
         }
         count_changed
-    }
-
-    fn panel_revision(&self) -> u64 {
-        self.stats_revision
     }
 
     fn guide_handles(&self) -> Vec<GuideHandle> {
@@ -1469,10 +1455,29 @@ impl PageModel for HairPage {
     }
 
     fn region_points(&self) -> Vec<HairRegionPoint> {
-        self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_points(region))
+        self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_points(Some(region)))
     }
 
-    fn selected_region(&self) -> Option<usize> { self.region.map(|region| region as usize) }
+    fn selected_region(&self) -> Option<usize> { self.region.filter(|_| !self.hides_regions).map(|region| region as usize) }
+
+    fn hair_buttons(&self) -> Option<HairButtons> {
+        Some(HairButtons { mirror: self.control.is_none().then_some(self.brush.is_mirrored), regions: !self.hides_regions, guides: self.shows_guides })
+    }
+
+    fn toggle_hair_overlay(&mut self, overlay: HairOverlay) {
+        match overlay {
+            HairOverlay::Mirror => self.brush.is_mirrored = !self.brush.is_mirrored,
+            HairOverlay::Regions => self.hides_regions = !self.hides_regions,
+            HairOverlay::Guides => self.shows_guides = !self.shows_guides,
+        }
+        self.revision += 1;
+    }
+
+    fn guide_points(&self) -> Vec<HairRegionPoint> {
+        self.open.as_ref().filter(|_| self.shows_guides).map_or_else(Vec::new, |open| open.edit.region_points(self.region))
+    }
+
+    fn viewport_stats(&self) -> Option<String> { self.view_stats_text() }
 
     fn hair_clothing(&mut self, worn: Vec<Arc<GarmentFile>>) {
         if self.worn != worn {
@@ -2072,7 +2077,7 @@ mod tests {
         page.set(FALLOFF, f64::NAN);
         let usual = Brush::default();
         assert_eq!((page.brush.radius, page.brush.strength, page.brush.falloff), (0.1, 0.05, usual.falloff));
-        page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Switched(MIRROR.into(), !usual.is_mirrored)));
+        page.toggle_hair_overlay(HairOverlay::Mirror);
         assert!(page.brush.is_mirrored != usual.is_mirrored);
         let fields = [("groom", "\"models/b.groom\""), ("gloss", "0.8"), ("length", "0.3")].map(|(name, value)| (name.to_owned(), value.to_owned()));
         let part = Written3D { kind: "Hair3D".into(), name: "hair".into(), fields: fields.to_vec() };

@@ -649,11 +649,12 @@ impl RigTab {
     fn eye_at(&self, facing: Facing, size: Vec2) -> ViewCamera {
         let front = self.front();
         let from = match facing {
-            Facing::Front => front,
+            Facing::Front | Facing::Top => front,
             Facing::Side => -front.cross(Vec3::Y),
             Facing::Back => -front,
         };
-        self.eye_along(vec2((from.x).atan2(from.z), 0.0), size)
+        let pitch = if facing == Facing::Top { -std::f32::consts::FRAC_PI_2 } else { 0.0 };
+        self.eye_along(vec2((from.x).atan2(from.z), pitch), size)
     }
 
     fn look_from(&mut self, facing: Facing) {
@@ -691,6 +692,11 @@ impl RigTab {
                 }
                 Want::Save => ctx.emit(Action::Custom("engine:shortcut-save".into())),
                 Want::Look(facing) => self.look_from(facing),
+                Want::HairOverlay(overlay) => {
+                    if let Some(paged) = self.seen_page() {
+                        paged.page.borrow_mut().toggle_hair_overlay(overlay);
+                    }
+                }
                 Want::Shape(_) => {},
                 Want::Turn => self.turned = if self.turned.is_some() { None } else { Some(0.0) },
                 Want::View(view) => self.stage.debug = view,
@@ -702,8 +708,9 @@ impl RigTab {
                 Want::Wind(at) => self.motion.wind = at,
                 Want::Rain(at) => self.motion.rain = at,
                 Want::Distance(away) => {
+                    let bounds = self.page_bounds().or(self.room);
                     let eye = &mut self.stage.camera;
-                    if let Some((low, high)) = self.room {
+                    if let Some((low, high)) = bounds {
                         let mut moved = ViewCamera::towards(Vec3::Z * away, Vec3::ZERO);
                         (moved.speed, moved.fov, moved.angles) = (eye.speed, eye.fov, eye.angles);
                         moved.position = (low + high) * 0.5 - moved.ahead() * away;
@@ -744,11 +751,12 @@ impl RigTab {
             turns: self.turned.is_some(),
             view: self.stage.debug,
             quality: self.stage.quality,
+            hair_buttons: self.seen_page().and_then(|paged| paged.page.borrow().hair_buttons()),
             ..ViewNow::default()
         };
         let mut motion = MotionNow::default();
         if !of_rig {
-            let middle = self.room.map_or(Vec3::ZERO, |(low, high)| (low + high) * 0.5);
+            let middle = self.page_bounds().or(self.room).map_or(Vec3::ZERO, |(low, high)| (low + high) * 0.5);
             motion = MotionNow {
                 plays: self.motion.plays,
                 clips: self.motion.names(),
@@ -1442,7 +1450,15 @@ impl FileEditor for RigTab {
                     let pose = strand.and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand)).unwrap_or_else(|| self.place());
                     Shape::new(Form::Dot { at: pose.transform_point3(place), size: 6.0 }).filled(ctx.theme.accent)
                 });
-                overlay.shapes = self.hair_region(&*page, view).into_iter().chain(line).chain(tie).chain(handles).chain(hints)
+                let points = page.guide_points();
+                let guides = points.chunk_by(|a, b| a.strand.number == b.strand.number).filter_map(|guide| {
+                    let places: Vec<_> = guide.iter().filter_map(|at| {
+                        let pose = self.stage.extractor.strand_pose_of(self.figure, at.strand)?;
+                        Some(pose.transform_point3(at.place))
+                    }).collect();
+                    (places.len() >= 2).then(|| Shape::new(Form::Line { places, is_closed: false }).lined(1.0, ctx.theme.accent))
+                });
+                overlay.shapes = self.hair_region(&*page, view).into_iter().chain(guides).chain(line).chain(tie).chain(handles).chain(hints)
                     .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();
@@ -1455,6 +1471,10 @@ impl FileEditor for RigTab {
             }
             overlay.lay(ctx.font, view);
             overlay.paint(ctx, &self.stage.sight(view), None);
+            if let Some(stats) = page.viewport_stats() {
+                let room = view.expand(-8.0);
+                horizon_ui::overlay::note(ctx.canvas, ctx.font, ctx.theme, room.max(), &stats, room);
+            }
             paint_lines(ctx, &room);
             self.keys.paint(ctx, &self.all_panes());
             if let Some((at, card)) = held {

@@ -46,6 +46,7 @@ pub(super) enum Facing {
     Front,
     Side,
     Back,
+    Top,
 }
 
 impl Facing {
@@ -56,8 +57,23 @@ impl Facing {
             Self::Front => "Front",
             Self::Side => "Side",
             Self::Back => "Back",
+            Self::Top => "Top",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HairOverlay {
+    Mirror,
+    Regions,
+    Guides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HairButtons {
+    pub mirror: Option<bool>,
+    pub regions: bool,
+    pub guides: bool,
 }
 
 /// What somebody asked for with one of the bars.
@@ -73,6 +89,7 @@ pub(super) enum Want {
     Compare,
     Save,
     Look(Facing),
+    HairOverlay(HairOverlay),
     /// What a material is shown on.
     Shape(BlockKind3D),
     Turn,
@@ -145,6 +162,7 @@ pub(super) struct ViewNow {
     pub turns: bool,
     pub view: DebugView,
     pub quality: Quality3D,
+    pub hair_buttons: Option<HairButtons>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -250,6 +268,12 @@ impl ViewNow {
         };
         let shape = |(shape, name): (BlockKind3D, &str)| (Tool::new("", name).chosen(self.shape == Some(shape)), Does::Wants(Want::Shape(shape)));
         let mut tools: Vec<_> = if self.shape.is_some() { SHAPES.map(shape).into() } else { Facing::ALL.map(side).into() };
+        if let Some(hair) = self.hair_buttons {
+            tools.push(side(Facing::Top));
+            if let Some(mirror) = hair.mirror {
+                tools.push((Tool::new("", "Mirror").chosen(mirror).apart().with_tip("Apply the brush to both sides"), Does::Wants(Want::HairOverlay(HairOverlay::Mirror))));
+            }
+        }
         let tip = if self.shape.is_some() { "Turns the shape around" } else { "Turns the figure around" };
         let turn = Tool::new("", "Turn").chosen(self.turns).apart().with_tip(tip);
         tools.push((turn, Does::Wants(Want::Turn)));
@@ -259,10 +283,18 @@ impl ViewNow {
     fn looks(&self) -> Vec<(Tool, Does)> {
         let view = VIEWS.iter().find(|(view, _)| *view == self.view).map_or("Lit", |(_, name)| *name);
         let opens = |text: &str, tip: &str| Tool { opens: true, ..Tool::new("", text).with_tip(tip) };
-        vec![
+        let mut tools = Vec::new();
+        if let Some(hair) = self.hair_buttons {
+            tools.extend([
+                (Tool::new("", "Regions").chosen(hair.regions).with_tip("Show the selected Hair region"), Does::Wants(Want::HairOverlay(HairOverlay::Regions))),
+                (Tool::new("", "Guides").chosen(hair.guides).with_tip("Draw the hair guides over the model"), Does::Wants(Want::HairOverlay(HairOverlay::Guides))),
+            ]);
+        }
+        tools.extend([
             (opens(view, "View mode"), Does::Opens(List::Views)),
             (opens(quality_name(self.quality), "Quality of this viewport"), Does::Opens(List::Qualities)),
-        ]
+        ]);
+        tools
     }
 }
 
