@@ -106,6 +106,12 @@ pub(super) struct GuideHandle {
     pub selected: bool,
 }
 
+pub(super) struct HintGuide {
+    pub strand: Option<horizon::render3d::StrandAt>,
+    pub point: Vec3,
+    pub segment: Option<[Vec3; 3]>,
+}
+
 pub(super) trait PageModel {
     /// Names what stands at one side, as a [`ViewModel`] does.
     fn build(&self, side: Side, parts: &mut Parts<'_>);
@@ -248,9 +254,9 @@ pub(super) trait PageModel {
     fn guide_points(&self) -> Vec<HairRegionPoint> { vec![] }
     fn viewport_stats(&self) -> Option<String> { None }
     fn hair_clothing(&mut self, _worn: Vec<Arc<GarmentFile>>) {}
-    fn hint_places(&self) -> Vec<(Option<horizon::render3d::StrandAt>, Vec3)> { vec![] }
+    fn hint_guides(&self) -> Vec<HintGuide> { vec![] }
     fn drop_reference(&mut self, _file: &Path) -> bool { false }
-    fn reference(&self) -> Option<(&str, &Image)> { None }
+    fn reference(&self) -> Option<(&str, &Image, f32)> { None }
     /// What is drawn over the viewport.
     fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
         vec![]

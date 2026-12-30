@@ -35,7 +35,7 @@ use super::super::file_editor::{ProjectSave, ProjectTask, save_confirmed_project
 use super::super::prefabs::parse_tint;
 use super::Wearer;
 use super::desk::{HairButtons, HairOverlay, is_plain};
-use super::page::{GuideHandle, HandleKind, Look, PageModel, Side};
+use super::page::{GuideHandle, HandleKind, HintGuide, Look, PageModel, Side};
 
 const TOOL: &str = "tool";
 const HISTORY: &str = "history";
@@ -48,6 +48,8 @@ const FALLOFF: &str = "falloff";
 const KEEP_LENGTH: &str = "keep-length";
 const REGION_PICK: [&str; 5] = ["region-fringe", "region-crown", "region-sides", "region-nape", "region-tail"];
 const CLEAR_REFERENCE: &str = "clear-reference";
+const REFERENCE_OPACITY: &str = "reference-opacity";
+const DEFAULT_REFERENCE_OPACITY: f32 = 0.6;
 const HINTS: [(HairHint, &str, &str); 3] = [
     (HairHint::Skin, "show-skin", "fix-skin"),
     (HairHint::Clothes, "show-clothes", "fix-clothes"),
@@ -94,6 +96,7 @@ struct Held {
     last: Vec3,
     ahead: Vec3,
     pose: Affine3A,
+    direction: Vec3,
 }
 
 #[derive(Clone, Copy)]
@@ -238,6 +241,7 @@ pub(super) struct HairPage {
     clothing: Option<HeadField>,
     checks_clothing: Option<Receiver<Result<HeadField, String>>>,
     reference: Option<(String, Image)>,
+    reference_opacity: f32,
     reads_reference: Option<Receiver<Result<(String, Image), String>>>,
     /// Where the pointer is on the hair, and the way the camera looks there.
     over: Option<Over>,
@@ -269,7 +273,7 @@ fn of_bytes(bytes: &[u8]) -> u64 {
 
 impl HairPage {
     pub fn new(root: PathBuf, model: &str) -> Self {
-        let mut own = Self { root, model: model.to_owned(), ..Self::default() };
+        let mut own = Self { root, model: model.to_owned(), reference_opacity: DEFAULT_REFERENCE_OPACITY, ..Self::default() };
         own.file = own.usual();
         own
     }
@@ -385,18 +389,20 @@ impl HairPage {
         }
         if self.hints.iter().any(|marks| !marks.is_empty()) {
             blocks.push(Block::section("Hints"));
-            for ((kind, show, fix), marks) in HINTS.into_iter().zip(&self.hints) {
+            for (index, ((kind, show, fix), marks)) in HINTS.into_iter().zip(&self.hints).enumerate() {
                 if marks.is_empty() {
                     continue;
                 }
                 let count = marks.len();
+                let guides = if count == 1 { "guide" } else { "guides" };
                 let name = match kind {
-                    HairHint::Skin => format!("{count} guides enter the skin"),
-                    HairHint::Clothes => format!("{count} guides enter worn clothing"),
-                    HairHint::Hairline => "Low density at the hairline".into(),
+                    HairHint::Skin => format!("Inside scalp · {count} {guides}"),
+                    HairHint::Clothes => format!("Inside clothing · {count} {guides}"),
+                    HairHint::Hairline => format!("Sparse hairline · {count} {guides}"),
                 };
                 blocks.push(Block::Row(PageRow::value(name, "")));
-                blocks.push(Block::Tools(vec![Tool::new(show, "Show"), Tool::new(fix, "Fix")]));
+                let visibility = if self.shown_hint == Some(index) { "Hide" } else { "Show" };
+                blocks.push(Block::Tools(vec![Tool::new(show, visibility), Tool::new(fix, "Fix")]));
             }
         }
         if let Some(open) = &self.open {
@@ -412,6 +418,14 @@ impl HairPage {
             blocks.push(Block::Row(PageRow::value("Image", "Loading…")));
         } else if let Some((name, _)) = &self.reference {
             blocks.push(Block::Row(PageRow::value("Image", name.as_str())));
+            blocks.push(Block::Row(PageRow::new(REFERENCE_OPACITY, "Opacity", Holds::Number {
+                value: f64::from(self.reference_opacity),
+                range: [0.0, 1.0],
+                step: 0.01,
+                unit: Unit::PERCENT,
+                has_slider: true,
+                is_whole: false,
+            })));
             blocks.push(Block::Tools(vec![Tool::new(CLEAR_REFERENCE, "Remove")]));
         } else {
             blocks.push(Block::Row(PageRow::value("Image", "Drop a picture onto the viewport")));
@@ -488,13 +502,17 @@ impl HairPage {
             self.revision += 1;
         } else if let Some(open) = &mut self.open {
             let changed = open.edit.fix_hint(hint, self.clothing.as_ref());
+            self.shown_hint = Some(index);
             if changed {
                 if self.is_back && !open.edit.can_redo() {
                     (self.aside, self.is_back) = (None, false);
                 }
                 self.poll_hints();
+            }
+            if self.hints[index].is_empty() {
+                self.said = None;
             } else {
-                self.say("These guides need to be moved by hand", false);
+                self.say("Adjust the highlighted guides by hand", false);
             }
         }
     }
@@ -737,7 +755,14 @@ impl HairPage {
     fn go_to(&mut self, over: Over) {
         let (Some(held), Some(open)) = (&mut self.held, &mut self.open) else { return };
         let jumps = over.root.is_some() && over.root != held.root && held.last.distance(over.place) > self.brush.radius * 0.5;
-        if !jumps {
+        if jumps {
+            held.direction = Vec3::ZERO;
+        } else {
+            let moved = over.place - held.last;
+            let across = moved - over.ahead * moved.dot(over.ahead);
+            if across.length_squared() > 1.0e-8 {
+                held.direction = across.normalize();
+            }
             self.revision += u64::from(open.edit.stroke_with_reverse(held.tool, &self.brush, held.last, over.place, held.reverse));
         }
         (held.last, held.root) = (over.place, over.root);
@@ -748,15 +773,30 @@ impl HairPage {
         let Some(Over { place: middle, ahead, pose, .. }) = self.over else { return vec![] };
         let (x, y) = ahead.any_orthonormal_pair();
         let ink = if self.held.as_ref().map_or(self.tool, |held| held.tool) == HairTool::Cut { theme.danger } else { theme.accent };
+        let at = |place: Vec3, is_mirrored| pose.transform_point3(if is_mirrored { place.with_x(-place.x) } else { place });
         let ring = |is_mirrored| {
             let places = (0..48).map(|step| {
                 let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
                 let place = middle + (x * cos + y * sin) * self.brush.radius;
-                pose.transform_point3(if is_mirrored { place.with_x(-place.x) } else { place })
+                at(place, is_mirrored)
             }).collect();
             Shape::new(Form::Line { places, is_closed: true }).lined(if is_mirrored { 1.0 } else { 2.0 }, ink)
         };
-        std::iter::once(ring(false)).chain(self.brush.is_mirrored.then(|| ring(true))).collect()
+        let mut shapes = Vec::with_capacity(if self.brush.is_mirrored { 4 } else { 2 });
+        let direction = self.held.as_ref().map(|held| held.direction).filter(|way| *way != Vec3::ZERO);
+        for mirrored in [false, true].into_iter().take(if self.brush.is_mirrored { 2 } else { 1 }) {
+            shapes.push(ring(mirrored));
+            if let Some(way) = direction {
+                let radius = self.brush.radius;
+                let from = middle - way * (radius * 0.16);
+                let to = middle + way * (radius * 0.8);
+                let across = ahead.cross(way).normalize_or_zero() * (radius * 0.18);
+                let side = at(to + across, mirrored) - at(to, mirrored);
+                shapes.push(Shape::new(Form::Arrow { from: at(from, mirrored), to: at(to, mirrored), side })
+                    .lined(if mirrored { 1.0 } else { 2.0 }, ink));
+            }
+        }
+        shapes
     }
 
     // ---- The file
@@ -1013,6 +1053,13 @@ impl PageModel for HairPage {
             Said::Details(DetailsEvent::Pressed(id)) if id == CLEAR_REFERENCE => {
                 self.reference = None;
                 self.reads_reference = None;
+                self.reference_opacity = DEFAULT_REFERENCE_OPACITY;
+                self.revision += 1;
+            }
+            Said::Details(DetailsEvent::Number(id, value))
+                if id == REFERENCE_OPACITY && value.is_finite() && self.reference.is_some() =>
+            {
+                self.reference_opacity = value.clamp(0.0, 1.0) as f32;
                 self.revision += 1;
             }
             Said::Details(DetailsEvent::Pressed(id)) => {
@@ -1291,7 +1338,7 @@ impl PageModel for HairPage {
             open.edit.begin_region_stroke(tool);
         }
         let Over { place: last, ahead, pose, root } = over;
-        self.held = Some(Held { tool, reverse: held.control, last, ahead, pose, root });
+        self.held = Some(Held { tool, reverse: held.control, last, ahead, pose, root, direction: Vec3::ZERO });
         self.go_to(over);
         true
     }
@@ -1486,13 +1533,41 @@ impl PageModel for HairPage {
         }
     }
 
-    fn hint_places(&self) -> Vec<(Option<StrandAt>, Vec3)> {
-        if self.shows_saved {
+    fn hint_guides(&self) -> Vec<HintGuide> {
+        if self.shows_saved || self.held.is_some() || self.handle_drag.is_some() || self.region_drag.is_some()
+            || self.region_number.is_some() || self.parting_drag.is_some() || self.tie_drag.is_some()
+        {
             return vec![];
         }
-        let Some(index) = self.shown_hint else { return vec![] };
+        let (Some(index), Some(open)) = (self.shown_hint, &self.open) else { return vec![] };
         let marks = &self.hints[index];
-        marks.iter().step_by(marks.len().div_ceil(96).max(1)).map(|mark| (mark.strand, mark.place)).collect()
+        let points = open.edit.groom().points as usize;
+        let style = open.edit.style();
+        marks.iter().step_by(marks.len().div_ceil(96).max(1)).map(|mark| {
+            let segment = (HINTS[index].0 != HairHint::Hairline).then(|| {
+                let guide = mark.guide as usize;
+                let places = &style.places[guide * points..(guide + 1) * points];
+                let reach = (style.marks[guide].length * (points - 1) as f32).clamp(0.0, (points - 1) as f32);
+                let last = reach.ceil() as usize;
+                let point_at = |at: usize| {
+                    if at == last && reach.fract() > 0.0 {
+                        places[last - 1].lerp(places[last], reach.fract())
+                    } else {
+                        places[at]
+                    }
+                };
+                let distance = |i| {
+                    let from = point_at(i);
+                    let line = point_at(i + 1) - from;
+                    let offset = mark.place - from;
+                    let along = (offset.dot(line) / line.length_squared().max(1.0e-12)).clamp(0.0, 1.0);
+                    offset.distance_squared(line * along)
+                };
+                let nearest = (0..last).min_by(|&a, &b| distance(a).total_cmp(&distance(b))).unwrap_or(0);
+                [point_at(nearest), mark.place, point_at((nearest + 1).min(last))]
+            });
+            HintGuide { strand: mark.strand, point: mark.place, segment }
+        }).collect()
     }
 
     fn drop_reference(&mut self, file: &Path) -> bool {
@@ -1519,8 +1594,8 @@ impl PageModel for HairPage {
         true
     }
 
-    fn reference(&self) -> Option<(&str, &Image)> {
-        self.reference.as_ref().map(|(name, image)| (name.as_str(), image))
+    fn reference(&self) -> Option<(&str, &Image, f32)> {
+        self.reference.as_ref().map(|(name, image)| (name.as_str(), image, self.reference_opacity))
     }
 
     fn shapes(&self, theme: &Theme, _: &Affine3A) -> Vec<Shape> {
@@ -1758,7 +1833,7 @@ mod tests {
         let hints = page.hints[2].len();
         assert!(hints > 0);
         page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Pressed("show-hairline".into())));
-        assert!(!page.hint_places().is_empty());
+        assert!(!page.hint_guides().is_empty());
         page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Pressed("fix-hairline".into())));
         assert!(page.hints[2].is_empty());
         page.history(false);
@@ -1774,7 +1849,9 @@ mod tests {
         assert!(!page.drop_reference(&picture.with_extension("glb")));
         assert!(page.drop_reference(&picture));
         settle(&mut page);
-        assert!(page.reference().is_some());
+        assert_eq!(page.reference().unwrap().2, DEFAULT_REFERENCE_OPACITY);
+        page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Number(REFERENCE_OPACITY.into(), 0.35)));
+        assert_eq!(page.reference().unwrap().2, 0.35);
         assert!(!page.is_changed());
         page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Pressed(CLEAR_REFERENCE.into())));
         assert!(page.reference().is_none());
@@ -1882,11 +1959,15 @@ mod tests {
             page.drag(&look(0.03 + step as f32 * 0.004, high));
             assert!(began.elapsed() <= Duration::from_millis(16), "drag took {:?}", began.elapsed());
         }
-        assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 2);
+        let shapes = page.shapes(&Theme::default(), &Affine3A::IDENTITY);
+        let [_, Shape { form: Form::Arrow { from, to, .. }, .. }, _, Shape { form: Form::Arrow { from: mirror_from, to: mirror_to, .. }, .. }] =
+            shapes.as_slice() else { panic!("the moving brush and its mirror each show an arrow") };
+        assert!((to.x - from.x) * (mirror_to.x - mirror_from.x) < 0.0);
         page.brush.is_mirrored = false;
-        assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 1);
+        assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 2);
         page.brush.is_mirrored = true;
         page.let_go(true);
+        assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 2);
         assert!(page.is_changed() && page.steps() == [true, false]);
         let combed = page.style().unwrap().clone();
         page.show(&mut world, figure, true);

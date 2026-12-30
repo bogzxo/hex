@@ -1423,8 +1423,8 @@ impl FileEditor for RigTab {
         self.spots.clear();
         if let Some(paged) = self.seen_page() {
             let page = paged.page.borrow();
-            if let Some((name, image)) = page.reference() {
-                paint_reference(ctx, view, image, name, 0.6);
+            if let Some((name, image, opacity)) = page.reference() {
+                paint_reference(ctx, view, image, name, opacity);
             }
             let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {
@@ -1446,9 +1446,15 @@ impl FileEditor for RigTab {
                     }).collect();
                     Some(Shape::new(Form::Line { places, is_closed: true }).lined(2.0, ctx.theme.accent))
                 });
-                let hints = page.hint_places().into_iter().map(|(strand, place)| {
-                    let pose = strand.and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand)).unwrap_or_else(|| self.place());
-                    Shape::new(Form::Dot { at: pose.transform_point3(place), size: 6.0 }).filled(ctx.theme.accent)
+                let hints = page.hint_guides().into_iter().flat_map(|hint| {
+                    let pose = hint.strand.and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand)).unwrap_or_else(|| self.place());
+                    let dot = Shape::new(Form::Dot { at: pose.transform_point3(hint.point), size: 7.0 })
+                        .filled(ctx.theme.danger).lined(1.5, ctx.theme.text);
+                    let path = hint.segment.map(|segment| {
+                        let places = segment.into_iter().map(|p| pose.transform_point3(p)).collect();
+                        Shape::new(Form::Line { places, is_closed: false }).lined(2.5, ctx.theme.danger)
+                    });
+                    path.into_iter().chain(std::iter::once(dot))
                 });
                 let points = page.guide_points();
                 let guides = points.chunk_by(|a, b| a.strand.number == b.strand.number).filter_map(|guide| {
