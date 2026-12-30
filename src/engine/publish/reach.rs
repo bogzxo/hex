@@ -79,6 +79,9 @@ impl Inventory {
         let mut files = Vec::new();
         let mut todo = vec![root.to_path_buf()];
         while let Some(dir) = todo.pop() {
+            if horizon::scene3d::streaming::edits::Edits::recover_directory(&dir)? {
+                horizon::core::log_info!("Restored the last complete landscape save in {}.", dir.display());
+            }
             let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
             entries.sort_by_key(|entry| entry.file_name());
             for entry in entries {
@@ -86,10 +89,6 @@ impl Inventory {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 let kind = entry.file_type()?;
-                if kind.is_file() && name == ".landscape-saving" {
-                    let folder = dir.strip_prefix(root).unwrap_or(&dir).display();
-                    return Err(io::Error::other(format!("An unfinished landscape save in {folder} must be resolved before publishing.")));
-                }
                 if kind.is_dir() {
                     if !script_files::is_left_out(&name) && !skip.contains(&path) {
                         todo.push(path);
@@ -962,16 +961,32 @@ mod tests {
     }
 
     #[test]
-    fn a_project_with_an_interrupted_landscape_save_cannot_be_published() {
+    fn the_inventory_recovers_an_interrupted_landscape_save_before_publishing() {
+        use horizon::content::{ContentStore, DiskSource};
+        use horizon::scene3d::streaming::edits::{Edits, Paint, Record, Stroke};
+        use std::sync::Arc;
+
         let root = tempfile::tempdir().unwrap();
         let tiles = root.path().join("landscape/Valley");
-        fs::create_dir_all(&tiles).unwrap();
-        fs::write(tiles.join(".landscape-saving"), b"[[[0,0],true]]").unwrap();
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(root.path())));
+        let edits = Edits::open(&store, "landscape/Valley").unwrap();
+        edits.apply(Stroke(vec![Record::Paint { vertex: [0, 0], value: Paint { grass: Some(50), ..Paint::default() } }])).unwrap();
+        edits.save().unwrap();
+        let before = fs::read(tiles.join("0_0.tile")).unwrap();
+        fs::write(tiles.join(".landscape-saving"), b"[[[0,0],true],[[1,0],false]]").unwrap();
+        fs::write(tiles.join(".0_0.tile-before-save"), &before).unwrap();
         fs::write(tiles.join("0_0.tile"), b"some of the next stroke").unwrap();
-        fs::write(tiles.join(".0_0.tile-before-save"), b"the previous stroke").unwrap();
-        let error = Inventory::scan(root.path(), &[]).err().expect("the interrupted save must be refused");
-        assert!(error.to_string().contains("unfinished landscape save"), "{error}");
-        assert_eq!(fs::read(tiles.join("0_0.tile")).unwrap(), b"some of the next stroke");
+        fs::write(tiles.join("1_0.tile"), b"a new tile from the next stroke").unwrap();
+        Inventory::scan(root.path(), &[]).unwrap();
+        assert!(!tiles.join(".landscape-saving").exists());
+        assert!(!tiles.join("1_0.tile").exists());
+        assert_eq!(fs::read(tiles.join("0_0.tile")).unwrap(), before);
+
+        fs::write(tiles.join(".landscape-saving"), b"[[[0,0],true]]").unwrap();
+        fs::write(tiles.join(".0_0.tile-before-save"), b"an unreadable tile").unwrap();
+        let error = Inventory::scan(root.path(), &[]).err().expect("an unreadable backup stops publishing").to_string();
+        assert!(error.contains(".0_0.tile-before-save") && error.contains("Restore the last saved tile or delete"), "{error}");
+        assert_eq!(fs::read(tiles.join("0_0.tile")).unwrap(), before);
     }
 
     #[test]

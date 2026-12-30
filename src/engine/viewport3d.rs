@@ -164,6 +164,7 @@ pub(super) enum Chip {
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
     Paints(Paints),
+    SaveLandscapeOwner,
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
     Mode(Mode),
     Kinds(Option<usize>),
@@ -319,9 +320,24 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 }
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
-fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
+fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, hits: &mut Vec<Region>) {
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
+    if let Some(owner) = owner && matches!(active, Some(Paints::Streamed(_))) {
+        let name = owner.file_name().unwrap_or_default().to_string_lossy();
+        let hint = format!("This landscape has unsaved edits in {name}. Save or discard them there first.");
+        let lines = parts::wrap(ctx.font, &hint, text::SMALL, PANEL.x - NOTE * 2.0);
+        let panel = brush_panel(below, lines.len() as f32 * NOTE_LINE + 2.0 * NOTE + TABS);
+        paint_panel(ctx, panel, hits);
+        for (at, line) in lines.iter().enumerate() {
+            let row = Rect::new(panel.x + NOTE, panel.y + NOTE + at as f32 * NOTE_LINE, panel.width - NOTE * 2.0, NOTE_LINE);
+            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, ctx.theme.ink());
+        }
+        let button = Rect::new(panel.x + NOTE, panel.bottom() - TABS, panel.width - NOTE * 2.0, 24.0);
+        paint_choice(ctx, button, "Save", false);
+        hits.push(Region::new(button, Hit::View3D(Chip::SaveLandscapeOwner), "Save the landscape edits in the other scene"));
+        return;
+    }
     let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
     let modes: Vec<_> = Mode::ALL.into_iter().filter(|(mode, ..)| rows.iter().any(|row| is_in(row, *mode))).collect();
     let top = if modes.len() > 1 { MODES } else { 0.0 };
@@ -799,6 +815,10 @@ pub(super) struct Viewport3D {
 const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
+    pub(super) fn landscape_owner(&self, document: &Document) -> Option<PathBuf> {
+        self.scene.landscape_edits.as_ref()?.owner().filter(|owner| owner != &document.path)
+    }
+
     pub(super) fn scene_path(&self) -> &Path {
         &self.path
     }
@@ -1857,7 +1877,8 @@ impl EngineWorkspaceView {
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), busy, &picture, hits);
             view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {
-            paint_brush(ctx, below, &rows, &view.brush, hits);
+            let owner = self.document.as_ref().and_then(|document| view.landscape_owner(document));
+            paint_brush(ctx, below, &rows, &view.brush, owner.as_deref(), hits);
         }
         if let Some(trial) = &view.trial {
             clips::paint(ctx, below, trial, hits);
@@ -1901,6 +1922,12 @@ impl EngineWorkspaceView {
             Chip::DeleteView(slot) => {
                 self.popup = None;
                 return self.delete_view(slot);
+            }
+            Chip::SaveLandscapeOwner => {
+                let owner = self.document.as_ref().zip(self.view3d.get_mut().as_ref())
+                    .and_then(|(document, view)| view.landscape_owner(document));
+                if let Some(owner) = owner { self.save_landscape_owner(&owner); }
+                return;
             }
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
@@ -1972,7 +1999,7 @@ impl EngineWorkspaceView {
             Chip::WholeLand => self.work_everywhere(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
-            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
+            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial

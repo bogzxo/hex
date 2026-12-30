@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{GroundPart3D, Landscape3D};
 use horizon::content::{ContentStore, DiskSource};
 use horizon::core::diagnostics::SlowRender;
-use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, CellKey, Edits, Layer, Paint, PlantId, Record, Stroke as Records}};
+use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, Record, Stroke as Records}};
 
 use super::document::{self, Document};
 
@@ -28,6 +28,33 @@ pub(super) enum Target {
 pub(super) struct Change {
     pub path: String,
     pub inverse: Records,
+    pub revision: u64,
+}
+
+pub(super) struct RecoveryCopy {
+    folder: std::path::PathBuf,
+    revision: u64,
+    edits: Edits,
+}
+
+impl RecoveryCopy {
+    pub fn of(edits: &Edits, revision: u64) -> Option<Self> {
+        Some(Self { folder: edits.disk_directory()?, revision, edits: edits.clone() })
+    }
+}
+
+impl super::beside::Beside for RecoveryCopy {
+    type What = horizon::scene3d::streaming::edits::LandscapeBackup;
+    const COPIES: &str = ".hex/landscape";
+    const NOTE: &str = "// landscape painted and not saved: ";
+    const ENDING: &str = ".tiles";
+
+    fn file(&self) -> &Path { &self.folder }
+    fn state(&self) -> u64 { self.revision }
+    fn what(&self) -> Self::What { self.edits.backup() }
+    fn write(_: &Path, _: &Self::What) -> std::io::Result<()> { Err(std::io::ErrorKind::Unsupported.into()) }
+    fn write_copy(copy: &Path, what: &Self::What) -> std::io::Result<()> { what.write(copy) }
+    fn remove_copy(copy: &Path) -> std::io::Result<()> { std::fs::remove_dir_all(copy) }
 }
 
 impl Change {
@@ -49,6 +76,9 @@ pub(super) struct Stroke {
     half: i32,
     seen: BTreeSet<PlantId>,
     last_tree: Option<Vec2>,
+    owner: std::path::PathBuf,
+    _holding: BrushLease,
+    revision: u64,
 }
 
 pub(super) fn new_path(root: &Path, doc: &Document) -> String {
@@ -76,11 +106,16 @@ impl Stroke {
         } else {
             String::new()
         };
+        let owner = doc.path.clone();
+        let holding = edits.hold_brush(&owner).map_err(|why| why.to_string())?;
         if is_new {
             doc.preview_field(entity, Some(component), "edits", document::quoted(&path))?;
         }
         doc.landscapes.insert(path.clone(), edits.clone());
-        Ok(Self { edits, path, inverses: Vec::new(), target, model, seed: land.seed, half: land.cells() / 2, seen: BTreeSet::new(), last_tree: None })
+        Ok(Self {
+            edits, path, inverses: Vec::new(), target, model, seed: land.seed, half: land.cells() / 2, seen: BTreeSet::new(), last_tree: None,
+            owner, _holding: holding, revision: 0,
+        })
     }
 
     pub fn dab(&mut self, stream: &Streaming3D, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> Result<(), String> {
@@ -90,8 +125,9 @@ impl Stroke {
             _ => self.paint(places, radius, wanted, strength, erase).map_err(|why| format!("Can't read the landscape cells: {why}"))?,
         };
         if !records.is_empty() {
-            let inverse = self.edits.apply(Records(records)).map_err(|why| format!("Can't paint the landscape: {why}"))?;
+            let (inverse, revision) = self.edits.apply_from(&self.owner, Records(records), None).map_err(|why| format!("Can't paint the landscape: {why}"))?;
             self.inverses.push(inverse);
+            self.revision = revision;
         }
         Ok(())
     }
@@ -166,9 +202,9 @@ impl Stroke {
         if inverse.0.is_empty() {
             doc.cancel_edit(before);
         } else if keep {
-            doc.finish_stroke(before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse })));
+            doc.finish_stroke(before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse, revision: self.revision })));
         } else {
-            self.edits.apply(inverse).map_err(|why| format!("Can't restore the landscape: {why}"))?;
+            self.edits.apply_from(&self.owner, inverse, None).map_err(|why| format!("Can't restore the landscape: {why}"))?;
             doc.cancel_edit(before);
         }
         Ok(())
@@ -300,6 +336,133 @@ mod tests {
             assert_eq!(loaded.paint([8, 4]).layers, Some([0, 255, 0]));
             assert_eq!(loaded.paint([16, 4]).grass, existing.then_some(10));
         }
+    }
+
+    #[test]
+    fn reloading_or_closing_without_saving_drops_the_live_strokes() {
+        use super::super::EngineWorkspaceView;
+
+        for close in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join("Country.scene.hor");
+            let directory = "landscape/Country";
+            let text = "scene 3d\nentity Country { Landscape3D land { edits: \"landscape/Country\" } }\n";
+            std::fs::write(&file, text).unwrap();
+            let store = ContentStore::new(Arc::new(DiskSource::with_root(root.path())));
+            let live = Edits::open_shared(&store, directory).unwrap();
+            let value = Paint { grass: Some(10), ..Paint::default() };
+            live.apply(Records(vec![Record::Paint { vertex: [4, 4], value }])).unwrap();
+            let files = live.save().unwrap();
+            let original = std::fs::read(&files[0]).unwrap();
+
+            let mut view = EngineWorkspaceView::new();
+            view.set_workspace_data(Some(root.path().to_path_buf()), None);
+            view.load(file.clone());
+            let doc = view.document.as_mut().unwrap();
+            let stream = Streaming3D { active: Default::default(), names: vec![], source: Arc::new(TestCells) };
+            let land = Landscape3D { edits: AssetPath::new(directory), ..Landscape3D::default() };
+            let mut brush = Stroke::begin(doc, root.path(), (0, 0), &land, &stream, Target::Grass).unwrap();
+            brush.dab(&stream, &[Vec3::new(8., 0., 8.)], 4., 1., 1., false).unwrap();
+            brush.finish(doc, text.into(), true).unwrap();
+            assert_eq!(live.paint([4, 4]).grass, Some(255));
+
+            if close {
+                view.close_now(&file, false);
+                view.load(file);
+            } else {
+                assert!(view.take_other(&file));
+            }
+            let reopened = Edits::open_shared(&store, directory).unwrap();
+            assert_eq!(reopened.paint([4, 4]), value, "discard must replace the values even while the old viewport holds the store");
+            assert!(!view.document.as_ref().unwrap().dirty());
+            assert_eq!(std::fs::read(&files[0]).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn a_shared_folder_keeps_one_owner_and_protects_another_scenes_paint_from_undo() {
+        use super::super::EngineWorkspaceView;
+
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("A.scene.hor");
+        let b = root.path().join("B.scene.hor");
+        let directory = "landscape/Common";
+        let text = "scene 3d\nentity Country { Landscape3D land { edits: \"landscape/Common\" } }\n";
+        std::fs::write(&a, text).unwrap();
+        std::fs::write(&b, text).unwrap();
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(root.path())));
+        let shared = Edits::open_shared(&store, directory).unwrap();
+        let stream = Streaming3D { active: Default::default(), names: vec![], source: Arc::new(TestCells) };
+        let land = Landscape3D { edits: AssetPath::new(directory), ..Landscape3D::default() };
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.path().to_path_buf()), None);
+        let paint = |view: &mut EngineWorkspaceView, place: f32, part| {
+            let doc = view.document.as_mut().unwrap();
+            let mut brush = Stroke::begin(doc, root.path(), (0, 0), &land, &stream, Target::Layer(part))?;
+            brush.dab(&stream, &[Vec3::new(place, 0., 8.)], 4., 1., 1., false)?;
+            brush.finish(doc, text.into(), true)
+        };
+
+        view.load(a.clone());
+        paint(&mut view, 8., GroundPart3D::Red).unwrap();
+        paint(&mut view, 136., GroundPart3D::Red).unwrap();
+        view.load(b.clone());
+        assert_eq!(shared.paint([4, 4]).layers, Some([255, 0, 0]));
+        assert!(paint(&mut view, 8., GroundPart3D::Green).unwrap_err().contains("A.scene.hor"));
+        view.save_landscape_owner(&a);
+        view.finish_saves().unwrap();
+        assert!(shared.owner().is_none());
+
+        paint(&mut view, 8., GroundPart3D::Green).unwrap();
+        assert!(view.save());
+        view.load(a);
+        let doc = view.document.as_mut().unwrap();
+        doc.move_history(false).unwrap();
+        assert_eq!(shared.paint([68, 4]), Paint::default());
+        assert!(doc.move_history(false).unwrap_err().contains("Another scene"));
+        assert_eq!(shared.paint([4, 4]).layers, Some([0, 255, 0]));
+        assert_eq!(doc.steps(), [true, true]);
+    }
+
+    #[test]
+    fn a_recovered_stroke_keeps_the_scene_as_the_owner() {
+        use super::super::EngineWorkspaceView;
+
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("Country.scene.hor");
+        let directory = "landscape/Country";
+        let text = "scene 3d\nentity Country { Landscape3D land { edits: \"landscape/Country\" } }\n";
+        std::fs::write(&file, text).unwrap();
+        let stream = Streaming3D { active: Default::default(), names: vec![], source: Arc::new(TestCells) };
+        let land = Landscape3D { edits: AssetPath::new(directory), ..Landscape3D::default() };
+        let opened = || {
+            let mut view = EngineWorkspaceView::new();
+            view.set_workspace_data(Some(root.path().to_path_buf()), None);
+            view.load(file.clone());
+            view
+        };
+        let mut first = opened();
+        let doc = first.document.as_mut().unwrap();
+        let mut brush = Stroke::begin(doc, root.path(), (0, 0), &land, &stream, Target::Grass).unwrap();
+        brush.dab(&stream, &[Vec3::new(8., 0., 8.)], 4., 1., 1., false).unwrap();
+        brush.finish(doc, text.into(), true).unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while first.copy_strokes() {
+            assert!(std::time::Instant::now() < end, "the backup worker must finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (_, _, recovered) = first.unsaved_texts().next().unwrap();
+        let recovered = recovered.into_owned();
+        drop(first);
+
+        let mut second = opened();
+        assert!(second.take_back(&file, &recovered).unwrap());
+        let doc = second.document.as_ref().unwrap();
+        let edits = &doc.landscapes[directory];
+        assert_eq!(edits.owner().as_deref(), Some(file.as_path()));
+        assert_eq!(edits.paint([4, 4]).grass, Some(255));
+        assert!(edits.hold_brush(&root.path().join("Elsewhere.scene.hor")).is_err());
+        assert!(doc.dirty());
     }
 
     #[test]

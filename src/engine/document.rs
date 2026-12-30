@@ -1076,7 +1076,8 @@ struct Step {
 
 impl Step {
     fn is_one_with(&self, other: &Self) -> bool {
-        self.request.is_some() && self.request == other.request
+        let landscape = |step: &Self| matches!(step.stroke, Some(Stroke::Landscape(_)));
+        self.request.is_some() && self.request == other.request && !landscape(self) && !landscape(other)
     }
 }
 
@@ -1315,8 +1316,12 @@ impl Document {
     }
 
     pub(super) fn unsaved_landscapes(&self) -> impl Iterator<Item = (&str, &horizon::scene3d::streaming::edits::Edits)> {
-        self.landscapes.iter().filter(|(path, edits)| edits.is_dirty() && self.source.contains(&quoted(path)))
+        self.landscapes.iter().filter(|(path, edits)| edits.owner().as_deref() == Some(self.path.as_path()) && edits.is_dirty() && self.source.contains(&quoted(path)))
             .map(|(path, edits)| (path.as_str(), edits))
+    }
+
+    pub(super) fn landscape_copies(&self) -> Vec<(&str, super::landscape_brush::RecoveryCopy)> {
+        self.unsaved_landscapes().filter_map(|(path, edits)| Some((path, super::landscape_brush::RecoveryCopy::of(edits, self.revision)?))).collect()
     }
 
     /// The growth paint whose files don't have the latest strokes.
@@ -1472,6 +1477,16 @@ impl Document {
         self.revision = next_revision();
     }
 
+    pub(super) fn discard_landscape_strokes(&mut self) {
+        let owned: Vec<_> = self.landscapes.iter().filter_map(|(directory, edits)| {
+            (edits.owner().as_deref() == Some(self.path.as_path())).then(|| (directory.clone(), edits.clone()))
+        }).collect();
+        for (directory, edits) in owned {
+            edits.discard_from(&self.path);
+            self.forget_landscape_history(&directory);
+        }
+    }
+
     pub fn cancel_edit(&mut self, before: String) {
         let _ = self.replace_source(before);
     }
@@ -1538,7 +1553,7 @@ impl Document {
         }
         for (old, edits) in landscapes {
             let new = super::landscape_brush::new_path(root, self);
-            let copy = edits.fork(&new).map_err(|why| format!("Can't copy landscape edits: {why}"))?;
+            let copy = edits.fork(&new, &self.path).map_err(|why| format!("Can't copy landscape edits: {why}"))?;
             self.landscapes.remove(&old);
             self.landscapes.insert(new.clone(), copy);
             let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
@@ -1591,25 +1606,36 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
-        while let Some(step) = self.undo.pop() {
-            let there = self.go_to(step, true);
-            let goes_on = self.undo.last().is_some_and(|next| next.is_one_with(&there));
-            self.redo.push(there);
-            if !goes_on {
-                break;
-            }
-        }
+        let _ = self.move_history(false);
     }
 
     pub fn redo(&mut self) {
-        while let Some(step) = self.redo.pop() {
-            let there = self.go_to(step, false);
-            let goes_on = self.redo.last().is_some_and(|next| next.is_one_with(&there));
-            self.undo.push(there);
+        let _ = self.move_history(true);
+    }
+
+    pub(super) fn move_history(&mut self, redo: bool) -> Result<(), String> {
+        let next = if redo { self.redo.last_mut() } else { self.undo.last_mut() };
+        if let Some(Step { stroke: Some(Stroke::Landscape(change)), .. }) = next {
+            let edits = self.landscapes.get(&change.path).ok_or("The landscape of this stroke is closed.")?;
+            let (inverse, revision) = edits.apply_from(&self.path, change.inverse.clone(), Some(change.revision))
+                .map_err(|why| why.to_string())?;
+            let change = Arc::make_mut(change);
+            change.inverse = inverse;
+            change.revision = revision;
+            self.revision = next_revision();
+        }
+        loop {
+            let next = if redo { self.redo.pop() } else { self.undo.pop() };
+            let Some(step) = next else { break };
+            let there = self.go_to(step, !redo);
+            let (from, to) = if redo { (&self.redo, &mut self.undo) } else { (&self.undo, &mut self.redo) };
+            let goes_on = from.last().is_some_and(|next| next.is_one_with(&there));
+            to.push(there);
             if !goes_on {
                 break;
             }
         }
+        Ok(())
     }
 
     /// Answers with the way back.
@@ -1617,16 +1643,8 @@ impl Document {
         match &mut stroke {
             Some(Stroke::Painted(painted)) => self.masks.step(painted, back, next_revision()),
             Some(Stroke::Sculpted(sculpted)) => self.lands.step(Arc::make_mut(sculpted), next_revision()),
-            Some(Stroke::Landscape(change)) => {
-                let change = Arc::make_mut(change);
-                if let Some(edits) = self.landscapes.get(&change.path)
-                    && let Ok(inverse) = edits.apply(change.inverse.clone())
-                {
-                    change.inverse = inverse;
-                }
-            }
             Some(Stroke::Grown(grown)) => self.growth.step(Arc::make_mut(grown), next_revision()),
-            None => {}
+            Some(Stroke::Landscape(_)) | None => {}
         }
         let here = self.source.clone();
         if *source != here {

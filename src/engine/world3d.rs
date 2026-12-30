@@ -203,6 +203,7 @@ pub(super) struct DocumentWorld3D {
     isolation: Option<Isolation>,
     /// When to look whether the scene has another landscape now.
     land_due: Option<Instant>,
+    pub(super) landscape_edits: Option<horizon::scene3d::streaming::edits::Edits>,
     /// The sun and the sky have the daylight of a landscape.
     has_daylight: bool,
     /// What the document says, with its prefabs filled in, for who asks more of it than a world tells.
@@ -265,6 +266,7 @@ impl DocumentWorld3D {
             world,
             isolation: None,
             land_due: None,
+            landscape_edits: None,
             has_daylight: false,
             spec: None,
             part: Arc::default(),
@@ -443,6 +445,7 @@ impl DocumentWorld3D {
             self.land_due = Some(Instant::now() + if had_landscape { LAND_RESTS } else { Duration::ZERO });
         } else {
             self.land_due = None;
+            self.landscape_edits = None;
             landscape::stop(&mut self.world);
             // Its daylight goes with it.
             if std::mem::take(&mut self.has_daylight) {
@@ -470,6 +473,7 @@ impl DocumentWorld3D {
                         .map_err(|why| format!("Can't read landscape edits in {path}: {why}"))
                 }, Ok)
             }).transpose();
+            self.landscape_edits = edits.as_ref().ok().cloned().flatten();
             match edits.and_then(|edits| landscape::start_with_edits(&mut self.world, &self.registry, &scope, edits.as_ref())) {
                 Ok(_) => self.light_landscape(),
                 Err(why) => {

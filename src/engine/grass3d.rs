@@ -629,6 +629,9 @@ impl EngineWorkspaceView {
 
     fn begin_landscape(&mut self, index: usize, target: Target, point: Vec2, area: Rect, erase: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        if view.landscape_owner(document).is_some() {
+            return true;
+        }
         let Some(component) = document.entities[index].components.iter().position(|part| part.kind == LANDSCAPE) else { return false };
         let scene = &view.scene;
         let world = &scene.world;

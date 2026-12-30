@@ -1348,7 +1348,6 @@ impl EngineWorkspaceView {
             return false;
         }
         *looked = Some(Instant::now());
-        self.look_at_landscape_files();
         self.remember_choice();
         if let Some(unread) = self.unread.take_if(|unread| self.document.is_none() && modified(&unread.path) != unread.written)
         {
@@ -1787,12 +1786,8 @@ impl EngineWorkspaceView {
             Ok(said) => said,
             Err(why) => return self.result(Err(why)),
         };
-        if let Some(doc) = &mut self.document {
-            if redo {
-                doc.redo();
-            } else {
-                doc.undo();
-            }
+        if let Some(doc) = &mut self.document && let Err(why) = doc.move_history(redo) {
+            return self.result(Err(why));
         }
         self.follow_scatter_history();
         if goes_along {

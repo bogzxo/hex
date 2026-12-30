@@ -312,6 +312,7 @@ impl super::HexApp {
     /// Immediately scan expanded directories and project/solution manifests (e.g. on window
     /// focus regain) and apply all resulting events.
     pub(super) fn workspace_on_window_focus(&mut self) {
+        self.engine_look_at_landscape_files();
         self.workspace_sync_unsaved_guard();
         let exp_id = self.explorer_panel;
         let events = self
@@ -377,7 +378,8 @@ impl super::HexApp {
             _ => false,
         };
         let files = || self.editor.tabs().iter().filter_map(|tab| tab.path());
-        if is_known && files().eq(state.watched_files.iter().map(PathBuf::as_path)) && landscapes == state.watched_landscapes {
+        let landscapes_changed = landscapes != state.watched_landscapes;
+        if is_known && files().eq(state.watched_files.iter().map(PathBuf::as_path)) && !landscapes_changed {
             return;
         }
         let files: Vec<PathBuf> = files().map(Path::to_path_buf).collect();
@@ -395,6 +397,9 @@ impl super::HexApp {
         self.workspace_state.watched_rows = rows;
         self.workspace_state.watched_files = files;
         self.workspace_state.watched_landscapes = landscapes;
+        if landscapes_changed {
+            self.engine_look_at_landscape_files();
+        }
     }
 
     /// Tells the Explorer which files have errors, when there is another list of problems.

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use horizon::components3d::GroundPaint;
-use horizon::scene3d::streaming::{Streaming3D, edits::{Edits, SaveConflict}};
+use horizon::scene3d::streaming::edits::{Edits, Refreshed, SaveConflict};
 use horizon::terrain::Heights;
 
 use super::EngineWorkspaceView;
@@ -20,6 +20,7 @@ use super::document::{self, Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
 use super::growth_paint::{GrowthPaint, paint_file};
 use super::lands::{self, Land};
+use super::landscape_brush::RecoveryCopy;
 use super::masks::Mask;
 use super::scene_change::ShapeSave;
 use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay, write_atomic};
@@ -45,7 +46,8 @@ pub(crate) enum SaveNews {
     /// Another program wrote or deleted the file, and here are changes that it doesn't have. Until somebody decides,
     /// neither is thrown away.
     Changed(PathBuf),
-    LandscapeChanged(PathBuf, SaveConflict),
+    LandscapeChanged(PathBuf, SaveConflict, bool),
+    LandscapeRecovered(String),
     /// Somebody deleted the file, and what is open here has nothing that it didn't have.
     Gone(PathBuf),
     /// Why a file that was to be opened isn't, as a sentence.
@@ -91,7 +93,7 @@ fn put(path: &Path, text: &str) -> Result<(), EditorError> {
 pub(super) struct Saves {
     waiting: OnTheirWay<Save>,
     looking_at_landscape: OnTheirWay<LandscapeDiskWork>,
-    landscape_looked_at: Option<Instant>,
+    landscape_look_again: bool,
     editor_waiting: HashSet<PathBuf>,
     news: Vec<SaveNews>,
     /// What was said of each file that couldn't be written or read.
@@ -104,6 +106,7 @@ pub(super) struct Saves {
     masks: Files<Mask>,
     lands: Files<Land>,
     growth: Files<GrowthPaint>,
+    landscape_copies: Files<RecoveryCopy>,
     /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
     written: HashMap<PathBuf, String>,
     /// The text that an agent has just given a file, and the request it did that for.
@@ -113,6 +116,8 @@ pub(super) struct Saves {
 struct LandscapeDiskWork {
     scene: PathBuf,
     discarded: Option<String>,
+    refresh: Option<std::sync::mpsc::Receiver<Refreshed>>,
+    finish_save: bool,
 }
 
 fn landscape_conflict(error: &EditorError) -> Option<&SaveConflict> {
@@ -237,8 +242,7 @@ impl EngineWorkspaceView {
         }
         if let Some(document) = &self.document
             && let Some(view) = self.view3d.borrow().as_ref()
-            && let Some(stream) = view.scene.world.resources.get::<Streaming3D>()
-            && let Some(edits) = stream.source.edits()
+            && let Some(edits) = view.scene.landscape_edits.as_ref()
             && !stores.iter().any(|(_, old)| edits.same_store(old))
         {
             stores.push((document.path.clone(), edits.clone()));
@@ -250,34 +254,36 @@ impl EngineWorkspaceView {
         self.landscape_changes().into_iter().filter_map(|(_, edits)| edits.disk_directory()).collect()
     }
 
-    pub(super) fn look_at_landscape_files(&mut self) {
-        if !self.saves.looking_at_landscape.is_empty()
-            || self.saves.landscape_looked_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
-        {
+    pub(crate) fn look_at_landscape_files(&mut self) {
+        if !self.saves.looking_at_landscape.is_empty() {
+            self.saves.landscape_look_again = true;
             return;
         }
-        self.saves.landscape_looked_at = Some(Instant::now());
         for (path, edits) in self.landscape_changes() {
-            let before = move || edits.refresh().map(|_| ());
-            let job = LandscapeDiskWork { scene: path.clone(), discarded: None };
+            let (reply, refresh) = std::sync::mpsc::channel();
+            let before = move || {
+                let _ = reply.send(edits.refresh()?);
+                Ok(())
+            };
+            let job = LandscapeDiskWork { scene: path.clone(), discarded: None, refresh: Some(refresh), finish_save: false };
             if let Err(error) = self.saves.looking_at_landscape.hand_over_with(job, path.clone(), None, None, Some(Box::new(before))) {
-                self.saves.news.push(SaveNews::Failed(why_not_saved(&path, &error)));
+                self.saves.news.push(SaveNews::Unread(error.to_string()));
             }
         }
     }
 
-    pub(crate) fn answer_landscape_changed(&mut self, path: &Path, conflict: SaveConflict, overwrite: bool) {
-        let Some((_, edits)) = self.landscape_changes().into_iter().find(|(scene, edits)| scene == path && edits.directory() == conflict.directory) else { return };
-        if !edits.is_dirty() { return; }
+    pub(crate) fn answer_landscape_changed(&mut self, path: &Path, conflict: SaveConflict, overwrite: bool, finish_save: bool) {
+        let Some((_, edits)) = self.landscape_changes().into_iter().find(|(_, edits)| edits.directory() == conflict.directory) else { return };
         let discarded = (!overwrite).then_some(conflict.directory);
+        let saving = overwrite.then(|| edits.prepare_save());
         let work = move || {
-            if overwrite {
-                edits.save_replacing(&conflict.cells).map(|_| ())
+            if let Some(save) = saving {
+                save.write(&conflict.cells).map(|_| ())
             } else {
                 edits.reload_replacing(&conflict.cells)
             }
         };
-        let job = LandscapeDiskWork { scene: path.to_owned(), discarded };
+        let job = LandscapeDiskWork { scene: path.to_owned(), discarded, refresh: None, finish_save: overwrite && finish_save };
         if let Err(error) = self.saves.looking_at_landscape.hand_over_with(job, path.to_owned(), None, None, Some(Box::new(work))) {
             self.saves.news.push(SaveNews::Failed(why_not_saved(path, &error)));
         }
@@ -308,25 +314,44 @@ impl EngineWorkspaceView {
             }
         }
         while let Some((job, result)) = self.saves.looking_at_landscape.next(until) {
-            any = true;
             if let Err(error) = result {
                 if let Some(conflict) = landscape_conflict(&error) {
-                    self.saves.news.push(SaveNews::LandscapeChanged(job.scene, conflict.clone()));
+                    self.saves.news.push(SaveNews::LandscapeChanged(job.scene, conflict.clone(), job.finish_save));
+                } else if job.refresh.is_some() {
+                    self.saves.news.push(SaveNews::Unread(error.to_string()));
                 } else {
                     self.saves.news.push(SaveNews::Failed(why_not_saved(&job.scene, &error)));
                 }
+            } else if let Some(report) = job.refresh.and_then(|refresh| refresh.try_recv().ok()) {
+                any |= report.changed;
+                self.saves.news.extend(report.unread.into_iter().map(SaveNews::Unread));
+                self.saves.news.extend(report.recovered.into_iter().map(SaveNews::LandscapeRecovered));
+                if let Some(conflict) = report.conflict {
+                    self.saves.news.push(SaveNews::LandscapeChanged(job.scene, conflict, false));
+                }
             } else if let Some(directory) = job.discarded {
+                any = true;
                 for document in self.document.iter_mut().chain(self.open_documents.values_mut()) {
                     document.forget_landscape_history(&directory);
                 }
+            } else if job.finish_save {
+                any = true;
+                let (saves, document) = self.kept(&job.scene);
+                if let Some(document) = document && let Err(why) = saves.hand_over(document, true) {
+                    errors.push(why.clone());
+                    self.saves.news.push(SaveNews::Failed(why));
+                }
             }
+        }
+        if self.saves.looking_at_landscape.is_empty() && std::mem::take(&mut self.saves.landscape_look_again) {
+            self.look_at_landscape_files();
         }
         while let Some((save, answer)) = self.saves.waiting.next(until) {
             any = true;
             if let Err(error) = answer {
                 let why = self.saves.not_saved(&save.path, &error);
                 let news = if let Some(conflict) = landscape_conflict(&error) {
-                    SaveNews::LandscapeChanged(save.path, conflict.clone())
+                    SaveNews::LandscapeChanged(save.path, conflict.clone(), true)
                 } else {
                     match error {
                         EditorError::Changed(path) if save.open => SaveNews::Changed(path),
@@ -434,6 +459,7 @@ impl EngineWorkspaceView {
         if let Some(saved) = self.editors.save() {
             return self.end_editors(saved, wait);
         }
+        self.look_at_landscape_files();
         if let Some(path) = self.document.as_ref().map(|doc| doc.path.clone())
             && let Err(error) = self.before_scene_save(&path, wait)
         {
@@ -506,6 +532,7 @@ impl EngineWorkspaceView {
         if let Some(saved) = self.editors.save_one(path) {
             self.end_editors(saved, true);
         } else {
+            self.look_at_landscape_files();
             let shown = if self.is_preview() { &self.play_document } else { &self.document };
             let mut open = shown.iter().chain(self.open_documents.values());
             let handed_over = open.find(|document| document.path == path).map_or(Ok(()), |document| self.saves.hand_over(document, true));
@@ -563,20 +590,51 @@ impl EngineWorkspaceView {
         if let Some(taken) = self.editors.of_file(path).map(|editor| editor.take_other(path)) {
             return self.end_editors(taken, false);
         }
+        let _ = self.finish_saves();
         let read = std::fs::read_to_string(path);
         let read = read.map_err(|source| why_not_saved(path, &EditorError::Io { path: path.to_owned(), source }));
         let taken = read.and_then(|text| {
             if let Some(document) = self.kept(path).1 {
                 document.take_file(text.clone())?;
+                document.discard_landscape_strokes();
             }
             // The preview goes along with the scene it was started from.
             match self.document.as_mut().filter(|document| document.path == path && document.source != text) {
-                Some(document) => document.take_file(text),
+                Some(document) => {
+                    document.take_file(text)?;
+                    document.discard_landscape_strokes();
+                    Ok(())
+                }
                 None => Ok(()),
             }
         });
         self.forget_pictures();
         self.end_save(taken, false)
+    }
+
+    pub(super) fn discard_landscape_for(&mut self, path: &Path) {
+        let owned = self.document.iter().chain(self.open_documents.values()).any(|document| {
+            document.path == path && document.landscapes.values().any(|edits| edits.owner().as_deref() == Some(path))
+        });
+        if owned {
+            let _ = self.finish_saves();
+            if let Some(document) = self.kept(path).1 {
+                document.discard_landscape_strokes();
+            }
+        }
+    }
+
+    pub(crate) fn discard_all_landscapes(&mut self) {
+        for document in self.document.iter_mut().chain(self.open_documents.values_mut()) {
+            document.discard_landscape_strokes();
+        }
+    }
+
+    pub(super) fn save_landscape_owner(&mut self, owner: &Path) {
+        let (saves, document) = self.kept(owner);
+        let offered = document.ok_or_else(|| "Open the scene with the unsaved landscape edits first.".to_owned())
+            .and_then(|document| saves.hand_over(document, true));
+        self.end_save(offered, false);
     }
 
     /// Writes the document at `path` into another file and goes on with it there. The old file keeps what it has.
@@ -665,6 +723,9 @@ impl EngineWorkspaceView {
         }
         document.now_on_disk(&text);
         self.saves.written.insert(target.clone(), text);
+        if let Some(previous) = self.kept(path).1 {
+            previous.discard_landscape_strokes();
+        }
         self.open_documents.retain(|open, _| open != path && !super::same_file(open, &target));
         if shown {
             self.project = super::prefabs::base_dir(self.root.as_deref(), &target);
@@ -905,11 +966,14 @@ impl EngineWorkspaceView {
             let mut notes = self.saves.masks.notes(document.unsaved_masks());
             notes += &self.saves.lands.notes(document.unsaved_lands());
             notes += &self.saves.growth.notes(document.unsaved_growth());
+            let lands = document.landscape_copies();
+            notes += &self.saves.landscape_copies.notes(lands.iter().map(|(path, copy)| (*path, copy)));
             if notes.is_empty() {
                 return (path, document.revision(), source.into());
             }
             let line = if source.ends_with('\n') { "" } else { "\n" };
-            let state = document.revision().max(self.saves.masks.copied).max(self.saves.lands.copied).max(self.saves.growth.copied);
+            let state = document.revision().max(self.saves.masks.copied).max(self.saves.lands.copied).max(self.saves.growth.copied)
+                .max(self.saves.landscape_copies.copied);
             (path, state, format!("{source}{line}{notes}").into())
         })
     }
@@ -1011,6 +1075,11 @@ impl EngineWorkspaceView {
         let mut growth = std::mem::take(&mut self.saves.growth);
         more |= growth.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_growth));
         self.saves.growth = growth;
+        let mut copies = std::mem::take(&mut self.saves.landscape_copies);
+        let lands: Vec<_> = self.unsaved_open_documents().flat_map(Document::landscape_copies).collect();
+        more |= copies.copy(&root, lands.iter().map(|(path, copy)| (*path, copy)));
+        drop(lands);
+        self.saves.landscape_copies = copies;
         more
     }
 
@@ -1023,12 +1092,38 @@ impl EngineWorkspaceView {
     /// Shows a scene with the unsaved text that a Hex before this one had of it. `false` when its file has that text.
     pub(crate) fn take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         let mut document = Document::load(path)?;
-        let (text, notes) = without_notes(text, &[Mask::NOTE, Land::NOTE, GrowthPaint::NOTE]);
+        let (text, notes) = without_notes(text, &[Mask::NOTE, Land::NOTE, GrowthPaint::NOTE, RecoveryCopy::NOTE]);
         if *document.source == *text && notes.is_empty() {
             return Ok(false);
         }
         if *document.source != *text {
             document.take_back(text)?;
+        }
+        for (directory, copy) in noted::<RecoveryCopy>(notes) {
+            use horizon::content::{ContentStore, DiskSource};
+            use std::sync::Arc;
+
+            let root = super::prefabs::base_dir(self.root.as_deref(), path).ok_or("No project for the landscape recovery")?;
+            let recover = || -> Result<(Edits, PathBuf), String> {
+                let copies = root.join(RecoveryCopy::COPIES).canonicalize().map_err(|why| why.to_string())?;
+                let copy = copy.canonicalize().map_err(|why| why.to_string())?;
+                if !copy.starts_with(&copies) || copy == copies {
+                    return Err("The landscape recovery copy is outside the project.".to_owned());
+                }
+                let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+                let edits = Edits::open_shared(&store, &directory).map_err(|why| why.to_string())?;
+                edits.recover_unsaved(&copy, path).map_err(|why| why.to_string())?;
+                Ok((edits, copy))
+            };
+            match recover() {
+                Ok((edits, copy)) => {
+                    if let Some(folder) = edits.disk_directory() {
+                        self.saves.landscape_copies.take_up(folder, copy);
+                    }
+                    document.landscapes.insert(directory, edits);
+                }
+                Err(why) => self.push_console(format!("Can't recover the unsaved landscape edits in {directory}: {why}"), true),
+            }
         }
         for (mask, copy) in noted::<Mask>(notes) {
             let read = std::fs::read(&copy).map_err(|error| error.to_string());
@@ -1269,6 +1364,24 @@ mod tests {
         assert!(next.texts_state() > before && next.unsaved_texts().count() == 0);
         // Its tab in the editor hears of a new text, and that it was no other program.
         assert!(next.has_written(&path, &scene(5).replace('\n', "\r\n")) && !next.has_written(&path, &scene(6)));
+    }
+
+    #[test]
+    fn a_landscape_look_with_no_changes_leaves_the_editor_alone() {
+        use horizon::content::{ContentStore, DiskSource};
+        use std::sync::Arc;
+
+        let project = Project::new("landscape-unchanged");
+        let path = project.write("Main.scene.hor", "scene 3d\nentity Land { Landscape3D land { edits: \"landscape/Main\" } }\n");
+        let mut view = project.opened(&path);
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(&project.0)));
+        let edits = Edits::open_shared(&store, "landscape/Main").unwrap();
+        view.document.as_mut().unwrap().landscapes.insert("landscape/Main".to_owned(), edits);
+        let state = view.texts_state();
+        view.look_at_landscape_files();
+        assert_eq!(view.collect_saves(None), (false, vec![]), "no invalidation or repaint is asked for");
+        assert_eq!(view.texts_state(), state);
+        assert_eq!(view.saves_tick(), (vec![], false));
     }
 
     #[test]
