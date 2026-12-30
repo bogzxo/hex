@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentNames, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
 use horizon::components3d::{
-    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, FogVolume3D, Landscape3D, LightProbeVolume3D, NavMesh3D, OmniLight3D,
-    ReflectionProbe3D, SpotLight3D, Terrain3D, TerrainHole3D, TerrainLayer3D,
+    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, FogVolume3D, Landscape3D, LightProbeVolume3D, Mesh3D, NavMesh3D, OmniLight3D,
+    PrototypeBlock3D, ReflectionProbe3D, SpotLight3D, Terrain3D, TerrainHole3D, TerrainLayer3D,
 };
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
@@ -656,7 +656,12 @@ impl DocumentWorld3D {
         for id in ids.into_iter().filter(|id| !kept.contains(id)) {
             if parents.contains(&id) || context.contains(&id) {
                 if let Some(entity) = self.world.entity(id) {
-                    components.extend(entity.component_infos().filter(|info| info.enabled && !isolation_context(info.type_id)).map(|info| info.id));
+                    // Painted terrain can use the block or mesh on its own entity as its receiving surface.
+                    let has_terrain = entity.enabled_components::<Terrain3D>().next().is_some();
+                    let is_surface = |kind: TypeId| has_terrain && [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>()].contains(&kind);
+                    components.extend(entity.component_infos()
+                        .filter(|info| info.enabled && !isolation_context(info.type_id) && !is_surface(info.type_id))
+                        .map(|info| info.id));
                 }
             } else if self.world.parent_of(id).flatten().is_none_or(|parent| kept.contains(&parent) || parents.contains(&parent) || context.contains(&parent))
                 && self.world.entity(id).is_some_and(|entity| entity.enabled)
@@ -1106,6 +1111,9 @@ mod tests {
         let enabled = |world: &DocumentWorld3D, index| world.world.hierarchy_enabled(world.id_of(index).unwrap());
         assert!(!enabled(&world, 0) && enabled(&world, 1));
         assert!((3..7).all(|id| enabled(&world, id)));
+        let land = world.world.entity(world.id_of(6).unwrap()).unwrap();
+        assert!(land.enabled_components::<Terrain3D>().next().is_some());
+        assert!(land.enabled_components::<PrototypeBlock3D>().next().is_some(), "painted terrain needs its receiving surface");
         document.delete_all(&[2]).unwrap();
         assert!(world.read(&document));
         assert_eq!(world.isolation_counts(), Some((1, 6)));
