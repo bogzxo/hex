@@ -1342,22 +1342,9 @@ impl Document {
         Ok(())
     }
 
-    fn patch(&mut self, mut edits: Vec<Change>, record: bool) -> Result<(), String> {
+    fn patch(&mut self, edits: Vec<Change>, record: bool) -> Result<(), String> {
         let _slow = SlowRender::scope("the text of a scene", "change");
-        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-        if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
-            return Err("Conflicting edits at the same position".into());
-        }
-        // From the front to the back, so that a thousand of them don't move a long text a thousand times.
-        let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
-        let mut source = String::with_capacity(self.source.len() + added);
-        let mut kept = 0;
-        for (range, text) in edits.into_iter().rev() {
-            source.push_str(&self.source[kept..range.start]);
-            source.push_str(&text);
-            kept = range.end;
-        }
-        source.push_str(&self.source[kept..]);
+        let source = horizon_hidl::documents::patch_source(&self.source, edits)?;
         if source == self.source {
             return Ok(());
         }

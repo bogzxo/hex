@@ -289,10 +289,10 @@ impl PageModel for MaterialPage {
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
         let mut results = Vec::new();
         while let Some(answer) = self.writes.finish(until) {
+            let is_copy = matches!(&answer, Ok(TextSaveResult::Copy { .. }));
             let complete = match &answer {
                 Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
-                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
-                Err(_) => false,
+                _ => false,
             };
             let done = match answer {
                 Ok(TextSaveResult::Update(writes)) => {
@@ -317,7 +317,7 @@ impl PageModel for MaterialPage {
             };
             let succeeded = complete && done.iter().all(Result::is_ok);
             results.extend(done);
-            if !succeeded {
+            if !is_copy && !succeeded {
                 self.writes.keep_copies();
             }
             if let Err(why) = self.writes.resume(self.root.clone(), |path| {

@@ -8,6 +8,7 @@ use horizon::assets2d::PropertyKind;
 use horizon::assets3d::{AssetPath, WearKind, WearLook, WearPlace};
 use horizon::components3d::{MOST_EFFECTS, Material3D, Materials3D, WearEffect3D, WearPreset3D};
 use horizon::hidl::Value;
+use horizon::hidl::documents::{PresetKind, PresetListEdit, edit_preset_list, set_preset_field, set_preset_list_field};
 use horizon_core::Color;
 use horizon_ui::controls::Tool;
 use horizon_ui::details::{Block, DetailsEvent, Holds, Page, PageRow};
@@ -129,37 +130,45 @@ fn now(look: &WearLook, field: &str) -> f64 {
     (f64::from(value) * 1e5).round() / 1e5
 }
 
-/// The effects as a file has them, each in a line of its own.
-fn written(effects: &[WearEffect3D]) -> String {
+/// The fields explicitly set on an effect made by the editor.
+fn effect_fields(effect: &WearEffect3D) -> Vec<(&'static str, String)> {
     let word = |field: &str, at: usize| {
         let kind = WearEffect3D::FIELDS.iter().find(|own| own.name == field).map(|own| own.kind);
         if let Some(PropertyKind::Choice(words)) = kind { words.get(at).copied().unwrap_or_default() } else { "" }
     };
-    let line = |effect: &WearEffect3D| {
-        let mut says = vec![format!("effect: {}", word("effect", effect.effect as usize))];
-        let usual = WearEffect3D::default();
-        if effect.preset != usual.preset {
-            says.push(format!("preset: {}", word("preset", effect.preset as usize)));
-        }
-        if !effect.enabled {
-            says.push("enabled: false".into());
-        }
-        says.extend(effect.place.map(|place| format!("place: {}", word("place", place as usize))));
-        let mut effect = effect.clone();
-        for field in ["amount", "size", "length", "direction", "spread", "depth", "roughness", "metallic", "opacity"] {
-            let unit = if field == "direction" { "deg" } else { "" };
-            says.extend(own(&mut effect, field).and_then(|own| *own).map(|value| format!("{field}: {value}{unit}")));
-        }
-        let color = effect.color.map(|color| schema3d::written(&Value::Vector(vec![color.r, color.g, color.b, 1.0]), PropertyKind::Color));
-        says.extend(color.map(|color| format!("color: {color}")));
-        if effect.seed != 0 {
-            says.push(format!("seed: {}", effect.seed));
-        }
-        if !effect.mask.is_empty() {
-            says.push(format!("mask: \"{}\"", effect.mask.as_str()));
-        }
-        format!("        {{ {} }},\n", says.join(", "))
-    };
+    let mut says = vec![("effect", word("effect", effect.effect as usize).to_owned())];
+    let usual = WearEffect3D::default();
+    if effect.preset != usual.preset {
+        says.push(("preset", word("preset", effect.preset as usize).to_owned()));
+    }
+    if !effect.enabled {
+        says.push(("enabled", "false".into()));
+    }
+    says.extend(effect.place.map(|place| ("place", word("place", place as usize).to_owned())));
+    let mut effect = effect.clone();
+    for field in ["amount", "size", "length", "direction", "spread", "depth", "roughness", "metallic", "opacity"] {
+        let unit = if field == "direction" { "deg" } else { "" };
+        says.extend(own(&mut effect, field).and_then(|own| *own).map(|value| (field, format!("{value}{unit}"))));
+    }
+    let color = effect.color.map(|color| schema3d::written(&Value::Vector(vec![color.r, color.g, color.b, 1.0]), PropertyKind::Color));
+    says.extend(color.map(|color| ("color", color)));
+    if effect.seed != 0 {
+        says.push(("seed", effect.seed.to_string()));
+    }
+    if !effect.mask.is_empty() {
+        says.push(("mask", horizon::hidl::write_value(&Value::String(effect.mask.as_str().to_owned()))));
+    }
+    says
+}
+
+fn written_effect(effect: &WearEffect3D) -> String {
+    let fields: Vec<_> = effect_fields(effect).into_iter().map(|(name, value)| format!("{name}: {value}")).collect();
+    format!("{{ {} }}", fields.join(", "))
+}
+
+/// An inherited list is written out when the material first gives it a value of its own.
+fn written(effects: &[WearEffect3D]) -> String {
+    let line = |effect| format!("        {},\n", written_effect(effect));
     if effects.is_empty() { "[]".to_owned() } else { format!("[\n{}    ]", effects.iter().map(line).collect::<String>()) }
 }
 
@@ -267,16 +276,34 @@ impl Bench {
         Page { blocks, is_small: true, ..Page::new(format!("effect {at}"), name_of(effect.effect), "") }
     }
 
-    fn put_effects(&mut self, now: &mut Texts, about: &str, effects: &[WearEffect3D]) -> Done {
-        let text = written(effects);
-        self.edit(now, about, LIST, Some(&text))
+    fn put_effect(&mut self, now: &mut Texts, at: usize, field: &str, effects: &[WearEffect3D]) -> Done {
+        if effects[at] == self.effects()[at] {
+            return Done::Looked;
+        }
+        let name = field.strip_prefix(RESET).unwrap_or(field);
+        let value = effect_fields(&effects[at]).into_iter().find(|(key, _)| *key == name).map(|(_, value)| value);
+        self.edit_effects(now, &format!("{LIST} {at} {field}"), effects, |text| {
+            set_preset_list_field(PresetKind::Material, text, LIST, at, name, value.as_deref())
+        })
+    }
+
+    fn edit_effects(
+        &mut self, now: &mut Texts, about: &str, effects: &[WearEffect3D],
+        edit: impl FnOnce(&str) -> Result<Option<String>, horizon::hidl::DataError>,
+    ) -> Done {
+        self.edit_text(now, about, |text| {
+            match edit(text).ok()? {
+                Some(new) => Some(new),
+                None => set_preset_field(PresetKind::Material, text, LIST, Some(&written(effects))).ok(),
+            }
+        })
     }
 
     /// Something other than a value, which is always a step of its own.
-    fn rearrange(&mut self, now: &mut Texts, change: impl FnOnce(&mut Vec<WearEffect3D>)) -> Done {
+    fn rearrange(&mut self, now: &mut Texts, edit: PresetListEdit<'_>, change: impl FnOnce(&mut Vec<WearEffect3D>)) -> Done {
         let mut effects = self.effects().to_vec();
         change(&mut effects);
-        match self.put_effects(now, LIST, &effects) {
+        match self.edit_effects(now, LIST, &effects, |text| edit_preset_list(PresetKind::Material, text, LIST, edit)) {
             Done::Changed(_) => Done::Changed(None),
             done => done,
         }
@@ -286,7 +313,9 @@ impl Bench {
         if self.effects().len() >= MOST_EFFECTS {
             return Done::Looked;
         }
-        let done = self.rearrange(now, |effects| effects.push(WearEffect3D::of(kind, WearPreset3D::Used)));
+        let effect = WearEffect3D::of(kind, WearPreset3D::Used);
+        let text = written_effect(&effect);
+        let done = self.rearrange(now, PresetListEdit::Append(&text), |effects| effects.push(effect));
         self.effect = self.effects().len().checked_sub(1);
         done
     }
@@ -303,10 +332,15 @@ impl Bench {
             (EFFECTS, Said::Tool(line, tool)) => {
                 let Some(at) = self.at_line(line) else { return Done::Looked };
                 if tool != 0 {
-                    return self.rearrange(now, |effects| effects[at].enabled = !effects[at].enabled);
+                    let mut effects = self.effects().to_vec();
+                    effects[at].enabled = !effects[at].enabled;
+                    return match self.put_effect(now, at, "enabled", &effects) {
+                        Done::Changed(_) => Done::Changed(None),
+                        done => done,
+                    };
                 }
                 self.effect = None;
-                return self.rearrange(now, |effects| drop(effects.remove(at)));
+                return self.rearrange(now, PresetListEdit::Remove(at), |effects| drop(effects.remove(at)));
             }
             (EFFECTS, Said::Lifted(line)) => self.lifts = self.at_line(line),
             (EFFECTS, Said::Dropped { lands, .. }) => {
@@ -320,7 +354,7 @@ impl Bench {
                 let Some(at) = self.at_line(line) else { return Done::Looked };
                 let to = at + usize::from(is_above);
                 let to = if to > from { to - 1 } else { to };
-                let done = self.rearrange(now, |effects| {
+                let done = self.rearrange(now, PresetListEdit::Move { from, to }, |effects| {
                     let moved = effects.remove(from);
                     effects.insert(to, moved);
                 });
@@ -383,7 +417,7 @@ impl Bench {
             DetailsEvent::Picked(_) | DetailsEvent::Left(_) | DetailsEvent::Entered(_) => return Done::Changed(None),
             _ => return Done::Looked,
         };
-        self.put_effects(now, &format!("{LIST} {at} {field}"), &effects)
+        self.put_effect(now, at, &field, &effects)
     }
 
     /// Whether a line can be dragged to another place, with its name.
@@ -413,13 +447,31 @@ impl Bench {
     /// The effect that is open goes with the key Delete.
     pub fn remove_effect(&mut self, now: &mut Texts) -> Done {
         let Some(at) = self.effect.take().filter(|at| *at < self.effects().len()) else { return Done::Looked };
-        self.rearrange(now, |effects| drop(effects.remove(at)))
+        self.rearrange(now, PresetListEdit::Remove(at), |effects| drop(effects.remove(at)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_one_wear_value_keeps_the_other_effects_as_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("worn.material.hor");
+        let file = folder.path().join(material.as_str());
+        let original = "// Door finish\r\nmaterial Worn {\r\n  wear: { effects: [\r\n    { opacity: 0.200, /* keep */ effect: dust },\r\n    { amount: 0.300, effect: scratches }, // handle\r\n  ] },\r\n\r\n  roughness: 0.800,\r\n}\r\n";
+        std::fs::write(&file, original).unwrap();
+        let mut now = Texts::new();
+        let mut bench = Bench { root: folder.path().to_owned(), ..Bench::default() };
+        bench.learn([(material.clone(), Rc::from(original))].into_iter().collect(), &mut now);
+        bench.choose(material);
+        bench.effect = Some(1);
+        let done = bench.effect_wanted(&mut now, DetailsEvent::Number("amount".into(), 0.75));
+        assert!(matches!(done, Done::Changed(_)), "{done:?}");
+        assert_eq!(bench.save(&now), Ok(1));
+        assert_eq!(std::fs::read(file).unwrap(), original.replace("0.300", "0.75").as_bytes());
+    }
 
     #[test]
     fn painted_wear_shows_its_placement() {

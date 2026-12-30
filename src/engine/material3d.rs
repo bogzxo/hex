@@ -233,8 +233,12 @@ impl Bench {
 
     /// Gives a field of the material in front another value, or that of its base. `about` says which changes belong together.
     fn edit(&mut self, now: &mut Texts, about: &str, field: &str, value: Option<&str>) -> Done {
+        self.edit_text(now, about, |text| set_preset_field(PresetKind::Material, text, field, value).ok())
+    }
+
+    fn edit_text(&mut self, now: &mut Texts, about: &str, edit: impl FnOnce(&str) -> Option<String>) -> Done {
         let Some((path, text)) = self.chosen.as_ref().and_then(|path| now.get_key_value(path)) else { return Done::Looked };
-        let Ok(new) = set_preset_field(PresetKind::Material, text, field, value) else { return Done::Looked };
+        let Some(new) = edit(text) else { return Done::Looked };
         if new == **text {
             return Done::Looked;
         }

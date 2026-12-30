@@ -199,10 +199,18 @@ impl Outfit {
         self.now.files.iter().filter(|(path, file)| self.saved.get(*path) != Some(*file)).map(|(path, _)| path)
     }
 
+    fn garment_text(&self, garment: &AssetPath) -> Result<String, String> {
+        let file = &self.now.files[garment];
+        match self.saved_texts.get(garment) {
+            Some(text) => file.write_edits(text),
+            None => file.write(),
+        }
+    }
+
     fn garment_plan(&self, garment: &AssetPath, confirmed: bool) -> Result<TextWrite, String> {
         Ok(TextWrite {
             path: PathBuf::from(garment.as_str()),
-            text: self.now.files[garment].write()?,
+            text: self.garment_text(garment)?,
             original: self.saved_texts.get(garment).map(|text| text.as_bytes().to_vec()),
             confirmed: self.conflicts.get(garment).filter(|_| confirmed).cloned(),
         })
@@ -232,7 +240,7 @@ impl Outfit {
     fn copy_text(&self, file: &Path) -> Result<String, String> {
         match self.bench.material_in(&self.now.materials, file) {
             Some(material) => Ok(self.now.materials[&material].to_string()),
-            None => self.now.files[&self.garment_in(file)?].write(),
+            None => self.garment_text(&self.garment_in(file)?),
         }
     }
 
@@ -954,10 +962,10 @@ impl PageModel for Outfit {
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
         let mut results = Vec::new();
         while let Some(answer) = self.writes.finish(until) {
+            let is_copy = matches!(&answer, Ok(TextSaveResult::Copy { .. }));
             let complete = match &answer {
                 Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
-                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
-                Err(_) => false,
+                _ => false,
             };
             let done = match answer {
                 Ok(TextSaveResult::Update(writes)) => {
@@ -982,7 +990,7 @@ impl PageModel for Outfit {
             };
             let succeeded = complete && done.iter().all(Result::is_ok);
             results.extend(done);
-            if !succeeded {
+            if !is_copy && !succeeded {
                 self.writes.keep_copies();
             }
             if let Err(why) = self.writes.resume(self.root.clone(), |path| {
@@ -1068,6 +1076,35 @@ mod tests {
     }
 
     #[test]
+    fn saving_an_outfit_edit_changes_only_the_garment_value() {
+        let root = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        let garment = path("coat");
+        own.root = root.path().to_owned();
+        let target = own.root.join(garment.as_str());
+        let copy = target.with_file_name("copy.garment.hor");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let text = "\u{feff}// winter coat\r\nlet garment = {\r\n\tmodel: \"clothes/coat.glb\",\r\n\tsupport: { arms: 0.250, /* measured */ chest: 0.20 },\r\n\r\n\tslot: \"outer\" // layers\r\n};\r\n";
+        std::fs::write(&target, text).unwrap();
+        let file = Rc::new(GarmentFile::read(text).unwrap());
+        own.now.files.insert(garment.clone(), file.clone());
+        own.saved.insert(garment.clone(), file);
+        own.saved_texts.insert(garment.clone(), text.into());
+
+        own.change(&garment, "support arms", |file| file.support.arms = 0.5);
+        own.save().unwrap();
+        assert_eq!(own.finished_saves(None), [Ok(target.clone())]);
+        let after = text.replace("arms: 0.250", "arms: 0.5");
+        assert_eq!(std::fs::read(&target).unwrap(), after.as_bytes());
+
+        own.change(&garment, "support chest", |file| file.support.chest = 0.4);
+        own.save_as(&target, &copy).unwrap();
+        assert_eq!(own.finished_saves(None), [Ok(copy.clone())]);
+        assert_eq!(std::fs::read(&target).unwrap(), after.as_bytes());
+        assert_eq!(std::fs::read(copy).unwrap(), after.replace("chest: 0.20", "chest: 0.4").as_bytes());
+    }
+
+    #[test]
     fn saving_a_garment_keeps_an_external_edit_until_it_is_confirmed() {
         let folder = tempfile::tempdir().unwrap();
         let mut own = outfit(&[("coat", "outer")]);
@@ -1135,7 +1172,7 @@ mod tests {
         own.save().unwrap();
         // Simulate the file index reporting only the first completed write in this batch.
         let before = std::fs::read_to_string(&paths[0]).unwrap();
-        std::fs::write(&paths[0], own.now.files[&coat].write().unwrap()).unwrap();
+        std::fs::write(&paths[0], own.garment_text(&coat).unwrap()).unwrap();
         names.read_now(&own.root, &paths);
         own.learn(&names.index);
         std::fs::write(&paths[0], before).unwrap();
@@ -1182,6 +1219,30 @@ mod tests {
         assert_eq!(std::fs::read_to_string(file).unwrap(), other);
         let saved = GarmentFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap();
         assert_eq!(saved.support.arms, 0.5);
+    }
+
+    #[test]
+    fn an_update_queued_behind_a_failed_copy_still_saves() {
+        use crate::engine::EngineWorkspaceView;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let file = own.root.join(garment.as_str());
+        let target = file.with_file_name("directory.garment.hor");
+        std::fs::create_dir_all(&target).unwrap();
+        let original = own.saved[&garment].write().unwrap();
+        std::fs::write(&file, &original).unwrap();
+        own.saved_texts.insert(garment.clone(), original.into());
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save_as(&file, &target).unwrap();
+        own.change(&garment, "support arms", |garment| garment.support.arms = 0.5);
+        own.save().unwrap();
+        drop(disk);
+        let results = own.finished_saves(None);
+        assert!(matches!(results.as_slice(), [Err(_), Ok(saved)] if *saved == file), "{results:?}");
+        assert_eq!(GarmentFile::read(&std::fs::read_to_string(file).unwrap()).unwrap().support.arms, 0.5);
     }
 
     #[test]
