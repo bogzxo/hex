@@ -23,6 +23,9 @@ use super::clips::{rig_of_text, rig_text, write_beside};
 
 mod bones;
 mod colliders;
+// Nothing paints the page yet.
+#[allow(dead_code)]
+mod hair;
 mod humanoid;
 mod panel;
 mod preview;
