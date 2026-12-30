@@ -106,12 +106,23 @@ impl Side3D {
         }
         self.library.provide(&mut self.scene.world);
         show_growth(&mut self.scene.world, frame);
+        let waits_for_growth = self.scene.world.resources.get::<horizon::components3d::Growths3D>()
+            .is_some_and(horizon::components3d::Growths3D::awaits_models);
         let marked = Some((chosen, document.revision()));
         if self.marked != marked {
             self.marked = marked;
             self.stage.extractor.mark(chosen.into_iter().flat_map(|index| self.scene.family(index)));
         }
         self.stage.draw(&self.scene.world, area, &[], card, frame);
+        if waits_for_growth {
+            self.library.provide(&mut self.scene.world);
+            show_growth(&mut self.scene.world, frame);
+            if !self.scene.world.resources.get::<horizon::components3d::Growths3D>()
+                .is_some_and(horizon::components3d::Growths3D::awaits_models)
+            {
+                horizon::scene_view::wake(frame, 0.0);
+            }
+        }
     }
 
     pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
