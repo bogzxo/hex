@@ -440,7 +440,7 @@ fn two_unsaved_sql_queries_keep_their_language_after_restart() {
     app(&mut first).with_editor(|editor| {
         for sql in ["SELECT 1", "SELECT 2"] {
             let id = editor.new_file_named("Query.sql");
-            editor.tab_by_id_mut(id).expect("query tab").document_mut().set_text(sql);
+            editor.tab_by_id_mut(id).expect("query tab").document_mut().set_text(sql.to_owned());
         }
     });
     until_copied(&mut first, &folder, 2);
