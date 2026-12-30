@@ -1146,9 +1146,12 @@ impl Viewport3D {
         if self.growing.is_some() || self.scene.world.resources.contains::<Growths3D>() || self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
         }
-        self.update_growth(document, &chosen, frame);
+        self.prune_growth(document, &chosen);
         document.growth.show(&mut self.scene.world, self.growing.as_ref().and_then(growing::Growing::held));
         show_growth(&mut self.scene.world, frame);
+        self.update_growth(document, &chosen, frame);
+        let waits_for_growth = self.scene.world.resources.get::<Growths3D>().is_some_and(Growths3D::awaits_models)
+            || self.growing.as_ref().is_some_and(growing::Growing::awaits_model);
         if game.is_none() {
             self.scene.world.resources.get_or_default::<DebugDraw3D>().prepare_pipelines();
         }
@@ -1179,6 +1182,16 @@ impl Viewport3D {
         }
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
+        }
+        if waits_for_growth {
+            self.library.provide(&mut self.scene.world);
+            show_growth(&mut self.scene.world, frame);
+            self.update_growth(document, &chosen, frame);
+            let arrived = !self.scene.world.resources.get::<Growths3D>().is_some_and(Growths3D::awaits_models)
+                && !self.growing.as_ref().is_some_and(growing::Growing::awaits_model);
+            if arrived {
+                wake(frame, 0.0);
+            }
         }
         let library = &self.library;
         let provide = |world: &mut World| library.provide(world);
