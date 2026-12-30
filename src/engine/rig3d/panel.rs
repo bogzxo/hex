@@ -9,6 +9,7 @@ use horizon_ui::{Paint, Theme};
 use horizon_ui::dialogs::wrap_lines as wrap;
 use super::super::{Button, icon, label, pill, tool_button};
 use super::humanoid::{self, Shape};
+use super::page::{Page, PageModel};
 use super::{Part, Press, RigEditor, Row, Slider, Spot, Stage, title};
 use horizon_ui::look::parts::fit;
 
@@ -78,6 +79,91 @@ pub(super) fn metres(size: f32) -> String {
         size if size >= 1.0 => format!("{size:.2} m"),
         size if size >= 0.1 => format!("{:.0} cm", size * 100.0),
         size => format!("{:.1} cm", size * 100.0),
+    }
+}
+
+/// The line below the panels, with what there is to know.
+fn foot(ctx: &mut Paint<'_>, area: Rect, (says, is_bad): (String, bool)) {
+    let ink = if is_bad { ctx.theme.danger } else { ctx.theme.quiet() };
+    ctx.canvas.fill_rect(area, ctx.theme.surface);
+    let says = fit(ctx.font, &says, 13.0, area.width - PAD * 2.0);
+    label(ctx.canvas, ctx.font, &says, area.x + PAD, area.y + 5.0, ink);
+}
+
+/// Paints everything beside the viewport and the panels of a page, and notes what can be clicked.
+pub(super) fn paint_page(ctx: &mut Paint<'_>, area: Rect, page: Page, model: &dyn PageModel, spots: &mut Vec<Spot>) {
+    let parts = layout(area);
+    for side in [parts.left, parts.right] {
+        ctx.canvas.fill_rect(side, ctx.theme.surface);
+    }
+    foot(ctx, parts.foot, model.status());
+    let mut bar = Bar::new(ctx, spots, parts.bar, page);
+    let [undo, redo] = model.steps();
+    if bar.tool("Undo", look(undo), Press::Undo, "Ctrl+Z") && bar.tool("Redo", look(redo), Press::Redo, "Ctrl+Y") {
+        bar.save(&model.title(), model.is_changed(), "Save the changed files (Ctrl+S)".into());
+    }
+}
+
+fn look(can: bool) -> Button {
+    if can { Button::Plain } else { Button::Off }
+}
+
+/// Paints one button beside the other, from the left.
+struct Bar<'a, 'b, 'c> {
+    ctx: &'a mut Paint<'b>,
+    spots: &'c mut Vec<Spot>,
+    area: Rect,
+    x: f32,
+}
+
+impl<'a, 'b, 'c> Bar<'a, 'b, 'c> {
+    /// Begins with the pages of the editor.
+    fn new(ctx: &'a mut Paint<'b>, spots: &'c mut Vec<Spot>, area: Rect, page: Page) -> Self {
+        ctx.canvas.fill_rect(area, ctx.theme.surface);
+        let mut bar = Self { ctx, spots, area, x: area.x + PAD };
+        for own in Page::ALL {
+            bar.pill(own.name(), own == page, Press::Page(own), own.hint());
+        }
+        bar.ctx.canvas.fill_rect(Rect::new(bar.x + 4.0, area.y + 11.0, 1.0, area.height - 22.0), bar.ctx.theme.line());
+        bar.x += 13.0;
+        bar
+    }
+
+    fn place(&mut self, text: &str) -> Rect {
+        let rect = Rect::new(self.x, self.area.y + 6.0, self.ctx.font.measure(text, 13.0).x + 20.0, BUTTON);
+        self.x += rect.width + 4.0;
+        rect
+    }
+
+    fn pill(&mut self, text: &str, is_chosen: bool, press: Press, hint: &str) {
+        let rect = self.place(text);
+        pill(self.ctx, rect, text, is_chosen);
+        self.spots.push(Spot { area: rect, press, hint: hint.into() });
+    }
+
+    /// Whether there was room for it.
+    fn tool(&mut self, text: &str, look: Button, press: Press, hint: &str) -> bool {
+        let rect = self.place(text);
+        if rect.right() > self.area.right() - PAD {
+            return false;
+        }
+        tool_button(self.ctx, rect, text, look, false);
+        self.spots.push(Spot { area: rect, press, hint: hint.into() });
+        true
+    }
+
+    /// The button at the right, with the name of the file before it.
+    fn save(&mut self, file: &str, is_changed: bool, hint: String) {
+        let save = Rect::new(self.area.right() - PAD - 60.0, self.area.y + 6.0, 60.0, BUTTON);
+        if save.x < self.x {
+            return;
+        }
+        let Paint { font, theme, .. } = *self.ctx;
+        tool_button(self.ctx, save, "Save", look(is_changed), false);
+        self.spots.push(Spot { area: save, press: Press::Save, hint });
+        let name = fit(font, file.rsplit('/').next().unwrap_or(file), 13.0, (save.x - self.x - 16.0).max(0.0));
+        let wide = font.measure(&name, 13.0).x;
+        label(self.ctx.canvas, font, &name, save.x - wide - 8.0, self.area.y + 11.0, theme.quiet());
     }
 }
 
@@ -156,11 +242,7 @@ impl RigEditor {
         for side in [parts.left, parts.right] {
             ctx.canvas.fill_rect(side, ctx.theme.surface);
         }
-        let (says, is_bad) = self.wrong.as_ref().map_or_else(|| self.status(), |why| (format!("{why}."), true));
-        let ink = if is_bad { ctx.theme.danger } else { ctx.theme.quiet() };
-        ctx.canvas.fill_rect(parts.foot, ctx.theme.surface);
-        let says = fit(ctx.font, &says, 13.0, parts.foot.width - PAD * 2.0);
-        label(ctx.canvas, ctx.font, &says, parts.foot.x + PAD, parts.foot.y + 5.0, ink);
+        foot(ctx, parts.foot, self.wrong.as_ref().map_or_else(|| self.status(), |why| (format!("{why}."), true)));
         if self.edit.is_none() || parts.left.width < SIDES[0] * 0.5 {
             return;
         }
@@ -169,43 +251,23 @@ impl RigEditor {
     }
 
     fn paint_bar(&self, ctx: &mut Paint<'_>, bar: Rect, spots: &mut Vec<Spot>) {
-        ctx.canvas.fill_rect(bar, ctx.theme.surface);
-        let mut x = bar.x + PAD;
-        let mut place = |ctx: &Paint<'_>, text: &str| {
-            let rect = Rect::new(x, bar.y + 6.0, ctx.font.measure(text, 13.0).x + 20.0, BUTTON);
-            x += rect.width + 4.0;
-            rect
-        };
+        let mut bar = Bar::new(ctx, spots, bar, Page::Rig);
         for stage in Stage::ALL {
-            let rect = place(ctx, stage.name());
-            pill(ctx, rect, stage.name(), self.stage == stage);
-            spots.push(Spot { area: rect, press: Press::Stage(stage), hint: stage.hint().into() });
+            bar.pill(stage.name(), self.stage == stage, Press::Stage(stage), stage.hint());
         }
         let Some(edit) = &self.edit else { return };
-        let look = |can: bool| if can { Button::Plain } else { Button::Off };
         for (text, button, press, hint) in [
             ("Undo", look(edit.can_undo()), Press::Undo, "Ctrl+Z"),
             ("Redo", look(edit.can_redo()), Press::Redo, "Ctrl+Y"),
             ("Mirror", if self.mirror { Button::On } else { Button::Plain }, Press::Mirror, "Applies each edit to the opposite side as well"),
             ("Auto-Map", look(!edit.file().bones.is_empty()), Press::AutoMap, "Discards manual mappings and maps all bones again"),
         ] {
-            let rect = place(ctx, text);
-            if rect.right() > bar.right() - PAD {
+            if !bar.tool(text, button, press, hint) {
                 return;
             }
-            tool_button(ctx, rect, text, button, false);
-            spots.push(Spot { area: rect, press, hint: hint.into() });
         }
         let file = self.file();
-        let save = Rect::new(bar.right() - PAD - 60.0, bar.y + 6.0, 60.0, BUTTON);
-        if save.x < x {
-            return;
-        }
-        tool_button(ctx, save, "Save", look(edit.is_changed()), false);
-        spots.push(Spot { area: save, press: Press::Save, hint: format!("Save the differences from auto-mapping to {file} (Ctrl+S)") });
-        let name = fit(ctx.font, file.rsplit('/').next().unwrap_or(&file), 13.0, (save.x - x - 16.0).max(0.0));
-        let wide = ctx.font.measure(&name, 13.0).x;
-        label(ctx.canvas, ctx.font, &name, save.x - wide - 8.0, bar.y + 11.0, ctx.theme.quiet());
+        bar.save(&file, edit.is_changed(), format!("Save the differences from auto-mapping to {file} (Ctrl+S)"));
     }
 
     fn is_generic(&self) -> bool {
