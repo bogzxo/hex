@@ -366,8 +366,11 @@ impl RigTab {
 
     /// An eye that looks along these angles at the whole figure, which fills the height of the viewport.
     fn eye_along(&self, angles: Vec2, size: Vec2) -> ViewCamera {
-        let mut eye = ViewCamera { angles, fov: FIELD, ..self.stage.camera.clone() };
-        let Some((low, high)) = self.room else { return eye };
+        let Some((low, high)) = self.room else {
+            let mut eye = self.stage.camera.clone();
+            (eye.angles, eye.fov) = (angles, FIELD);
+            return eye;
+        };
         let tall = high.y - low.y;
         // The arms of a model without a clip are out to the sides.
         let wide = (high - low).with_y(0.0).max_element().min(if self.motion.chosen() > 0 { tall * ARMS_DOWN } else { f32::MAX });
@@ -375,7 +378,8 @@ impl RigTab {
         let half = (FIELD.to_radians() * 0.5).tan() * FILLS;
         let away = tall.max(wide / aspect.max(0.1)) * 0.5 / half + (high.z - low.z).min(wide) * 0.5;
         let middle = (low + high) * 0.5;
-        eye = ViewCamera { angles, fov: FIELD, speed: (tall * 0.4).clamp(0.05, 20.0), ..ViewCamera::towards(middle + Vec3::Z * away, middle) };
+        let mut eye = ViewCamera::towards(middle + Vec3::Z * away, middle);
+        (eye.angles, eye.fov, eye.speed) = (angles, FIELD, (tall * 0.4).clamp(0.05, 20.0));
         eye.position = middle - eye.ahead() * away;
         eye
     }
@@ -437,8 +441,10 @@ impl RigTab {
                 Want::Distance(away) => {
                     let eye = &mut self.stage.camera;
                     if let Some((low, high)) = self.room {
-                        *eye = ViewCamera { speed: eye.speed, fov: eye.fov, angles: eye.angles, ..ViewCamera::towards(Vec3::Z * away, Vec3::ZERO) };
-                        eye.position = (low + high) * 0.5 - eye.ahead() * away;
+                        let mut moved = ViewCamera::towards(Vec3::Z * away, Vec3::ZERO);
+                        (moved.speed, moved.fov, moved.angles) = (eye.speed, eye.fov, eye.angles);
+                        moved.position = (low + high) * 0.5 - moved.ahead() * away;
+                        *eye = moved;
                         self.stage.extractor.cut();
                     }
                 }

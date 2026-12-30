@@ -1,0 +1,31 @@
+[profile.default]
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 2 }
+failure-output = "final"
+final-status-level = "slow"
+
+# This test starts Cargo with a separate target and may compile its dependencies from scratch.
+[[profile.default.overrides]]
+filter = 'test(=crates_build_for_wasm32)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These tests compile shader variants, cook large scenes, or build multiple project fixtures.
+[[profile.default.overrides]]
+filter = """
+test(=trial::tests::shaders_compile_with_every_value_of_a_switch)
+| test(=scene3d::streaming::tests::every_placement_is_counted_once)
+| test(/^scene3d::tests::cooked::(a_scene_without_a_camera_has_its_models_and_pieces_before_the_first_tick|a_view_at_rest_goes_on_until_its_textures_are_sharp)$/)
+| test(=scene3d::pack::tests::a_finished_game_has_the_ground_with_the_beds_of_its_rivers)
+| test(/^engine::add_tests::all_that_a_project_without_a_game_can_be_given_is_in_order::/)
+"""
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+[[profile.default.overrides]]
+filter = """
+test(/^assets3d::tests::(large_arrays_change_one_after_the_other|bumps_go_into_the_roughness)/)
+| test(/^a_figure_that_falls_is_as_it_was_in_every_tick/)
+| test(/^components3d::ragdoll::tests::nobody_stays_on_their_knees/)
+| test(/^scene3d::tests::quiet::a_frame_leaves_nothing_out/)
+| test(/^the_games_of_the_skill_can_be_played/)
+"""
+slow-timeout = { period = "60s", terminate-after = 5 }

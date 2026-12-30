@@ -446,7 +446,7 @@ fn way_line(way: &Way, painted: Option<(String, f32)>, odd: &mut Vec<String>) ->
     let (from, to) = (way.line.first().copied().unwrap_or_default(), way.line.last().copied().unwrap_or_default());
     let what = if has(way, "Road3D") {
         "a road".to_owned()
-    } else if has(way, "Fence3D") {
+    } else if has(way, "PathMesh3D") {
         "a fence".to_owned()
     } else if let Some((layer, share)) = painted {
         format!("a path with {layer} painted on the ground along {} of it,", percent(share))

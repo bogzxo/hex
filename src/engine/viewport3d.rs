@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_fences};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_path_meshes};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
@@ -989,7 +989,7 @@ impl Viewport3D {
             wake(frame, again);
         }
         // Nothing ticks here, so somebody has to say when the fences follow their paths and the ground.
-        let waits_for_fences = show_fences(&mut self.scene.world);
+        let waits_for_fences = show_path_meshes(&mut self.scene.world);
         // The strands come from a file, which may be another one at any time.
         if self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
@@ -1016,7 +1016,7 @@ impl Viewport3D {
         if self.stage.extractor.waits_for_heights() || has_land || waits_for_fences {
             provide(&mut self.scene.world);
         }
-        if waits_for_fences && !show_fences(&mut self.scene.world) {
+        if waits_for_fences && !show_path_meshes(&mut self.scene.world) {
             // The model has a size now, and the rest of its fence is still to be seen.
             frame.wake_after = Some(0.0);
         }
@@ -4370,7 +4370,7 @@ mod tests {
         std::fs::create_dir_all(root.path().join("models")).unwrap();
         std::fs::write(root.path().join("models/post.obj"), "v 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0.1\nf 1 2 3\nf 1 3 4\n").unwrap();
         let text = |length: u32, model: &str| {
-            format!("scene 3d\n\nentity Way {{\n    Path3D path {{ points: [(0, 0, 0), ({length}, 0, 0)] }},\n    Fence3D fence {{ model: \"{model}\" }},\n}}\n")
+            format!("scene 3d\n\nentity Way {{\n    Path3D path {{ points: [(0, 0, 0), ({length}, 0, 0)] }},\n    PathMesh3D fence {{ model: \"{model}\" }},\n}}\n")
         };
         let mut seen = Viewport3D::new(Library3D::new(root.path()), Path::new("Way.scene.hor"));
         let mut sections = |text: String| {
@@ -4378,7 +4378,7 @@ mod tests {
             assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
             let camera = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let started = Instant::now();
-            while show_fences(&mut seen.scene.world) {
+            while show_path_meshes(&mut seen.scene.world) {
                 seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
                 seen.library.provide(&mut seen.scene.world);
                 assert!(started.elapsed().as_secs() < 20, "the model never came");
