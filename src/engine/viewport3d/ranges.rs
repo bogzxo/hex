@@ -31,6 +31,7 @@ enum Value {
 #[derive(Clone, Copy, PartialEq)]
 enum Preview {
     Number(f32),
+    Angle(f32),
     Size(Vec3),
 }
 
@@ -38,13 +39,14 @@ impl Preview {
     fn text(self) -> String {
         match self {
             Self::Number(value) => format!("{value:.2}"),
+            Self::Angle(value) => format!("{value:.2}deg"),
             Self::Size(size) => document::triple(size),
         }
     }
 
     fn number(self) -> Option<f32> {
         match self {
-            Self::Number(value) => Some(value),
+            Self::Number(value) | Self::Angle(value) => Some(value),
             Self::Size(_) => None,
         }
     }
@@ -63,7 +65,7 @@ impl Value {
             Self::Angle { reach, least } => {
                 let angle = (amount / reach).clamp(0.0, 1.0).asin().to_degrees();
                 let angle = stepped(angle, grid.map(|_| 1.0)).clamp(least, 89.0);
-                (Preview::Number(angle), format!("{angle:.2}°"))
+                (Preview::Angle(angle), format!("{angle:.2}°"))
             }
             Self::Size { mut size, axis, metres_per_unit } => {
                 let metres = stepped(amount * 2.0, grid).max(0.01);
@@ -389,14 +391,14 @@ mod tests {
 
     #[test]
     fn the_outer_cone_drags_in_degrees() {
-        let source = "scene 3d\nentity Lamp {\n    SpotLight3D lamp { range: 8, inner_angle: 12, outer_angle: 30 },\n}\n";
+        let source = "scene 3d\nentity Lamp {\n    SpotLight3D lamp { range: 8, inner_angle: 12deg, outer_angle: 30deg },\n}\n";
         let mut shown = Shown::new(source);
         shown.look();
         let (from, to) = drag_points(&shown, "Outer Cone Angle", |range| 8.0 * 45.0_f32.to_radians().sin() - range.value);
         assert!(shown.view_mut().grab_range(from, Shown::BOUNDS));
         assert!(shown.view_mut().pull_range(to, Shown::BOUNDS, true));
         assert!(shown.view_mut().end_range(true));
-        assert!(shown.source().contains("outer_angle: 45.00"), "{}", shown.source());
+        assert!(shown.source().contains("outer_angle: 45.00deg"), "{}", shown.source());
     }
 
     #[test]
