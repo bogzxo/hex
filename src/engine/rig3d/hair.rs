@@ -20,7 +20,8 @@ use horizon::scene3d::HairStyles3D;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::Theme;
 use horizon_ui::details::{Block, DetailsEvent, Holds, PageRow};
-use horizon_ui::lists::ListLine;
+use horizon_ui::lists::{LineSign, ListLine};
+use horizon_ui::look::{Icon, Ink};
 use horizon_ui::overlay::{Form, Shape, plane_meets};
 use horizon_ui::theme::Tone;
 use horizon_ui::units::Unit;
@@ -30,6 +31,7 @@ use super::super::document::{number, unquote};
 use super::super::file_editor::{ProjectSave, save_project_copy, save_project_file};
 use super::super::prefabs::parse_tint;
 use super::Wearer;
+use super::desk::is_plain;
 use super::page::{Look, PageModel, Side};
 
 const TOOL: &str = "tool";
@@ -47,10 +49,10 @@ const FALLOFFS: [f64; 2] = [0.0, 1.0];
 /// How much one press of a bracket changes the radius.
 const LARGER: f32 = 1.2;
 
-const TOOLS: [(HairTool, &str, &str); 3] = [
-    (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length."),
-    (HairTool::Cut, "Cut", "Shortens the guides that cross the brush."),
-    (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush."),
+const TOOLS: [(HairTool, &str, &str, Icon); 3] = [
+    (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length.", Icon::BRUSH),
+    (HairTool::Cut, "Cut", "Shortens the guides that cross the brush.", Icon::SPLIT),
+    (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush.", Icon::PATH),
 ];
 
 /// A stroke that is being made, on the plane that goes through its first place and faces the camera. Places are those of the model.
@@ -58,6 +60,14 @@ struct Held {
     tool: HairTool,
     last: Vec3,
     ahead: Vec3,
+    pose: Affine3A,
+}
+
+#[derive(Clone, Copy)]
+struct Over {
+    place: Vec3,
+    ahead: Vec3,
+    pose: Affine3A,
 }
 
 /// What a thread reads: the hair, and the fingerprint of its file.
@@ -131,7 +141,7 @@ pub(super) struct HairPage {
     brush: Brush,
     held: Option<Held>,
     /// Where the pointer is on the hair, and the way the camera looks there.
-    over: Option<(Vec3, Vec3)>,
+    over: Option<Over>,
     /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
     look: Hair3D,
     /// The selected entity's hair. It waits while the current file has edits to keep.
@@ -218,7 +228,7 @@ impl HairPage {
             Block::Row(PageRow::new(id, name, holds).changed(now != usual))
         };
         let mirror = PageRow::new(MIRROR, "Mirror", Holds::Switch(self.brush.is_mirrored)).tipped("The other side of the head gets the same strokes");
-        let brush = TOOLS.iter().find(|(tool, ..)| *tool == self.tool).map_or("Brush", |(_, name, _)| *name);
+        let brush = TOOLS.iter().find(|(tool, ..)| *tool == self.tool).map_or("Brush", |(_, name, ..)| *name);
         let mut blocks = vec![
             Block::section(brush),
             row(RADIUS, "Radius", self.brush.radius, usual.radius, RADII, 0.005, Unit::CENTIMETRES),
@@ -249,34 +259,54 @@ impl HairPage {
         }
     }
 
+    fn choose_tool(&mut self, index: usize) -> bool {
+        let Some((tool, ..)) = TOOLS.get(index).filter(|_| self.open.is_some()) else { return false };
+        (self.tool, self.said) = (*tool, None);
+        self.revision += 1;
+        true
+    }
+
     // ---- Strokes
 
     fn see(&mut self, look: Option<&Look>) {
-        self.over = look.zip(self.open.as_ref()).and_then(|(look, open)| {
+        self.over = look.and_then(|look| self.over_at(look));
+    }
+
+    fn over_at(&self, look: &Look) -> Option<Over> {
+        let open = self.open.as_ref()?;
+        let (place, pose) = if look.pick_strands {
+            let hit = look.strand?;
+            let place = open.edit.guide_at_strand(hit.at.number, hit.at.along)?.place;
+            // Use the skin's axes and anchor it at the pixel that was under the pointer.
+            let mut pose = hit.pose;
+            pose.translation = (hit.position - pose.transform_vector3(place)).into();
+            (place, pose)
+        } else {
             let back = look.model.inverse();
             let picked = open.edit.pick(back.transform_point3(look.ray.0), back.transform_vector3(look.ray.1))?;
-            Some((picked.place, back.transform_vector3(look.ahead).normalize_or(Vec3::NEG_Z)))
-        });
+            (picked.place, look.model)
+        };
+        let ahead = pose.inverse().transform_vector3(look.ahead).normalize_or(Vec3::NEG_Z);
+        Some(Over { place, ahead, pose })
     }
 
     fn go_to(&mut self, place: Vec3) {
         let (Some(held), Some(open)) = (&mut self.held, &mut self.open) else { return };
         open.edit.stroke(held.tool, &self.brush, held.last, place);
         held.last = place;
-        self.over = Some((place, held.ahead));
         self.revision += 1;
     }
 
     /// The ring of the brush in the world, facing the camera.
-    fn rings(&self, theme: &Theme, model: &Affine3A) -> Vec<Shape> {
-        let Some((middle, ahead)) = self.over else { return vec![] };
+    fn rings(&self, theme: &Theme) -> Vec<Shape> {
+        let Some(Over { place: middle, ahead, pose }) = self.over else { return vec![] };
         let (x, y) = ahead.any_orthonormal_pair();
         let ink = if self.held.as_ref().map_or(self.tool, |held| held.tool) == HairTool::Cut { theme.danger } else { theme.accent };
         let ring = |is_mirrored| {
             let places = (0..48).map(|step| {
                 let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
                 let place = middle + (x * cos + y * sin) * self.brush.radius;
-                model.transform_point3(if is_mirrored { place.with_x(-place.x) } else { place })
+                pose.transform_point3(if is_mirrored { place.with_x(-place.x) } else { place })
             }).collect();
             Shape::new(Form::Line { places, is_closed: true }).lined(if is_mirrored { 1.0 } else { 2.0 }, ink)
         };
@@ -479,8 +509,10 @@ impl PageModel for HairPage {
         match side {
             Side::Left => {
                 parts.head("tools", "Tools", vec![]);
-                let lines: Vec<_> = TOOLS.iter().map(|(_, name, _)| ListLine {
+                let lines: Vec<_> = TOOLS.iter().enumerate().map(|(index, (_, name, _, icon))| ListLine {
+                    sign: Some(LineSign::Icon(*icon, Ink::Tone(Tone::Neutral))),
                     name: (*name).to_owned(),
+                    says: vec![((index + 1).to_string(), Tone::Neutral)],
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
                 }).collect();
@@ -494,16 +526,13 @@ impl PageModel for HairPage {
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
         if list != TOOL { return None; }
-        TOOLS.get(line).map(|(_, _, tip)| (*tip).to_owned())
+        TOOLS.get(line).map(|(_, _, tip, _)| (*tip).to_owned())
     }
 
     fn heard(&mut self, _: Side, part: &'static str, said: Said) {
         match said {
-            Said::Chose(Some(index)) if part == TOOL && self.open.is_some() => {
-                if let Some((tool, ..)) = TOOLS.get(index) {
-                    (self.tool, self.said) = (*tool, None);
-                    self.revision += 1;
-                }
+            Said::Chose(Some(index)) if part == TOOL => {
+                self.choose_tool(index);
             }
             Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
             Said::Details(DetailsEvent::Switched(id, is_on)) if id == MIRROR => {
@@ -706,9 +735,9 @@ impl PageModel for HairPage {
     fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
         if self.shows_saved { return false; }
         self.see(Some(look));
-        let Some((last, ahead)) = self.over else { return false };
+        let Some(Over { place: last, ahead, pose }) = self.over else { return false };
         self.said = None;
-        self.held = Some(Held { tool: if held.shift { HairTool::Smooth } else { self.tool }, last, ahead });
+        self.held = Some(Held { tool: if held.shift { HairTool::Smooth } else { self.tool }, last, ahead, pose });
         // Combing needs a way to go, and the others begin at once.
         self.go_to(last);
         true
@@ -716,14 +745,20 @@ impl PageModel for HairPage {
 
     fn drag(&mut self, look: &Look) {
         let Some(held) = &self.held else { return };
-        let back = look.model.inverse();
+        let pose = held.pose;
+        let back = pose.inverse();
         let ray = (back.transform_point3(look.ray.0), back.transform_vector3(look.ray.1));
-        let Some(place) = plane_meets(ray, held.last, held.ahead) else { return };
-        // The head is round, so the brush goes nearer or further away with the hair. Half of the way is enough for that, and evens out
-        // that the next strand can lie behind the last one.
-        let picked = self.open.as_ref().and_then(|open| open.edit.pick(ray.0, ray.1));
-        let near = picked.filter(|picked| picked.place.distance(place) < self.brush.radius * 2.0);
-        self.go_to(near.map_or(place, |picked| place.lerp(picked.place, 0.5)));
+        let over = if let Some(over) = self.over_at(look) {
+            over
+        } else {
+            let Some(place) = plane_meets(ray, held.last, held.ahead) else { return };
+            Over { place, ahead: held.ahead, pose }
+        };
+        self.go_to(over.place);
+        if let Some(held) = &mut self.held {
+            (held.pose, held.ahead) = (over.pose, over.ahead);
+        }
+        self.over = Some(over);
     }
 
     /// The stroke is one step of Undo.
@@ -742,6 +777,12 @@ impl PageModel for HairPage {
     }
 
     fn key(&mut self, key: Key, held: Modifiers) -> bool {
+        if is_plain(held) {
+            let keys = [Key::Number1, Key::Number2, Key::Number3];
+            if let Some(index) = keys.iter().position(|&tool| tool == key) {
+                return self.choose_tool(index);
+            }
+        }
         let radius = match key {
             _ if held.primary() || held.alt => return false,
             Key::LeftBracket => self.brush.radius / LARGER,
@@ -758,8 +799,8 @@ impl PageModel for HairPage {
         Some((groom.low - padding, groom.high + padding))
     }
 
-    fn shapes(&self, theme: &Theme, model: &Affine3A) -> Vec<Shape> {
-        self.rings(theme, model)
+    fn shapes(&self, theme: &Theme, _: &Affine3A) -> Vec<Shape> {
+        self.rings(theme)
     }
 }
 
@@ -821,7 +862,13 @@ mod tests {
 
     /// From behind the figure to a place in the hair on the back of its head. It looks along -Z, so its back is at +Z.
     fn look(x: f32, y: f32) -> Look {
-        Look { ray: (Vec3::new(x + 3.0, y, 2.0), Vec3::NEG_Z), ahead: Vec3::NEG_Z, model: Affine3A::from_translation(Vec3::X * 3.0) }
+        Look {
+            ray: (Vec3::new(x + 3.0, y, 2.0), Vec3::NEG_Z),
+            ahead: Vec3::NEG_Z,
+            model: Affine3A::from_translation(Vec3::X * 3.0),
+            pick_strands: false,
+            strand: None,
+        }
     }
 
     fn comb(page: &mut HairPage, y: f32) {
@@ -832,11 +879,65 @@ mod tests {
     }
 
     #[test]
+    fn a_brush_finds_the_drawn_strand_in_the_idle_clip() {
+        use horizon::components3d::Poses;
+        use horizon::render3d::StrandAt;
+        use horizon::render3d::nanite::mesh3d::import::import;
+        use super::super::page::StrandLook;
+
+        let (folder, mut page, ..) = page("posed-strand");
+        let files = FolderFiles::in_project(&folder.0, FIGURE_PLACE).unwrap();
+        let model = import(FIGURE_PLACE, FIGURE, &files).unwrap();
+        let (mesh, _) = horizon::assets3d::flatten(&model).unwrap();
+        let rig = mesh.rig.unwrap();
+        let idle = rig.clips.iter().find(|clip| clip.name.to_lowercase().contains("idle")).unwrap();
+        let mut animator = Animator3D::default();
+        animator.try_on(Some(Arc::new(idle.clone())));
+        animator.set_time(0.0);
+        let (mut made, mut bones) = (Poses::default(), vec![]);
+        animator.pose(&rig, 1.0, &mut made);
+        animator.bones(&rig, 1.0, &made, &mut bones);
+
+        let edit = &page.open.as_ref().unwrap().edit;
+        let groom = edit.groom();
+        let point = (groom.points / 2) as usize;
+        let bone_of = |name: &str| rig.bones.iter().position(|bone| rig.joints[bone.joint as usize].name == name);
+        let head = bone_of(&groom.bones[0]).unwrap();
+        let (number, position, rest) = (0..groom.strands()).find_map(|number| {
+            let point = number as usize * groom.points as usize + point;
+            let (pair, share) = groom.bones_of(point);
+            if share > 0.0 || bone_of(&groom.bones[usize::from(pair[0])]) != Some(head) {
+                return None;
+            }
+            let rest = groom.place(point);
+            let position = bones[head].transform_point3(rest);
+            (rest.distance(position) > 0.05).then_some((number, position, rest))
+        }).expect("the idle clip moves a strand more than the brush radius");
+        let along = point as f32 / (groom.points - 1) as f32;
+        let guide = edit.guide_at_strand(number, along).unwrap();
+        let ray = (position + Vec3::Z, Vec3::NEG_Z);
+        assert!(rest.distance(position) > page.brush.radius);
+        let look = Look {
+            ray, ahead: ray.1, model: Affine3A::IDENTITY, pick_strands: true,
+            strand: Some(StrandLook { at: StrandAt { number, along }, position, pose: bones[head] }),
+        };
+        assert!(page.grab(&look, Modifiers::default()));
+        let got = page.held.as_ref().unwrap().last;
+        let ring = page.over.unwrap().pose.transform_point3(got);
+        assert_eq!(got, guide.place);
+        assert!(ring.distance(position) < 1.0e-6);
+    }
+
+    #[test]
     fn hair_is_combed_cut_undone_and_saved() {
         let (folder, mut page, mut world, figure) = page("strokes");
         let before = std::fs::read(folder.0.join(GROOM)).unwrap();
         let groom = Groom::read(&before).unwrap();
         let high = groom.high.y - 0.08;
+        assert!(page.key(Key::Number2, Modifiers::default()) && page.tool == HairTool::Cut);
+        assert!(!page.key(Key::Number3, Modifiers { shift: true, ..Modifiers::default() }));
+        assert!(page.key(Key::Number3, Modifiers::default()) && page.tool == HairTool::Smooth);
+        assert!(page.key(Key::Number1, Modifiers::default()) && page.tool == HairTool::Comb);
         // The camera gets the click where there is no hair.
         assert!(!page.grab(&look(0.9, high), Modifiers::default()) && page.shapes(&Theme::default(), &Affine3A::IDENTITY).is_empty());
         let began = Instant::now();
@@ -919,6 +1020,11 @@ mod tests {
         page.save().unwrap();
         settle(&mut page);
         assert!(page.asks().len() == 1 && std::fs::read(&file).unwrap() == b"something else", "it wrote over the file of somebody else");
+        std::fs::write(&file, b"a third version").unwrap();
+        page.keep_mine(&file).unwrap();
+        settle(&mut page);
+        assert_eq!(page.asks(), [file.clone()]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"a third version");
         page.keep_mine(&file).unwrap();
         settle(&mut page);
         assert!(!page.is_changed() && Groom::read(&std::fs::read(&file).unwrap()).unwrap().style.is_some());

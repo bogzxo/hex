@@ -960,6 +960,45 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
 }
 
 #[test]
+fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
+    use horizon::render3d::StrandAt;
+    use super::super::character::BESIDE;
+    use super::page::StrandLook;
+
+    let folder = Folder::new("hair");
+    let (_, groom) = BESIDE.iter().find(|(name, _)| *name == "models/figure.groom").unwrap();
+    std::fs::write(folder.0.join("models/giant.groom"), groom).unwrap();
+    let (mut tab, _) = tab(&folder);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let [rig, hair, outfit] = [Page::Rig, Page::Hair, Page::Outfit].map(|page| tab.desk.button(Want::Page(page)));
+    assert!(rig.x < hair.x && hair.x < outfit.x);
+    for down in [true, false] {
+        send(&mut tab, InputEvent::mouse(MouseButton::Left, down, hair), hair);
+    }
+    assert_eq!(tab.page, Page::Hair);
+    let ready = |tab: &RigTab| tab.seen_page().unwrap().page.borrow().bounds().is_some();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ready(&tab) {
+        assert!(Instant::now() < until, "the groom is still loading");
+        go_on(&mut tab);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let view = tab.room(WINDOW).view;
+    let at = view.center();
+    send(&mut tab, InputEvent::key(Key::Number2, true), at);
+    send(&mut tab, InputEvent::mouse(MouseButton::Left, true, at), at);
+    send(&mut tab, InputEvent::mouse(MouseButton::Left, false, at), at);
+    // This is the answer that the renderer sends after the quick click has already ended.
+    let strand = StrandLook { at: StrandAt { number: 0, along: 0.5 }, position: Vec3::Y, pose: Affine3A::IDENTITY };
+    tab.supply_strand_pick(view, strand);
+    assert!(tab.is_unsaved(), "the viewport did not cut the selected strand");
+    let undo = Event { time: 0.0, event: InputEvent::key(Key::Z, true), modifiers: Modifiers { control: true, ..Modifiers::default() }, mouse: at };
+    tab.event(&mut event_ctx(), &undo, WINDOW);
+    assert!(!tab.is_unsaved(), "Undo did not restore the groom");
+}
+
+#[test]
 fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     let folder = Folder::new("outfit");
     let coat = "let garment = {\n  slot: \"outer\",\n  model: \"models/coat.glb\",\n};\n";

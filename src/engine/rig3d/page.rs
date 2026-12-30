@@ -70,6 +70,16 @@ pub(super) struct Look {
     pub ahead: Vec3,
     /// Where the figure stands.
     pub model: Affine3A,
+    /// Whether this viewport is picking the strands it drew.
+    pub pick_strands: bool,
+    pub strand: Option<StrandLook>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StrandLook {
+    pub at: horizon::render3d::StrandAt,
+    pub position: Vec3,
+    pub pose: Affine3A,
 }
 
 pub(super) trait PageModel {

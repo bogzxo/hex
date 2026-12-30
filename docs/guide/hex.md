@@ -250,6 +250,14 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Roads and fences:** add `Road3D` or `PathMesh3D` to an entity with a `Path3D`. The ground and the fence follow when you move a point.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
+## Editing Hair
+
+Select a figure and choose **Edit Character > Hair**. The page opens the groom named by that figure. A model opened directly uses the groom beside it.
+
+- Use **Comb**, **Cut** and **Smooth** or press **1**, **2** and **3**. Drag across the hair to make a stroke. Hold **Shift** to smooth with the current tool.
+- Adjust Radius with **[** and **]**, or use the Radius, Strength and Falloff controls. **Mirror** shows the brush on both sides of the head and applies it to both.
+- Use **Undo** to take back a stroke. Select **Compare** or hold **C** to see the saved groom. **Save** writes the changes to its file.
+
 ## Material Editor
 
 Double-click a `*.material.hor` file in Assets or its reference in the Inspector. In the Character Editor, use **Outfit > Fabric > Edit Material** to edit the selected garment's material.

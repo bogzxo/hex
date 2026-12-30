@@ -13,11 +13,11 @@ use horizon::assets3d::AssetPath;
 use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
 use horizon::graphics::Card;
 use horizon::nature::Weather;
-use horizon::render3d::{PickAnswer, PickTicket};
+use horizon::render3d::{Pick3D, PickAnswer, PickTicket};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
 use horizon_ui::overlay::SceneOverlay;
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
@@ -31,7 +31,7 @@ use super::desk::{BarNow, Desk, Facing, MotionNow, RigTools, Room, ViewNow, Want
 use super::hair::HairPage;
 use super::motion::{Light, Motion};
 use super::outfit::Outfit;
-use super::page::{Look, Page, PageModel, Paged};
+use super::page::{Look, Page, PageModel, Paged, StrandLook};
 use super::panel::{Layout, Needs, layout, paint_lines};
 use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
@@ -52,6 +52,22 @@ const FIELD: f32 = 32.0;
 /// How much of the viewport's height a figure fills, and how wide one is at most with its arms down, against its height.
 const FILLS: f32 = 0.88;
 const ARMS_DOWN: f32 = 0.55;
+
+#[derive(Clone, Copy)]
+enum HairPickFor {
+    Hover,
+    Start(Modifiers),
+    Drag,
+}
+
+#[derive(Default)]
+struct HairPointer {
+    next: Option<(Vec2, HairPickFor)>,
+    waits: Option<(PickTicket, Vec2, HairPickFor)>,
+    last_hover: Option<Vec2>,
+    released: bool,
+    release_at: Option<Vec2>,
+}
 
 pub(in super::super) struct RigTab {
     /// The file of the model, and its path in the project.
@@ -111,6 +127,7 @@ pub(in super::super) struct RigTab {
     /// What the renderer was asked about the pointer and whether that was a click, and where it is to be asked next.
     asked: Option<(PickTicket, bool)>,
     asks_at: Option<(Vec2, bool)>,
+    hair_pointer: HairPointer,
     is_waiting: bool,
     window_in_front: bool,
 }
@@ -185,6 +202,7 @@ impl RigTab {
             pressed: None,
             asked: None,
             asks_at: None,
+            hair_pointer: HairPointer::default(),
             is_waiting: true,
             window_in_front: true,
         })
@@ -226,7 +244,13 @@ impl RigTab {
     }
 
     fn look(&self, at: Vec2, view: Rect) -> Look {
-        Look { ray: self.stage.ray(at, view), ahead: self.stage.camera.ahead(), model: self.place() }
+        Look {
+            ray: self.stage.ray(at, view),
+            ahead: self.stage.camera.ahead(),
+            model: self.place(),
+            pick_strands: self.page == Page::Hair,
+            strand: None,
+        }
     }
 
     /// Ends what the page in front does with the pointer in the viewport. Without `keeps` it is taken back.
@@ -240,6 +264,9 @@ impl RigTab {
 
     /// What the pointer does in the viewport of a page. Whether the event was for the page.
     fn page_event(&mut self, ctx: &mut EventCtx, event: &Event, view: Rect) -> bool {
+        if self.page == Page::Hair {
+            return self.hair_event(ctx, event, view);
+        }
         match &event.event {
             InputEvent::Pointer(p) if self.drags => match p.phase {
                 Phase::Move => {
@@ -284,10 +311,131 @@ impl RigTab {
         true
     }
 
+    fn hair_event(&mut self, ctx: &mut EventCtx, event: &Event, view: Rect) -> bool {
+        match &event.event {
+            InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left
+                && view.contains(p.position) && !event.modifiers.alt && !self.stage.hand
+                && !self.stage.is_held() && self.room.is_some() =>
+            {
+                self.hair_pointer.next = Some((p.position, HairPickFor::Start(event.modifiers)));
+                self.hair_pointer.released = false;
+                self.hair_pointer.release_at = None;
+                self.is_captured = true;
+                ctx.capture();
+                ctx.focus();
+            }
+            InputEvent::Pointer(p) if self.is_captured && p.phase == Phase::Move => {
+                if self.drags && view.contains(p.position) {
+                    self.hair_pointer.next = Some((p.position, HairPickFor::Drag));
+                }
+            }
+            InputEvent::Pointer(p) if self.is_captured && p.button == MouseButton::Left && p.phase == Phase::Cancel => {
+                self.let_go(ctx);
+            }
+            InputEvent::Pointer(p) if self.is_captured && p.button == MouseButton::Left && p.phase == Phase::Up => {
+                self.hair_pointer.released = true;
+                self.hair_pointer.release_at = view.contains(p.position).then_some(p.position);
+                self.is_captured = false;
+                if self.drags {
+                    if view.contains(p.position) {
+                        self.hair_pointer.next = Some((p.position, HairPickFor::Drag));
+                    } else {
+                        self.end_drag(true);
+                    }
+                }
+                ctx.release();
+            }
+            InputEvent::Key { key: Key::Escape, down: true, .. } if self.is_captured || self.drags => self.let_go(ctx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn strand_of(&self, hit: &Pick3D) -> Option<StrandLook> {
+        (self.stage.extractor.entity_at(hit)? == self.figure).then_some(())?;
+        let pose = self.stage.extractor.strand_pose(hit)?;
+        pose.is_finite().then_some(StrandLook { at: hit.strand?, position: hit.position, pose })
+    }
+
+    fn look_at_strand(&mut self, ctx: &mut EventCtx, view: Rect) {
+        if let Some((ticket, at, reason)) = self.hair_pointer.waits {
+            let strand = match self.stage.extractor.picked(ticket) {
+                PickAnswer::Pending => return ctx.redraw(),
+                PickAnswer::Nothing => None,
+                PickAnswer::Hit(hit) => self.strand_of(&hit),
+            };
+            self.hair_pointer.waits = None;
+            self.apply_strand_pick(at, view, reason, strand);
+            ctx.redraw();
+        }
+        if let Some((at, reason)) = self.hair_pointer.next.take() {
+            self.hair_pointer.waits = Some((self.stage.pick(at, view), at, reason));
+            ctx.redraw();
+        }
+    }
+
+    fn apply_strand_pick(&mut self, at: Vec2, view: Rect, reason: HairPickFor, strand: Option<StrandLook>) {
+        let mut look = self.look(at, view);
+        look.strand = strand;
+        match reason {
+            HairPickFor::Hover if self.pointer == Some(at) && !self.is_captured && !self.drags => {
+                if let Some(page) = self.paged() {
+                    page.page.borrow_mut().hover(Some(&look));
+                }
+            }
+            HairPickFor::Start(held) => {
+                self.drags = self.paged().is_some_and(|page| page.page.borrow_mut().grab(&look, held));
+                if self.hair_pointer.released {
+                    if self.drags && let Some(there) = self.hair_pointer.release_at.filter(|there| *there != at) {
+                        self.hair_pointer.next = Some((there, HairPickFor::Drag));
+                    } else {
+                        self.end_drag(true);
+                    }
+                } else if self.drags && let Some(there) = self.pointer.filter(|there| *there != at && view.contains(*there)) {
+                    self.hair_pointer.next = Some((there, HairPickFor::Drag));
+                }
+            }
+            HairPickFor::Drag if self.drags => {
+                if let Some(page) = self.paged() {
+                    page.page.borrow_mut().drag(&look);
+                }
+                if self.hair_pointer.released && self.hair_pointer.next.is_none() {
+                    self.end_drag(true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn supply_strand_pick(&mut self, view: Rect, strand: StrandLook) {
+        let (at, reason) = self.hair_pointer.next.take().unwrap();
+        self.apply_strand_pick(at, view, reason, Some(strand));
+    }
+
     /// Says to the page where the pointer is.
     fn hover(&mut self, view: Rect) {
         let is_free = !self.drags && !self.stage.is_held() && self.room.is_some() && self.keys.over().is_none();
-        let look = self.pointer.filter(|at| is_free && view.contains(*at)).map(|at| self.look(at, view));
+        let at = self.pointer.filter(|at| is_free && view.contains(*at));
+        if self.page == Page::Hair {
+            if self.drags || self.is_captured || self.hair_pointer.waits.is_some_and(|(_, _, why)| !matches!(why, HairPickFor::Hover)) {
+                return;
+            }
+            if let Some(at) = at {
+                let moves = self.motion.plays || self.motion.blows() || self.turned.is_some() || self.settles > 0.0;
+                if (self.hair_pointer.last_hover != Some(at) || moves) && self.hair_pointer.next.is_none() {
+                    self.hair_pointer.next = Some((at, HairPickFor::Hover));
+                    self.hair_pointer.last_hover = Some(at);
+                }
+            } else {
+                self.hair_pointer.last_hover = None;
+                if let Some(page) = self.paged() {
+                    page.page.borrow_mut().hover(None);
+                }
+            }
+            return;
+        }
+        let look = at.map(|at| self.look(at, view));
         if !self.drags
             && let Some(paged) = self.paged()
         {
@@ -318,6 +466,10 @@ impl RigTab {
 
     /// Hears what is under the pointer, and asks again if it has moved meanwhile. A question at a time is enough.
     fn look_under(&mut self, ctx: &mut EventCtx, view: Rect) {
+        if self.page == Page::Hair {
+            self.look_at_strand(ctx, view);
+            return;
+        }
         if let Some((ticket, is_click)) = self.asked {
             let part = match self.stage.extractor.picked(ticket) {
                 PickAnswer::Pending => return ctx.redraw(),
@@ -414,6 +566,7 @@ impl RigTab {
 
     fn look_from(&mut self, facing: Facing) {
         self.turned = None;
+        self.hair_pointer.last_hover = None;
         self.stage.camera = self.eye_at(facing, self.room(self.area).view.size());
         self.stage.extractor.cut();
         self.faces = Some((facing, self.stage.camera.angles));
@@ -725,6 +878,7 @@ impl RigTab {
     fn let_go(&mut self, ctx: &mut EventCtx) {
         self.end_drag(false);
         self.is_captured = false;
+        self.hair_pointer = HairPointer::default();
         self.editor.let_go();
         self.stage.let_go();
         self.pressed = None;
@@ -1066,6 +1220,9 @@ impl FileEditor for RigTab {
             ctx.redraw();
             ctx.request_smooth();
         }
+        if self.page == Page::Hair {
+            self.hover(room.view);
+        }
         self.look_under(ctx, room.view);
         self.tell();
         self.desk.place(Room { bar: room.bar, view: room.view, motion: room.motion });
@@ -1091,7 +1248,7 @@ impl FileEditor for RigTab {
         ctx.redraw();
         // The panels have what they are pressed with or typed into, but not while the camera is moved.
         let view = self.room(area).view;
-        let is_free = !self.stage.is_held() && !self.drags && self.pressed.is_none();
+        let is_free = !self.stage.is_held() && !self.drags && !self.is_captured && self.pressed.is_none();
         if is_free {
             let had = self.keys.event(ctx, event, &mut panes(&mut self.desk, &mut self.pages, self.page));
             self.grant(ctx);
@@ -1168,6 +1325,7 @@ impl FileEditor for RigTab {
             self.set_up(room, view.size());
         }
         let inset = self.inset(view);
+        self.stage.pick_strands = self.page == Page::Hair;
         self.stage.draw(&self.world, view, inset.as_slice(), card, frame);
         if inset.is_some() && self.preview.plays() && self.window_in_front {
             wake(frame, SWAYING);
