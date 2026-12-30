@@ -1006,7 +1006,7 @@ pub(super) fn instance_name(kind: &str, taken: &[Component]) -> String {
 }
 
 /// An entity or instance name as written: bare when it is an identifier, quoted otherwise.
-fn entity_label(name: &str) -> String {
+pub(super) fn entity_label(name: &str) -> String {
     let bare = name.starts_with(|c: char| c.is_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_alphanumeric() || c == '_')
         && !RESERVED.contains(&name);
@@ -1378,7 +1378,7 @@ impl Document {
     }
 
     /// Does several edits as one step back, or none of them if one fails.
-    fn as_one_edit(&mut self, edits: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+    pub(super) fn as_one_edit(&mut self, edits: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
         let before = self.source.clone();
         match edits(self) {
             Ok(()) => self.finish_edit(before),
