@@ -63,7 +63,7 @@ pub(super) fn undoes(tool: Tool) -> &'static str {
         Tool::Lower => "raises, Shift smooths",
         Tool::Smooth => "roughens",
         Tool::Flatten => "has no effect, Shift smooths",
-        Tool::Noise | Tool::Terrace | Tool::Erode => "smooths",
+        Tool::Noise | Tool::Terrace | Tool::Erode | Tool::Thermal => "smooths",
     }
 }
 
