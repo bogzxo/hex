@@ -11,13 +11,13 @@ use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::super::document::{COMPONENTS, Place3, SEVERAL, Write, block_text, entries_of, instance_name, quoted};
+use super::super::document::{COMPONENTS, Place3, SEVERAL, Swapped, With, Write, block_text, entries_of, instance_name, quoted};
 use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
 use super::values::{Takes, blocks, flat};
-use super::{Scene, last_word, near, stays_inside};
+use super::{Category, Scene, last_word, near, stays_inside};
 
 mod breaking;
 mod scatter;
@@ -44,6 +44,8 @@ pub(crate) enum Do {
     Environment,
     Scatter,
     Break,
+    Drop,
+    Replace,
 }
 
 /// One change, as a call has it.
@@ -136,6 +138,8 @@ pub(crate) struct Edited {
     pub scattered: Vec<String>,
     /// What is to break, by its path, which takes the models as well.
     pub broken: Vec<(String, super::super::breaking::Order)>,
+    /// One group per step, so that the things in each group fall together.
+    pub dropped: Vec<Vec<String>>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -174,10 +178,12 @@ impl Scene {
             match result {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter) {
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::Replace) {
                         edited.placed.extend(stands.iter().cloned());
                     }
-                    if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
+                    if step.what == Do::Drop {
+                        edited.dropped.push(stands);
+                    } else if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
                         edited.strews(group.clone(), !rest.is_empty());
                     } else if step.on_ground != Stands::AsItIs {
                         let on = if let Stands::On(names) = &step.on_ground { names.clone() } else { vec![] };
@@ -354,6 +360,43 @@ impl Scene {
                 (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
+            Do::Drop => {
+                if !self.is_3d() {
+                    return Err("Only things in 3D scenes can be dropped.".to_owned());
+                }
+                let paths: Vec<_> = all(self)?.into_iter().map(|id| self.path_of(id)).collect();
+                (format!("drop: {}", paths.join(", ")), paths)
+            }
+            Do::Replace => {
+                let targets = all(self)?;
+                let Swapped { entities, lost } = match (step.prefab.as_deref(), step.fields.get("model")) {
+                    (Some(prefab), None) => {
+                        let file = self.prefab(prefab)?;
+                        self.document.swap_all(&targets, With::Prefab(&file))?
+                    }
+                    (None, Some(Value::String(model))) => {
+                        let name = model.trim().replace('\\', "/");
+                        if !stays_inside(&name) {
+                            return Err("Give a model of this project.".into());
+                        }
+                        let file = self.thing(&name)?;
+                        let path = Path::new(file.split_once('#').map_or(file.as_str(), |(model, _)| model));
+                        if Category::path(path) != Some(Category::Models)
+                            || !horizon_agent::place::real(&self.root.join(path)).is_some_and(|path| path.starts_with(&self.root))
+                        {
+                            return Err("Give a model of this project.".into());
+                        }
+                        self.document.swap_all(&targets, With::Model(&file))?
+                    }
+                    _ => return Err("Give either prefab or a model name in fields.model.".into()),
+                };
+                let paths: Vec<_> = entities.into_iter().map(|id| self.path_of(id)).collect();
+                let mut done = format!("replaced {}", paths.join(", "));
+                if !lost.is_empty() {
+                    done.push_str(&format!("; could not keep {}", lost.join(", ")));
+                }
+                (done, paths)
+            }
             Do::Environment => {
                 self.environment(step)?;
                 let path = environment3d::entity(&self.document).map(|id| self.path_of(id)).unwrap_or_default();
@@ -998,6 +1041,23 @@ mod tests {
         let why = scene.change(&steps(value)).expect_err("it can't be done");
         assert_eq!(scene.text(), YARD, "half of it was done");
         why
+    }
+
+    #[test]
+    fn replace_can_change_two_models_or_use_a_prefab_and_reports_lost_overrides() {
+        let source = "scene 3d\n\nentity Lamp: prefabs.lamp {\n    position: (2, 1, 0),\n    bulb.intensity: 400,\n}\n\nentity Stand {}\n";
+        let (folder, mut scene) = project(source);
+        std::fs::write(folder.path().join("post.obj"), "o Post\n").unwrap();
+        let edited = scene.change(&steps(json!([
+            { "do": "replace", "entities": ["Lamp", "Stand"], "fields": { "model": "post" } },
+            { "do": "replace", "entity": "Stand", "prefab": "lamp" },
+        ]))).unwrap();
+        assert_eq!(edited.placed, ["Lamp", "Stand", "Stand"]);
+        assert!(edited.done[0].contains("Lamp.bulb.intensity"), "{:?}", edited.done);
+        assert_eq!(scene.world_of(scene.at("Lamp").unwrap()), Vec3::new(2.0, 1.0, 0.0));
+        assert!(scene.text().contains("asset: \"post.obj\""));
+        assert!(scene.text().contains("entity Stand: prefabs.lamp"));
+        assert!(refused(json!([{ "do": "replace", "entity": "Ground", "prefab": "lamp", "fields": { "model": "post" } }])).contains("either prefab"));
     }
 
     #[test]

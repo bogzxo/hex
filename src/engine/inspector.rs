@@ -24,6 +24,7 @@ use super::document::{
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
+use super::viewport3d::Arrange;
 use super::{Hit, Region, environment3d, hair3d, pipeline, prefabs, scene_tree, schema3d};
 use horizon_ui::look::parts::{self as drawn, Face, Variant};
 use horizon_ui::look::{Icon, Rows, State, corner, height, line, space};
@@ -384,6 +385,7 @@ pub(super) enum Item {
     Area(Rc<str>),
     /// Takes the recipe from a scattered group, whose number among the components this is, and leaves the objects.
     Unpack(usize),
+    Arrange([(Arrange, &'static str, Icon); 2]),
     /// One of the large controls of the tab Environment.
     Control(environment3d::Control),
     Field {
@@ -600,6 +602,17 @@ impl Inspector {
         hide(&mut items);
         if self.filter.trim().is_empty() {
             self.fold(&mut items);
+            if doc.is_3d() {
+                let key: Rc<str> = "Arrange".into();
+                let is_open = self.flipped.contains(&key);
+                items.push(Item::Group { key, name: "Arrange".into(), says: "".into(), is_open });
+                if is_open {
+                    items.extend([
+                        Item::Arrange([(Arrange::Replace, "Replace\u{2026}", Icon::PACKAGE), (Arrange::Drop, "Drop", Icon::DOWN)]),
+                        Item::Arrange([(Arrange::Isolate, "Isolate", Icon::EYE), (Arrange::SaveSelection, "Save Selection", Icon::SAVE)]),
+                    ]);
+                }
+            }
         } else {
             leave_found(&mut items, &self.filter);
         }
@@ -794,7 +807,7 @@ impl Inspector {
         let mut is_shared = true;
         for mut item in items {
             match &mut item {
-                Item::Head { .. } | Item::Rig(_) | Item::Area(_) | Item::Unpack(_) | Item::Control(_) | Item::Loads(_) => continue,
+                Item::Head { .. } | Item::Rig(_) | Item::Area(_) | Item::Unpack(_) | Item::Arrange(..) | Item::Control(_) | Item::Loads(_) => continue,
                 Item::Buttons { several, .. } => {
                     if others.iter().any(|other| doc.entities[other.id].base.is_none()) {
                         continue;
@@ -1347,7 +1360,7 @@ impl Inspector {
         also: &[usize],
         root: Option<&Path>,
         thumbs: &ThumbCache,
-        pointer: Option<Vec2>,
+        (pointer, isolated): (Option<Vec2>, bool),
         hits: &mut Vec<Region>,
     ) {
         let t = ctx.theme;
@@ -1362,7 +1375,7 @@ impl Inspector {
         let clip = Rect { height: (below.height - foot).max(0.0), ..below };
         self.room.set(clip.height);
         self.rows.set(Some(t.rows()));
-        let end = paint_items(ctx, clip, self.scroll, &items, thumbs, pointer, hits);
+        let end = paint_items(ctx, clip, self.scroll, &items, thumbs, (pointer, isolated), hits);
         self.overflow.set((end + self.scroll - clip.bottom()).max(0.0));
         let edge = end.min(clip.bottom()) + space::INNER.min((clip.bottom() - end).max(0.0));
         drawn::rule(ctx.canvas, t, bounds.x, edge, bounds.width);
