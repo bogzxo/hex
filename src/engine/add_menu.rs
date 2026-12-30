@@ -132,6 +132,7 @@ impl EngineWorkspaceView {
             let can_break = id.is_some_and(|id| super::breaking::has_solid(document, id));
             menu.push(ContextMenuEntry::new("break", "Break\u{2026}").with_enabled(can_break));
             menu.push(ContextMenuEntry::new("cut-region", "Cut Region\u{2026}").with_enabled(can_break));
+            menu.push(ContextMenuEntry::new("ruin", "Ruin\u{2026}").with_enabled(can_break));
             if id.is_some_and(|id| ["PrototypeBlock3D", "FloorPlan3D", "BlockMesh3D"].iter().any(|kind| document.entities[id].component(kind).is_some())) {
                 menu.push(ContextMenuEntry::new("edit-shape", "Edit Shape"));
                 if id.is_some_and(|id| document.art_replacement(id).is_some()) {
@@ -195,6 +196,7 @@ impl EngineWorkspaceView {
             "scatter" => Arrange::Scatter,
             "break" => Arrange::Break,
             "cut-region" => Arrange::CutRegion,
+            "ruin" => Arrange::Ruin,
             "mirror-0" => Arrange::Mirror(0),
             "mirror-1" => Arrange::Mirror(1),
             "mirror-2" => Arrange::Mirror(2),
@@ -220,7 +222,7 @@ mod tests {
         let shown = Shown::new("scene 3d\nentity Thing {\n    position: (0, 0, 0),\n}\n");
         let menu = shown.view().entity_menu(Some(0));
         let names: Vec<_> = menu.iter().map(|entry| entry.label.as_str()).collect();
-        assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Scatter\u{2026}", "Break\u{2026}", "Cut Region\u{2026}", "Arrange", "Prefab"]);
+        assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Scatter\u{2026}", "Break\u{2026}", "Cut Region\u{2026}", "Ruin\u{2026}", "Arrange", "Prefab"]);
         let longest = |menu: &[ContextMenuEntry]| menu.iter().map(|entry| entry.entries.len()).max().unwrap_or(0);
         let create = &menu[6].entries;
         assert!(create.len() <= 14 && longest(create) <= 16, "{} entries, up to {} in one of them", create.len(), longest(create));

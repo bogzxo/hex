@@ -74,6 +74,8 @@ pub(in super::super) enum Offers {
     WayTubes,
     /// The textures for the cracks of something that breaks.
     Interiors,
+    /// Growth presets offered by the Ruin dialog.
+    RuinKinds,
     Art,
     ShapeMaterials,
     Kit,
@@ -374,9 +376,10 @@ impl Viewport3D {
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
         let scattered = || self.scattering.as_ref().map(Scattering::lines);
         let breaking = || self.breaking.as_ref().map(super::breaking::Breaking::lines);
+        let ruining = || self.ruining.as_ref().map(super::ruining::Ruining::lines);
         self.growing.as_ref().map(super::growing::Growing::lines)
             .or_else(|| self.copies.as_ref().map(super::repeat::Copies::lines))
-            .or_else(scattered).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
+            .or_else(scattered).or_else(ruining).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -391,6 +394,8 @@ impl Viewport3D {
             copies.tracks = tracks;
         } else if let Some(scattering) = &mut self.scattering {
             scattering.tracks = tracks;
+        } else if let Some(ruining) = &mut self.ruining {
+            ruining.tracks = tracks;
         } else if let Some(breaking) = &mut self.breaking {
             breaking.tracks = tracks;
         } else if let Some(edit) = &mut self.shape_edit {
@@ -834,6 +839,7 @@ impl EngineWorkspaceView {
             Offers::WayModels => wayside::MODEL_LIST,
             Offers::WayTubes => wayside::TUBE_LIST,
             Offers::Interiors => super::breaking::INTERIOR,
+            Offers::RuinKinds => super::ruining::KINDS,
             Offers::Art => super::art::ASSET,
             Offers::ShapeMaterials => super::shape_edit::MATERIAL,
             Offers::Kit => super::kit::PALETTE,
@@ -848,6 +854,9 @@ impl EngineWorkspaceView {
         if offers == Offers::Interiors {
             return self.offers_of_break();
         }
+        if offers == Offers::RuinKinds {
+            return self.offers_of_ruin_kinds();
+        }
         if offers == Offers::Art { return self.art_offers(); }
         if offers == Offers::ShapeMaterials { return self.shape_material_offers(); }
         if offers == Offers::Kit { return self.kit_offers(); }
@@ -860,7 +869,7 @@ impl EngineWorkspaceView {
                 self.models_and_prefabs().into_iter().filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
-            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => vec![],
+            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::RuinKinds | Offers::Art | Offers::Kit | Offers::ShapeMaterials => vec![],
             Offers::Targets => {
                 let Some(document) = &self.document else { return vec![] };
                 let is_along = open.recipe.shape == ScatterShape3D::Along;
@@ -897,6 +906,9 @@ impl EngineWorkspaceView {
         if offers == Offers::Interiors {
             return self.take_offer_of_break(name);
         }
+        if offers == Offers::RuinKinds {
+            return self.take_offer_of_ruin_kinds(name);
+        }
         if offers == Offers::Things {
             self.seal_scatter_panel();
             if let Some(view) = self.view3d.get_mut().as_mut() {
@@ -930,7 +942,7 @@ impl EngineWorkspaceView {
                 open.recipe.target = name.to_owned();
                 open.around = None;
             }
-            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => return,
+            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::RuinKinds | Offers::Art | Offers::Kit | Offers::ShapeMaterials => return,
         }
         self.strew_again();
     }

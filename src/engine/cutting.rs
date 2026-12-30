@@ -14,6 +14,7 @@ use super::document::{Document, Write, block_text, entries_of, field_value, quot
 use super::world3d::DocumentWorld3D;
 
 pub(super) const CUT: &str = "Cut3D";
+const RUIN: &str = "Ruin3D";
 const MESH: &str = "Mesh3D";
 const COLLIDER: &str = "cut_collider";
 
@@ -25,6 +26,10 @@ pub(crate) struct Applied {
 }
 
 impl Applied {
+    pub(super) fn new(path: PathBuf, note: String) -> Self {
+        Self { path: Some(path), note }
+    }
+
     pub(crate) fn keep(mut self) {
         self.path = None;
     }
@@ -79,17 +84,17 @@ pub(super) fn add(document: &mut Document, index: usize, fields: &[(&str, &str)]
     document.preview_parts(index, &[block_text(&format!("{CUT} {}", quoted(&name)), &entries)])
 }
 
-fn cut_value(document: &Document, index: usize, part: usize, key: &str) -> String {
+pub(super) fn cut_value(document: &Document, index: usize, part: usize, key: &str) -> String {
     field_value(&document.entities[index].components[part].fields, &document.source, &[key])
         .map(unquote)
         .unwrap_or_default()
 }
 
-fn enabled(document: &Document, index: usize, part: usize) -> bool {
+pub(super) fn enabled(document: &Document, index: usize, part: usize) -> bool {
     cut_value(document, index, part, "enabled") != "false"
 }
 
-fn mesh_part(document: &Document, index: usize) -> Option<usize> {
+pub(super) fn mesh_part(document: &Document, index: usize) -> Option<usize> {
     document.entities[index].components.iter().enumerate().find_map(|(part, component)| {
         (component.kind == MESH && enabled(document, index, part) && !cut_value(document, index, part, "asset").is_empty()).then_some(part)
     })
@@ -127,7 +132,7 @@ fn original_model(document: &mut Document, index: usize) -> Result<Vec<usize>, S
     let mut gone = Vec::new();
     if let Some(mesh) = mesh_part(document, index)
         && let Some(cut) = node.components.iter().enumerate().find_map(|(at, component)| {
-            (component.kind == CUT && cut_value(document, index, at, "baked") == cut_value(document, index, mesh, "asset")).then_some(at)
+            (matches!(component.kind.as_str(), CUT | RUIN) && cut_value(document, index, at, "baked") == cut_value(document, index, mesh, "asset")).then_some(at)
         })
     {
         let model = cut_value(document, index, cut, "model");
@@ -156,7 +161,7 @@ fn remove_parts(document: &mut Document, index: usize, mut gone: Vec<usize>) -> 
 }
 
 /// Creates one version per apply, so Undo can point to the previous file.
-fn write_model(root: &Path, stem: &str, bytes: &[u8]) -> Result<String, String> {
+pub(super) fn write_model(root: &Path, stem: &str, bytes: &[u8]) -> Result<String, String> {
     let folder = root.join("ruins");
     std::fs::create_dir_all(&folder).map_err(|error| format!("Can't create the ruins folder: {error}"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(&folder).map_err(|error| error.to_string())?;

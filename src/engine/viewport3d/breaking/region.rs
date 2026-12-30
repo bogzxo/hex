@@ -41,6 +41,7 @@ const THICKNESS: u8 = 88;
 const CHUNKS: u8 = 89;
 const SEED: u8 = 90;
 pub(super) const ADD: u8 = 91;
+const REMOVE_CUT: u8 = 92;
 const NEW: u8 = 93;
 const STATUS: u8 = 96;
 pub(in crate::engine) const SAVED_FIRST: u8 = 97;
@@ -48,6 +49,11 @@ const SAVED_ROWS: usize = 3;
 const SUPPORT_WIDTH: u8 = 100;
 pub(super) const APPLY_ALL: u8 = 101;
 const ADVANCED: u8 = 108;
+const MASONRY: u8 = 109;
+const MASONRY_X: u8 = 110;
+const MASONRY_Y: u8 = 111;
+const MASONRY_Z: u8 = 112;
+const BRICK_STEP: (f32, f32) = (0.025, 0.6);
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -343,6 +349,16 @@ impl Regions {
         if self.advanced {
             lines.push(Line::Number(THICKNESS, "Thickness", format!("{} m", number(cut.thickness)), share_of(THICK, cut.thickness), "Thickness of flat surfaces where they break"));
             lines.push(Line::Number(SUPPORT_WIDTH, "Support Width", format!("{} m", number(cut.support_width)), (cut.support_width / MOST_SUPPORT).clamp(0.0, 1.0), "Narrow supports break away. Wider supports can fail under load."));
+            if cut.shape != RegionShape::Stroke {
+                let follows = cut.masonry.min_element() > 0.0;
+                lines.push(Line::Switch(MASONRY, "Follow Bricks", follows, "Step the cut edge and rubble along brick courses"));
+                if follows {
+                    let brick = |id, name, value| Line::Number(id, name, format!("{} m", number(value)), share_of(BRICK_STEP, value), "Masonry joint spacing in meters");
+                    lines.push(brick(MASONRY_X, "Brick Width", cut.masonry.x));
+                    lines.push(brick(MASONRY_Y, "Course Height", cut.masonry.y));
+                    lines.push(brick(MASONRY_Z, "Brick Depth", cut.masonry.z));
+                }
+            }
         }
         match self.bake {
             Some(BakeState::UpToDate) => lines.push(Line::Said(STATUS, "Up to date".into(), "")),
@@ -355,6 +371,7 @@ impl Regions {
         let mut buttons = Vec::new();
         if self.selected.is_some() {
             buttons.push((NEW, "New".into(), "Start another region"));
+            buttons.push((REMOVE_CUT, "Remove Cut".into(), "Remove the selected cut"));
         }
         let primary = if self.placed {
             let name = if self.selected.is_some() { "Apply" } else { "Add Cut" };
@@ -384,6 +401,9 @@ impl Regions {
             JAGGED => number(cut.jaggedness * 100.0),
             THICKNESS => number(cut.thickness),
             SUPPORT_WIDTH => number(cut.support_width),
+            MASONRY_X => number(cut.masonry.x),
+            MASONRY_Y => number(cut.masonry.y),
+            MASONRY_Z => number(cut.masonry.z),
             CHUNKS => cut.chunks.to_string(),
             SEED => cut.seed.to_string(),
             _ => return None,
@@ -411,6 +431,9 @@ impl Regions {
             JAGGED => cut.jaggedness = (value / 100.0).clamp(0.0, 1.0),
             THICKNESS => cut.thickness = value.clamp(THICK.0, THICK.1),
             SUPPORT_WIDTH => cut.support_width = value.clamp(0.0, MOST_SUPPORT),
+            MASONRY_X => cut.masonry.x = value.clamp(BRICK_STEP.0, BRICK_STEP.1),
+            MASONRY_Y => cut.masonry.y = value.clamp(BRICK_STEP.0, BRICK_STEP.1),
+            MASONRY_Z => cut.masonry.z = value.clamp(BRICK_STEP.0, BRICK_STEP.1),
             _ => return Err("This field is no longer available."),
         }
         Ok(())
@@ -427,6 +450,9 @@ impl Regions {
             JAGGED => cut.jaggedness = (share * 100.0).round() / 100.0,
             THICKNESS => cut.thickness = grown(THICK, share),
             SUPPORT_WIDTH => cut.support_width = (share.clamp(0.0, 1.0) * MOST_SUPPORT * 100.0).round() / 100.0,
+            MASONRY_X => cut.masonry.x = grown(BRICK_STEP, share),
+            MASONRY_Y => cut.masonry.y = grown(BRICK_STEP, share),
+            MASONRY_Z => cut.masonry.z = grown(BRICK_STEP, share),
             CHUNKS => cut.chunks = grown(COUNT, share).round() as u32,
             _ => {}
         }
@@ -707,6 +733,9 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn type_cut_number(&mut self, which: u8, value: &str) -> Result<(), &'static str> {
+        if self.view3d.get_mut().as_ref().is_some_and(|view| view.ruining.is_some()) {
+            return self.type_ruin_number(which, value);
+        }
         let state = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut())
             .map(|open| &mut open.region).filter(|state| state.active && !state.writing)
             .ok_or("This cut is no longer open.")?;
@@ -782,6 +811,13 @@ impl EngineWorkspaceView {
             Part::Press(INTERIOR) => self.offer(super::Offers::Interiors),
             Part::Press(SEED) => state.draft.seed = state.draft.seed.wrapping_add(1),
             Part::Press(ADVANCED) => state.advanced = !state.advanced,
+            Part::Press(MASONRY) => {
+                state.draft.masonry = if state.draft.masonry.min_element() > 0.0 {
+                    Vec3::ZERO
+                } else {
+                    Vec3::new(0.20, 0.08, 0.20)
+                };
+            }
             Part::Number(which) => {
                 if let Some(value) = state.number(which) {
                     self.begin_edit(super::super::super::Edit::ToolNumber(which), value);
@@ -795,6 +831,7 @@ impl EngineWorkspaceView {
                 state.fresh();
                 state.picking = true;
             }
+            Part::Press(REMOVE_CUT) if state.selected.is_some() => self.apply_region(Edit::Remove),
             Part::Press(ADD) if state.placed => self.apply_region(Edit::Draft),
             Part::Press(APPLY_ALL) => self.apply_region(Edit::ApplyAll),
             _ => {}

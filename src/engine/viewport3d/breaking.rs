@@ -39,7 +39,7 @@ const THICK: (f32, f32) = (0.005, 1.0);
 /// Newton seconds, metres and newton seconds, in the order of the causes.
 const FORCES: [(f32, f32); 3] = [(10.0, 100_000.0), (0.5, 50.0), (100.0, 100_000.0)];
 /// Nothing is cut while a number is still being changed.
-const REST: Duration = Duration::from_millis(300);
+pub(super) const REST: Duration = Duration::from_millis(300);
 /// How long the chunks wait for geometry before they are drawn without a part of it.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// Seconds that the chunks need to get apart. Whoever sees them go knows where each one belongs.
