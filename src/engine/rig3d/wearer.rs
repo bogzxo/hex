@@ -153,7 +153,7 @@ mod tests {
         let same = ada.dress([(&garment("shirt"), "top"), (&jeans, "legs")]);
         assert_eq!(same, Swap { gone: vec![], parts: vec![] });
 
-        let darker = Garment3D { tint: as_written(horizon_core::Color::rgba(0.1, 0.1, 0.1, 1.0)), ..jeans };
+        let darker = Garment3D { tint: as_written(horizon_core::Color::rgba(0.1, 0.1, 0.1, 1.0)), wear: 0.35, ..jeans };
         let tights = Garment3D { denier: 40.0, ..garment("tights") };
         let wears = [(&darker, "legs"), (&tights, "skin"), (&garment("cap"), "hat")];
         let swap = ada.dress(wears);
