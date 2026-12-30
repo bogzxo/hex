@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{AssetPath, MAX_TERRAIN_EDIT_LAYERS, Terrain3D, TerrainEditLayer3D, TerrainHeights3D};
 use horizon::scene::{EntityId, World};
-use horizon::terrain::{Area, Blend, Brush, Falloff, Form, HeightMap, Heights, Patch, Reach, Shape, Stamp, Tool};
+use horizon::terrain::{Area, Blend, Brush, ElevationMap, Falloff, Form, HeightMap, Heights, Patch, Reach, Shape, Stamp, Tool};
 
 use super::document::{self, Document, Stroke as Step, block_text, next_revision, quoted};
 use super::grass3d::{Paints, Tab};
@@ -16,6 +16,7 @@ use super::lands::Sculpted;
 
 pub(super) mod layers;
 pub(super) mod weather;
+pub(super) mod height_maps;
 
 /// A press that is over before the next frame does as much as one of this long, in seconds.
 const TAP: f32 = 1.0 / 60.0;
@@ -421,18 +422,31 @@ pub(super) fn read_map(file: &Path) -> Result<HeightMap, String> {
     HeightMap::read(&name, &bytes).map_err(|error| format!("Can't read {name}: {error}"))
 }
 
-/// Writes the land as a height map, and gives the heights in metres of its black and its white.
-pub(super) fn write_map(document: &Document, world: &World, lies: &Lies, file: &Path) -> Result<[f32; 2], String> {
+/// Heights before rivers, roads and holes, including unsaved sculpting.
+fn map_heights(document: &Document, world: &World, lies: &Lies) -> Result<Heights, String> {
     // What is sculpted and not shown yet counts too.
     let owns_layer = world.entity(lies.id).is_some_and(|entity| entity.enabled_components::<TerrainEditLayer3D>().next().is_some());
     let own = (!owns_layer).then(|| document.lands.get(lies.path.as_str()).map(|land| land.heights.clone())).flatten();
-    let heights = own.or_else(|| Terrain3D::sculpted_of(world, lies.id)).ok_or("The terrain has no height data")?;
+    own.or_else(|| Terrain3D::sculpted_of(world, lies.id)).ok_or_else(|| "The terrain has no height data".into())
+}
+
+/// Writes the terrain as a height map, and gives the elevation range in metres.
+pub(super) fn write_map(document: &Document, world: &World, lies: &Lies, file: &Path) -> Result<[f32; 2], String> {
+    let heights = map_heights(document, world, lies)?;
+    write_map_grid(&heights, lies.area, lies.map_height_scale(), file)
+}
+
+fn write_map_grid(heights: &Heights, area: Area, scale: f32, file: &Path) -> Result<[f32; 2], String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let (map, range) = heights.to_map(lies.area).ok_or("The terrain is too large for a height map. The limit is 8192 x 8192 heights.")?;
+    if ElevationMap::is_exr(&name) {
+        let (bytes, range) = heights.to_elevation_exr_scaled(area, scale).map_err(|error| format!("Can't write {name}: {error}"))?;
+        super::beside::write_whole(file, &bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
+        return Ok(range);
+    }
+    let (map, range) = heights.to_map(area).ok_or("The terrain is too large for a PNG or RAW height map. Choose EXR for up to 8193 samples per side.")?;
     let bytes = map.write(&name).map_err(|error| format!("Can't write {name}: {error}"))?;
-    std::fs::write(file, bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
-    let up = lies.place.matrix3.y_axis.length();
-    Ok(range.map(|height| height * up))
+    super::beside::write_whole(file, &bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
+    Ok(range.map(|height| height * scale))
 }
 
 /// Gets the heights of a terrain ready for the brush. `world` has what its files say, or what was sculpted before.

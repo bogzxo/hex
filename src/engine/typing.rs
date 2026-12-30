@@ -201,6 +201,7 @@ impl Editor {
     pub fn asks(&self) -> &str {
         match &self.kind {
             Edit::ToolNumber(_) => "Number",
+            Edit::TerrainMap(field) => field.label(),
             Edit::CutName => "Cut name",
             Edit::Values => "Search properties",
             Edit::Component => "Search components",
@@ -246,6 +247,7 @@ impl EngineWorkspaceView {
         match &editor.kind {
             Edit::CutName => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Press(super::viewport3d::RENAME_CUT)))),
             Edit::ToolNumber(which) => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Number(*which)))),
+            Edit::TerrainMap(field) => find(&Hit::View3D(super::viewport3d::Chip::HeightImport(super::sculpt3d::height_maps::Press::Edit(*field)))),
             Edit::Values => find(&Hit::FindValues),
             Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset | Edit::SelectionSet | Edit::RenameSet(_) | Edit::SavedView(_) => None,
             Edit::Field(_, property) => {

@@ -71,6 +71,7 @@ use super::presets3d::Presets;
 use super::project_names::Looks;
 use horizon_ui::look::{parts, text};
 use super::sculpt3d;
+use super::sculpt3d::height_maps;
 use super::sculpt3d::layers::{self as edit_layers, Press as EditLayerPress};
 use super::plates::Plates;
 use super::selection::{self, Along};
@@ -176,6 +177,7 @@ pub(super) enum Chip {
     CancelErosion,
     /// Asks for a height map to stamp, or writes the terrain into one.
     HeightMap(MapAsked),
+    HeightImport(height_maps::Press),
     /// Copies the models of the forest sample for the biomes.
     CopyModels,
     /// Between the sliders, where a click is not meant for the scene.
@@ -544,6 +546,73 @@ fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_
     }
 }
 
+fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &height_maps::Import, hits: &mut Vec<Region>) {
+    use height_maps::{Field, Press};
+    use horizon::terrain::HeightImport;
+    let width = (below.width - 2.0 * plates::AWAY).min(340.0).max(180.0);
+    let x = below.x + plates::AWAY;
+    let preview = job.preview();
+    let custom = preview.is_some_and(|preview| !preview.whole);
+    let warns = preview.is_some_and(height_maps::Preview::ratio_warning);
+    let controls = 212.0 + if custom { 62.0 } else { 0.0 } + if warns { 32.0 } else { 0.0 };
+    let picture = (below.height - controls - 8.0).clamp(44.0, 122.0);
+    let high = if preview.is_some() { controls + picture } else { 106.0 };
+    let panel = Rect::new(x, below.y, width, high);
+    paint_panel(ctx, panel, hits);
+    label(ctx.canvas, ctx.font, "Import Height Map as Layer", x + 10.0, panel.y + 9.0, ctx.theme.text);
+    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &str| {
+        paint_choice(ctx, rect, name, active);
+        hits.push(Region::new(rect, Hit::View3D(Chip::HeightImport(action)), hint));
+    };
+    let cancel = Rect::new(panel.right() - 158.0, panel.bottom() - 34.0, 70.0, 24.0);
+    button(ctx, hits, cancel, "Cancel", Press::Cancel, false, "Close without adding a layer");
+    let Some(preview) = preview else {
+        label(ctx.canvas, ctx.font, &job.status(), x + 10.0, panel.y + 38.0, ctx.theme.quiet());
+        return;
+    };
+    let (left, inner) = (x + 10.0, width - 20.0);
+    let split = inner * 0.5 - 2.0;
+    let right = left + split + 4.0;
+    let [wide, deep] = preview.pixels();
+    let summary = parts::fit(ctx.font, &format!("{} · {wide} × {deep} pixels", job.name), 13.0, inner);
+    label(ctx.canvas, ctx.font, &summary, left, panel.y + 31.0, ctx.theme.quiet());
+    let picture = Rect::new(left, panel.y + 53.0, inner, picture);
+    if let Some(image) = &preview.picture {
+        let ratio = wide as f32 / deep as f32;
+        let (width, height) = ((picture.height * ratio).min(inner), (inner / ratio).min(picture.height));
+        let fitted = Rect::new(picture.center().x - width * 0.5, picture.center().y - height * 0.5, width, height);
+        ctx.canvas.image(image, fitted, Color::WHITE);
+    }
+    let field = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, field: Field| {
+        let name = format!("{}  {:.2} m", field.label(), preview.value(field));
+        button(ctx, hits, Rect::new(x, y, split, 24.0), &name, Press::Edit(field), false, "Edit metres");
+    };
+    let mut y = picture.bottom() + 7.0;
+    field(ctx, hits, left, y, Field::Low);
+    field(ctx, hits, right, y, Field::High);
+    y += 29.0;
+    button(ctx, hits, Rect::new(left, y, split, 24.0), "Add to Terrain", Press::Add, preview.blend == HeightImport::Add, "Add the map heights to the terrain");
+    button(ctx, hits, Rect::new(right, y, split, 24.0), "Replace Terrain", Press::Replace, preview.blend == HeightImport::Replace, "Make the terrain match the map within the selected coverage");
+    y += 29.0;
+    button(ctx, hits, Rect::new(left, y, split, 24.0), "Whole Terrain", Press::Whole, preview.whole, "Fit the map over the whole terrain");
+    button(ctx, hits, Rect::new(right, y, split, 24.0), "Size and Position", Press::Sized, !preview.whole, "Set the map's coverage along the terrain axes");
+    y += 29.0;
+    if custom {
+        field(ctx, hits, left, y, Field::Width);
+        field(ctx, hits, right, y, Field::Depth);
+        field(ctx, hits, left, y + 29.0, Field::X);
+        field(ctx, hits, right, y + 29.0, Field::Z);
+        y += 58.0;
+    }
+    if warns {
+        let sentence = "The map will stretch to fit this coverage because the aspect ratios differ.";
+        for (at, line) in parts::wrap(ctx.font, sentence, text::SMALL, inner).iter().enumerate() {
+            parts::word(ctx.canvas, ctx.font, Rect::new(left, y + at as f32 * 16.0, inner, 16.0), line, text::SMALL, ctx.theme.warning());
+        }
+    }
+    button(ctx, hits, Rect::new(panel.right() - 84.0, cancel.y, 74.0, cancel.height), "Add Layer", Press::Apply, true, "Import as a new terrain edit layer");
+}
+
 /// What there is to press below the tools for the land, row after row.
 fn ends_of_sculpting(brush: &Brush, active: Option<Paints>) -> Vec<Vec<(String, &'static str, Chip)>> {
     let mut rows = vec![];
@@ -553,7 +622,8 @@ fn ends_of_sculpting(brush: &Brush, active: Option<Paints>) -> Vec<Vec<(String, 
     if active.is_some_and(EngineWorkspaceView::works_everywhere) {
         rows.push(vec![("Apply to Whole Terrain".to_owned(), "Apply the tool with these settings to the whole terrain", Chip::WholeLand)]);
     }
-    rows.push(vec![("Export Height Map...".to_owned(), "Write the terrain to a PNG or RAW file with 16 bits per pixel", Chip::HeightMap(MapAsked::Give))]);
+    rows.push(vec![("Export Height Map...".to_owned(), "Write elevation in metres to EXR, or export a 16-bit PNG or RAW", Chip::HeightMap(MapAsked::Give))]);
+    rows.push(vec![("Import Height Map as Layer...".to_owned(), "Preview a PNG, RAW or EXR height map and add it as an edit layer", Chip::HeightMap(MapAsked::Layer))]);
     rows
 }
 
@@ -1960,7 +2030,9 @@ impl EngineWorkspaceView {
         }
         let first = hits.len();
         let below = view.under_the_plates(area);
-        if let Some(lines) = view.tool_lines() {
+        if let Some(import) = &view.brush.height_import {
+            paint_height_import(ctx, below, import, hits);
+        } else if let Some(lines) = view.tool_lines() {
             let root = self.project.as_deref().unwrap_or(Path::new("."));
             let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
                 // One of several models of a file has the picture of all.
@@ -2011,6 +2083,7 @@ impl EngineWorkspaceView {
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
             Chip::Growth if !self.running => return self.open_growth(),
             Chip::EditLayer(press) if !self.running => return self.edit_terrain_layers(press),
+            Chip::HeightImport(press) if !self.running => return self.edit_height_map(press),
             Chip::MoreLooks => return self.turn_menu(Popup::MoreLooks),
             Chip::ManageViews(menu) if !self.running => {
                 self.popup = Some(Popup::ManageViews(menu));
@@ -2101,7 +2174,7 @@ impl EngineWorkspaceView {
             Chip::CancelErosion => self.cancel_erosion(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
-            Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::LayerStrength(..) | Chip::Panel | Chip::SaveLandscapeOwner => {}
+            Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::LayerStrength(..) | Chip::HeightImport(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
@@ -2287,6 +2360,7 @@ impl EngineWorkspaceView {
         self.tick_marks(ctx);
         self.tick_cells(ctx);
         self.tick_erosion(ctx);
+        self.tick_height_maps(ctx);
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
@@ -3564,6 +3638,13 @@ impl EngineWorkspaceView {
             InputEvent::Key { key, down: true, .. }
                 if !open && !event.modifiers.primary() && self.kit_key(*key, self.hover, area) =>
             {
+                ctx.redraw();
+                true
+            }
+            InputEvent::Key { key: Key::Escape, down: true, .. }
+                if !open && self.view3d.get_mut().as_ref().is_some_and(|view| view.brush.height_import.is_some()) =>
+            {
+                self.edit_height_map(height_maps::Press::Cancel);
                 ctx.redraw();
                 true
             }

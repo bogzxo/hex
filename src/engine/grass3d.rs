@@ -94,6 +94,8 @@ impl Paints {
 pub(crate) enum MapAsked {
     /// A height map to read.
     Take,
+    /// A height map to preview for an edit layer.
+    Layer,
     /// Where the terrain is written to as one.
     Give,
 }
@@ -162,6 +164,8 @@ pub(super) struct Brush {
     pub layer_menu: Option<usize>,
     pub layer_strength: Option<sculpt3d::layers::StrengthDrag>,
     pub erosion: Option<sculpt3d::weather::Erosion>,
+    pub height_import: Option<sculpt3d::height_maps::Import>,
+    pub height_export: Option<sculpt3d::height_maps::Export>,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
     /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
@@ -196,6 +200,8 @@ impl Default for Brush {
             layer_menu: None,
             layer_strength: None,
             erosion: None,
+            height_import: None,
+            height_export: None,
             stroke: None,
             canvas: Canvas3D::default(),
             lacks: vec![],
@@ -706,7 +712,7 @@ impl EngineWorkspaceView {
     /// Begins a stroke on the land. A press beside it does nothing, as whoever holds a brush doesn't want to lose it there.
     fn begin_sculpting(&mut self, tool: terrain::Tool, point: Vec2, area: Rect, erase: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
-        if view.brush.erosion.is_some() { return true; }
+        if view.brush.erosion.is_some() || view.brush.height_import.is_some() { return true; }
         let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
         let Some(lies) = view.brush.canvas.land.clone() else { return true };
@@ -727,7 +733,7 @@ impl EngineWorkspaceView {
     /// Places a landform or begins a ramp. Until the button is let go it follows the pointer.
     fn begin_placing(&mut self, paints: Paints, point: Vec2, area: Rect, digs: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
-        if view.brush.erosion.is_some() { return true; }
+        if view.brush.erosion.is_some() || view.brush.height_import.is_some() { return true; }
         let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
         let Some(lies) = view.brush.canvas.land.clone() else { return true };
@@ -764,7 +770,7 @@ impl EngineWorkspaceView {
     pub(super) fn work_everywhere(&mut self) {
         let Some(paints) = self.paints().filter(|paints| Self::works_everywhere(*paints)) else { return };
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
-        if view.brush.erosion.is_some() { return; }
+        if view.brush.erosion.is_some() || view.brush.height_import.is_some() { return; }
         let Some(lies) = view.brush.canvas.land.clone() else { return };
         let Brush { strength, step, tall, talus, .. } = view.brush;
         let map = if let Paints::Stamp(which) = paints { view.brush.map(which) } else { None };
@@ -802,6 +808,16 @@ impl EngineWorkspaceView {
 
     /// Reads a height map for the stamp, or writes the chosen terrain into one.
     pub(crate) fn with_map(&mut self, asked: MapAsked, file: &Path) {
+        if asked == MapAsked::Layer {
+            let result = self.prepare_height_map(file);
+            self.result(result);
+            return;
+        }
+        if asked == MapAsked::Give {
+            let result = self.export_height_map(file);
+            self.result(result);
+            return;
+        }
         let done = match asked {
             MapAsked::Take => sculpt3d::read_map(file).map(|map| {
                 let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -811,19 +827,12 @@ impl EngineWorkspaceView {
                 }
                 format!("Loaded {name}, {wide} x {deep} pixels. Click the terrain to place it.")
             }),
-            MapAsked::Give => self.write_map(file),
+            MapAsked::Give | MapAsked::Layer => unreachable!(),
         };
         match done {
             Ok(said) => self.push_console(said, false),
             Err(error) => self.push_console(error, true),
         }
-    }
-
-    fn write_map(&mut self, file: &Path) -> Result<String, String> {
-        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return Err("No scene is open.".into()) };
-        let lies = view.brush.canvas.land.as_ref().ok_or("Select a terrain first.")?;
-        let [low, high] = sculpt3d::write_map(document, &view.scene.world, lies, file)?;
-        Ok(format!("Exported {}. Black is {low:.2} m, white is {high:.2} m.", file.display()))
     }
 
     /// Goes on sculpting for the time of a frame, also where the pointer rests. Whether anything is sculpted.

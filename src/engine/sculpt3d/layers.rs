@@ -106,29 +106,39 @@ pub(in crate::engine) fn rows(document: &Document, index: usize) -> Option<Vec<R
 }
 
 pub(super) fn add(document: &mut Document, index: usize, root: &Path) -> Result<AssetPath, String> {
-    insert(document, index, root, None)
+    let before = document.source.clone();
+    insert(document, index, root, None, before)
 }
 
-fn insert(document: &mut Document, index: usize, root: &Path, duplicate: Option<(&Row, Heights)>) -> Result<AssetPath, String> {
+pub(in crate::engine) fn import(document: &mut Document, index: usize, root: &Path, expected: &AssetPath, heights: Heights, before: String) -> Result<AssetPath, String> {
+    if &import_path(document, index, root)? != expected { return Err("The height folder was taken while the import ran. Try the import again.".into()); }
+    insert(document, index, root, Some((heights, 1.0, false, true)), before)
+}
+
+pub(in crate::engine) fn import_path(document: &Document, index: usize, root: &Path) -> Result<AssetPath, String> {
     let rows = rows(document, index).ok_or("Select a sculpted terrain first.")?;
     if rows.len() > MAX_TERRAIN_EDIT_LAYERS {
         return Err("A terrain can have up to eight edit layers.".into());
     }
     let stem = format!("{} Edit Layer", document.entities[index].name);
-    let path = free_path(document, Kept::Land, &stem, root);
+    Ok(AssetPath::new(&free_path(document, Kept::Land, &stem, root)))
+}
+
+fn insert(document: &mut Document, index: usize, root: &Path, contents: Option<(Heights, f32, bool, bool)>, before: String) -> Result<AssetPath, String> {
+    let asset = import_path(document, index, root)?;
+    let path = asset.as_str();
     let name = (1..).map(|number| format!("layer_{number}")).find(|name| !document.part_name_taken(index, name)).unwrap();
-    let mut fields = vec![format!("heights: {}", quoted(&path))];
-    if let Some((row, _)) = &duplicate {
-        fields.extend([format!("strength: {}", row.strength), format!("locked: {}", row.locked), format!("enabled: {}", row.visible)]);
+    let mut fields = vec![format!("heights: {}", quoted(path))];
+    if let Some((_, strength, locked, enabled)) = &contents {
+        fields.extend([format!("strength: {strength}"), format!("locked: {locked}"), format!("enabled: {enabled}")]);
     }
-    let before = document.source.clone();
     document.preview_parts(index, &[block_text(&format!("{KIND} {name}"), &fields)])?;
-    if let Some((_, heights)) = duplicate {
+    if let Some((heights, ..)) = contents {
         let on_disk = Heights::new(heights.cell());
-        document.lands.open(&path, root.join(&path), on_disk, Some(heights), next_revision());
+        document.lands.open(path, root.join(path), on_disk, Some(heights), next_revision());
     }
     document.finish_edit(before);
-    Ok(AssetPath::new(&path))
+    Ok(asset)
 }
 
 fn field(
@@ -199,7 +209,8 @@ impl EngineWorkspaceView {
                 } else {
                     read_over(&mut grid, &view.library.root.join(own))?;
                 }
-                insert(document, index, &view.library.root, Some((row, grid))).map(|path| view.brush.edit_layer = Some(path))
+                let before = document.source.clone();
+                insert(document, index, &view.library.root, Some((grid, row.strength, row.locked, row.visible)), before).map(|path| view.brush.edit_layer = Some(path))
             }),
             Press::Remove(part) => picked(part)
                 .filter(|row| !row.is_base)
@@ -284,7 +295,8 @@ entity Yard {
         let mut heights = Heights::default();
         heights.write(corner, &[-3.0]);
         document.lands.open(path, root.join(path), heights.clone(), None, next_revision());
-        let copied = insert(&mut document, 0, root, Some((&original, heights))).unwrap();
+        let before = document.source.clone();
+        let copied = insert(&mut document, 0, root, Some((heights, original.strength, original.locked, original.visible)), before).unwrap();
         let copy_path = copied.as_str();
         assert_ne!(copy_path, path);
         let copied_row = rows(&document, 0).unwrap().pop().unwrap();

@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use horizon::components3d::{Terrain3D, TerrainHeights3D};
-use horizon::terrain::{Form, HeightMap, Reach, Shape};
+use horizon::terrain::{ElevationMap, Form, HeightImport, HeightMap, Reach, Shape};
 use serde::Deserialize;
 
 use super::super::document::Document;
@@ -50,6 +50,10 @@ pub(crate) enum What {
     AddModels,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MapMode { Add, Replace }
+
 /// A change of the land, as a call has it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +67,10 @@ pub(crate) struct Shaping {
     pub talus: Option<f32>,
     pub with: Option<String>,
     pub layer: Option<String>,
+    pub map_mode: Option<MapMode>,
+    pub height_range: Option<[f32; 2]>,
+    pub map_size: Option<[f32; 2]>,
+    pub map_position: Option<[f32; 2]>,
     pub target: Option<String>,
     pub surface: Option<String>,
     pub fit: Option<String>,
@@ -232,7 +240,7 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         What::PathMesh | What::Cable | What::Pipe => land.path_part(asked, &spots),
         What::Terrace | What::Erode => land.wear(asked, &spots),
         What::Stamp => land.stamp(asked, &spots),
-        What::HeightMap => land.take_map(asked),
+        What::HeightMap => land.take_map(asked, goes_on),
         What::Export => land.give_map(asked),
         What::AddModels => unreachable!("it needs no land"),
         }
@@ -552,18 +560,48 @@ impl<'a> Land<'a> {
     }
 
     fn map_file(&self, asked: &Shaping) -> Result<(String, PathBuf), String> {
-        let name = asked.with.as_deref().map(str::trim).filter(|with| HeightMap::is_name(with)).ok_or("with is the height map, a .png, .raw or .r16 file of the project.")?;
+        let name = asked.with.as_deref().map(str::trim).filter(|with| ElevationMap::is_name(with)).ok_or("with is the height map, an .exr, .png, .raw or .r16 file of the project.")?;
         Ok((name.to_owned(), self.file(name)?))
     }
 
     /// The whole terrain becomes what a file shows.
-    fn take_map(&mut self, asked: &Shaping) -> Result<String, String> {
+    fn take_map(&mut self, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
         let (name, file) = self.map_file(asked)?;
+        if ElevationMap::is_exr(&name) || asked.map_mode.is_some() || asked.height_range.is_some() || asked.map_size.is_some() || asked.map_position.is_some() {
+            return self.import_map_layer(asked, &name, &file, goes_on);
+        }
         let (map, height) = (sculpt3d::read_map(&file)?, asked.amount.unwrap_or(50.0));
         let (low, high) = self.lies.reaches();
         let places = [low.lerp(high, 0.25), low.lerp(high, 0.5), low.lerp(high, 0.75)];
         let heights = self.work(Work::Map(&map, [0.0, height]), &places)?;
         Ok(format!("{} has the heights of {name} now, black at 0 m and white at {} m. {heights}", self.name, metres(height)))
+    }
+
+    fn import_map_layer(&mut self, asked: &Shaping, name: &str, file: &Path, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+        if asked.layer.is_some() { return Err("Use a new edit layer for this import. Leave layer empty.".into()); }
+        let bytes = std::fs::read(file).map_err(|why| format!("Can't read {name}: {why}"))?;
+        let map = ElevationMap::read(name, &bytes).map_err(|why| format!("Can't read {name}: {why}"))?;
+        let levels = asked.height_range.or(map.metres).unwrap_or([0.0, asked.amount.unwrap_or(50.0)]);
+        if !levels.iter().all(|height| height.is_finite()) || levels[1] < levels[0] { return Err("Give a finite height range from lowest to highest in metres.".into()); }
+        let area = self.lies.map_area();
+        let target = match asked.map_size.map(Vec2::from_array) {
+            Some(size) if size.is_finite() && size.min_element() > 0.0 => {
+                let center = asked.map_position.map(Vec2::from_array).unwrap_or_default();
+                if !center.is_finite() { return Err("Give a finite map position in metres.".into()); }
+                self.lies.map_coverage(size, center)
+            }
+            None if asked.map_position.is_none() => area,
+            _ => return Err("Give a positive map size in metres when specifying coverage.".into()),
+        };
+        if target.overlap(&area).is_empty() { return Err("The map coverage is outside the terrain.".into()); }
+        let base = self.lies.map_base(&self.view.scene.world).ok_or("The terrain heights are still loading.")?;
+        let mode = match asked.map_mode.unwrap_or(MapMode::Replace) { MapMode::Add => HeightImport::Add, MapMode::Replace => HeightImport::Replace };
+        let local = levels.map(|height| height / self.lies.map_height_scale());
+        let delta = map.differences(&base, target, area, local, mode, &mut |_| goes_on());
+        let delta = delta.ok_or("The height map import did not finish.")?;
+        let path = sculpt3d::layers::import_path(self.document, self.index, &self.root)?;
+        sculpt3d::layers::import(self.document, self.index, &self.root, &path, delta, self.before.clone())?;
+        Ok(format!("Imported {name} on {} as an edit layer with heights from {} to {} m.", self.name, metres(levels[0]), metres(levels[1])))
     }
 
     fn give_map(&mut self, asked: &Shaping) -> Result<String, String> {
@@ -577,6 +615,7 @@ impl<'a> Land<'a> {
         let [low, high] = sculpt3d::write_map(self.document, &self.view.scene.world, &self.lies, &file)?;
         // A field that was written for looking at it goes again.
         self.document.cancel_edit(self.before.clone());
+        if ElevationMap::is_exr(&name) { return Ok(format!("Wrote {} to {name} with heights from {} to {} m.", self.name, metres(low), metres(high))); }
         Ok(format!("Wrote {} to {name}. Black is {} m, white is {} m.", self.name, metres(low), metres(high)))
     }
 
@@ -796,6 +835,27 @@ mod tests {
         assert_eq!(height(&lent), 0.0);
         lent.document.redo();
         assert_eq!(height(&lent), -4.0);
+    }
+
+    #[test]
+    fn importing_an_exr_creates_one_edit_and_keeps_its_absolute_height() {
+        use glam::IVec2;
+        use horizon::terrain::{Area, Heights};
+
+        let (folder, mut lent) = yard();
+        let patch = Area::new(IVec2::ZERO, IVec2::splat(2));
+        let mut source = Heights::new(0.5);
+        source.write(patch, &[-1.5, 4.25, -1.5, 4.25]);
+        let (bytes, _) = source.to_elevation_exr(patch).unwrap();
+        std::fs::write(folder.path().join("patch.exr"), bytes).unwrap();
+        doing(folder.path(), &mut lent, json!({"do": "height_map", "points": [], "with": "patch.exr", "map_size": [2, 3]})).unwrap();
+        let (_, imported) = lent.document.unsaved_lands().next().unwrap();
+        assert_eq!(imported.heights.at(IVec2::new(-2, 0)), -1.5);
+        assert_eq!(imported.heights.at(IVec2::new(2, 0)), 4.25);
+        assert_eq!(imported.heights.at(IVec2::new(3, 0)), 0.0);
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
+        assert!(lent.document.unsaved_lands().next().is_none());
     }
 
     #[test]
