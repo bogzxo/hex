@@ -5,6 +5,7 @@ use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{Affine3A, Quat, Vec2, Vec3, vec2, vec3};
 use horizon::Frame;
@@ -79,7 +80,9 @@ pub(in super::super) struct RigTab {
     /// The side that somebody chose to look from, with the angles of the camera there.
     faces: Option<(Facing, Vec2)>,
     /// The camera of the page of the rig while another one is in front, and the one of the others meanwhile.
-    other_eye: Option<ViewCamera>,
+    other_eye: Option<(Page, ViewCamera)>,
+    /// Reframes the Hair page when its groom first arrives.
+    frames_hair: bool,
     /// The saved state is shown as long as the key is down.
     holds_compare: bool,
     /// The page in front has the drag in the viewport.
@@ -159,6 +162,7 @@ impl RigTab {
             turned: None,
             faces: None,
             other_eye: None,
+            frames_hair: false,
             holds_compare: false,
             drags: false,
             is_captured: false,
@@ -345,35 +349,49 @@ impl RigTab {
         if let Some((_, left)) = self.pages.iter_mut().find(|(page, _)| *page == self.page) {
             left.leave(&mut self.world, self.figure);
         }
-        let was_rig = std::mem::replace(&mut self.page, page) == Page::Rig;
-        if was_rig != (page == Page::Rig)
-            && let Some(room) = self.room
-        {
+        let before = std::mem::replace(&mut self.page, page);
+        self.frames_hair = page == Page::Hair;
+        if let Some(room) = self.room {
             self.turned = None;
-            let there = match self.other_eye.take() {
-                Some(eye) => eye,
-                None if page == Page::Rig => self.from_the_front(room, self.room(self.area).view.size()),
-                None => self.eye_at(Facing::Front, self.room(self.area).view.size()),
+            let size = self.room(self.area).view.size();
+            let other = self.other_eye.take();
+            let there = match other {
+                Some((known, eye)) if known == page && page != Page::Hair => eye,
+                Some((Page::Rig, eye)) if before != Page::Rig => {
+                    self.other_eye = Some((Page::Rig, eye));
+                    self.eye_at(Facing::Front, size)
+                }
+                _ if page == Page::Rig => self.from_the_front(room, size),
+                _ => self.eye_at(Facing::Front, size),
             };
-            if page != Page::Rig && self.faces.is_none() {
+            if page != Page::Rig {
                 self.faces = Some((Facing::Front, there.angles));
             }
-            self.other_eye = Some(std::mem::replace(&mut self.stage.camera, there));
+            let left = std::mem::replace(&mut self.stage.camera, there);
+            if before == Page::Rig || page == Page::Rig {
+                self.other_eye = Some((before, left));
+            }
             self.stage.extractor.cut();
         }
         ctx.redraw();
     }
 
-    /// An eye that looks along these angles at the whole figure, which fills the height of the viewport.
+    fn page_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.seen_page().and_then(|paged| paged.page.borrow().bounds())
+    }
+
+    /// An eye that fits what the page is editing.
     fn eye_along(&self, angles: Vec2, size: Vec2) -> ViewCamera {
-        let Some((low, high)) = self.room else {
+        let bounds = self.page_bounds();
+        let Some((low, high)) = bounds.or(self.room) else {
             let mut eye = self.stage.camera.clone();
             (eye.angles, eye.fov) = (angles, FIELD);
             return eye;
         };
         let tall = high.y - low.y;
         // The arms of a model without a clip are out to the sides.
-        let wide = (high - low).with_y(0.0).max_element().min(if self.motion.chosen() > 0 { tall * ARMS_DOWN } else { f32::MAX });
+        let limit = if bounds.is_none() && self.motion.chosen() > 0 { tall * ARMS_DOWN } else { f32::MAX };
+        let wide = (high - low).with_y(0.0).max_element().min(limit);
         let aspect = size.x / size.y.max(1.0);
         let half = (FIELD.to_radians() * 0.5).tan() * FILLS;
         let away = tall.max(wide / aspect.max(0.1)) * 0.5 / half + (high.z - low.z).min(wide) * 0.5;
@@ -891,6 +909,14 @@ impl FileEditor for RigTab {
         pages
     }
 
+    fn saves_pending(&self) -> bool {
+        self.pages.iter().any(|(_, paged)| paged.page.borrow().saves_pending())
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.pages.iter().filter_map(|(_, paged)| paged.page.borrow_mut().finished_save(until)).collect()
+    }
+
     fn asks(&mut self) -> Vec<PathBuf> {
         let mut files: Vec<_> = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().asks()).collect();
         if self.editor.asks() {
@@ -1029,6 +1055,12 @@ impl FileEditor for RigTab {
                 }
             }
             None => self.walk(),
+        }
+        if self.frames_hair && self.page_bounds().is_some() {
+            self.frames_hair = false;
+            let facing = self.faces.map_or(Facing::Front, |(facing, _)| facing);
+            self.look_from(facing);
+            ctx.redraw();
         }
         if self.go_on(dt) {
             ctx.redraw();

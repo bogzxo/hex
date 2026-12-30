@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::scene::{ComponentId, EntityId, World};
@@ -143,6 +144,8 @@ pub(super) trait PageModel {
     }
     /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
+    fn saves_pending(&self) -> bool { false }
+    fn finished_save(&mut self, _until: Option<Instant>) -> Option<Result<PathBuf, String>> { None }
     /// The files that another program changed as well, so that somebody has to decide which one counts. It is said once, and again by
     /// each try to save.
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -190,6 +193,8 @@ pub(super) trait PageModel {
     fn key(&mut self, _key: Key, _held: Modifiers) -> bool {
         false
     }
+    /// The part of the model this page frames, in the model's space.
+    fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
     /// What is drawn over the viewport.
     fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
         vec![]

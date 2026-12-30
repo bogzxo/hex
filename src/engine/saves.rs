@@ -189,6 +189,16 @@ impl EngineWorkspaceView {
     /// errors are returned, not said.
     pub(super) fn collect_saves(&mut self, until: Option<Instant>) -> (bool, Vec<String>) {
         let (mut any, mut errors) = (false, Vec::new());
+        for result in self.editors.finished_saves(until) {
+            any = true;
+            match result {
+                Ok(path) => self.saves.news.push(SaveNews::Saved(path)),
+                Err(error) => {
+                    self.saves.news.push(SaveNews::Failed(error.clone()));
+                    errors.push(error);
+                }
+            }
+        }
         while let Some((save, answer)) = self.saves.waiting.next(until) {
             any = true;
             if let Err(error) = answer {
@@ -433,7 +443,9 @@ impl EngineWorkspaceView {
             return editor.keep_mine(path);
         }
         editor.save_as(path, &target)?;
-        self.saves.news.push(SaveNews::Saved(target));
+        if !editor.saves_pending() {
+            self.saves.news.push(SaveNews::Saved(target));
+        }
         Ok(())
     }
 
@@ -829,14 +841,14 @@ impl EngineWorkspaceView {
 
     /// Waits for what is on its way, before Hex asks about what isn't saved.
     pub(crate) fn finish_saves(&mut self) {
-        if self.saves.is_busy() {
-            self.end_save(Ok(()), true);
+        if self.saves.is_busy() || self.editors.saves_pending() {
+            self.end_editors(Ok(()), true);
         }
     }
 
     /// Every frame: takes in what a busy disk has written by now. What there is to say, and whether it is still busy.
     pub(crate) fn saves_tick(&mut self) -> (Vec<SaveNews>, bool) {
-        if self.saves.is_busy() {
+        if self.saves.is_busy() || self.editors.saves_pending() {
             let (any, errors) = self.collect_saves(Some(Instant::now()));
             if any {
                 self.result(Ok(()));
@@ -851,7 +863,7 @@ impl EngineWorkspaceView {
             self.saves.waits_for_preview = false;
             self.saves.news.push(SaveNews::Settled(vec![KEEP_OR_STOP.to_owned()]));
         }
-        (std::mem::take(&mut self.saves.news), self.saves.is_busy())
+        (std::mem::take(&mut self.saves.news), self.saves.is_busy() || self.editors.saves_pending())
     }
 }
 

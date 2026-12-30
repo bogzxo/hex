@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use glam::Vec2;
 use horizon::Frame;
@@ -32,8 +33,11 @@ pub(super) trait FileEditor {
     fn has_changes_for(&self, _file: &Path) -> bool {
         self.is_unsaved()
     }
-    /// Writes them, and comes back when they are in the files. What it [`asks`](Self::asks) about isn't written.
+    /// Writes them or starts a background save. What it [`asks`](Self::asks) about isn't written.
     fn save(&mut self) -> Result<(), String>;
+    fn saves_pending(&self) -> bool { false }
+    /// Takes completed background saves, waiting until the deadline, or without a limit if there isn't one.
+    fn finished_saves(&mut self, _until: Option<Instant>) -> Vec<Result<PathBuf, String>> { vec![] }
     /// The files about which somebody has to decide which one counts, since another program wrote or deleted them and there are
     /// changes here that they don't have. It is said once, and again by each try to save.
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -203,6 +207,14 @@ impl FileEditors {
     /// The files about which somebody has to be asked now, see [`FileEditor::asks`].
     pub fn questions(&mut self) -> Vec<PathBuf> {
         self.all().flat_map(|editor| editor.asks()).collect()
+    }
+
+    pub fn saves_pending(&self) -> bool {
+        self.front.borrow().iter().chain(&self.behind).any(|editor| editor.saves_pending())
+    }
+
+    pub fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.all().flat_map(|editor| editor.finished_saves(until)).collect()
     }
 
     /// Saves the one in front. `None` when the scene is.
