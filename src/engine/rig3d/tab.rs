@@ -16,7 +16,7 @@ use horizon::nature::Weather;
 use horizon::render3d::{Pick3D, PickAnswer, PickTicket, Stats3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
 use horizon_ui::overlay::{Form, SceneOverlay, Shape};
 use horizon_ui::pane::{Pane, Panes};
@@ -1328,6 +1328,11 @@ impl FileEditor for RigTab {
         self.stage.event_in(ctx, event, view, |_| about);
     }
 
+    fn drop_file(&mut self, file: &Path, point: Vec2, area: Rect) -> bool {
+        self.page == Page::Hair && self.room(area).view.contains(point)
+            && self.seen_page().is_some_and(|page| page.page.borrow_mut().drop_reference(file))
+    }
+
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect) {
         self.area = area;
         let room = self.room(area);
@@ -1336,6 +1341,14 @@ impl FileEditor for RigTab {
         self.spots.clear();
         if let Some(paged) = self.seen_page() {
             let page = paged.page.borrow();
+            if let Some(image) = page.reference() {
+                let edge = (view.width * 0.22).min(view.height * 0.42).min(240.0);
+                if edge > 24.0 {
+                    let size = image.size() * (edge / image.size().max_element());
+                    let bounds = Rect::from_min_size(vec2(view.x + 12.0, view.bottom() - size.y - 12.0), size);
+                    ctx.canvas.image(image, bounds, Color::WHITE.with_alpha(0.6));
+                }
+            }
             let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {
                 let handles = self.posed_handles(&*page).map(|(handle, pose)| {

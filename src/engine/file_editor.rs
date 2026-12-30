@@ -502,6 +502,10 @@ pub(super) trait FileEditor {
     fn tooltip_at(&self, _area: Rect, _point: Vec2) -> Option<String> {
         None
     }
+    /// The active editor may claim a file let go over its own viewport.
+    fn drop_file(&mut self, _file: &Path, _point: Vec2, _area: Rect) -> bool {
+        false
+    }
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect);
     /// Puts its world into the frame, after it was painted. `area` is the one it was painted in.
     fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame);
@@ -526,6 +530,11 @@ impl FileEditors {
 
     pub fn is_in_front(&self) -> bool {
         self.front.borrow().is_some()
+    }
+
+    pub fn drop_file(&mut self, file: &Path, point: Vec2) -> bool {
+        let area = self.area.get();
+        self.front.get_mut().as_mut().is_some_and(|front| front.drop_file(file, point, area))
     }
 
     /// Shows the scene again. The editor stays open with all it has.

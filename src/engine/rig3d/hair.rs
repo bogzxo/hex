@@ -11,6 +11,7 @@ use std::time::Instant;
 use glam::{Affine3A, Vec3};
 use horizon::assets3d::AssetPath;
 use horizon::components3d::Hair3D;
+use horizon::graphics::{Filter, Image};
 use horizon::hair3d::{HairEdit, HairTool};
 use horizon::render3d::StrandAt;
 use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, LONGEST};
@@ -19,6 +20,7 @@ use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::Theme;
+use horizon_ui::controls::Tool;
 use horizon_ui::details::{Block, DetailsEvent, Holds, PageRow};
 use horizon_ui::lists::{LineSign, ListLine};
 use horizon_ui::look::{Icon, Ink};
@@ -45,6 +47,7 @@ const FALLOFF: &str = "falloff";
 const MIRROR: &str = "mirror";
 const KEEP_LENGTH: &str = "keep-length";
 const REGIONS: &str = "regions";
+const CLEAR_REFERENCE: &str = "clear-reference";
 const LENGTH: &str = "region-length";
 const DENSITY: &str = "region-density";
 const REGION_NAMES: [&str; 5] = ["Fringe", "Crown", "Sides", "Nape", "Tail"];
@@ -164,6 +167,8 @@ pub(super) struct HairPage {
     handle_index: Option<usize>,
     handle_drag: Option<HandleDrag>,
     view_stats: (u32, Option<u32>),
+    reference: Option<(String, Image)>,
+    reads_reference: Option<Receiver<Result<(String, Image), String>>>,
     /// Where the pointer is on the hair, and the way the camera looks there.
     over: Option<Over>,
     /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
@@ -286,6 +291,15 @@ impl HairPage {
             blocks.push(Block::Row(PageRow::value("Strands", groom.strands().to_string())));
             blocks.push(Block::Row(PageRow::value("Guides", open.edit.style().marks.len().to_string())));
             blocks.push(Block::Row(PageRow::value("Material", groom.slot.as_str())));
+        }
+        blocks.push(Block::section("Reference"));
+        if self.reads_reference.is_some() {
+            blocks.push(Block::Row(PageRow::value("Image", "Loading…")));
+        } else if let Some((name, _)) = &self.reference {
+            blocks.push(Block::Row(PageRow::value("Image", name.as_str())));
+            blocks.push(Block::Tools(vec![Tool::new(CLEAR_REFERENCE, "Remove")]));
+        } else {
+            blocks.push(Block::Row(PageRow::value("Image", "Drop a picture onto the viewport")));
         }
         horizon_ui::details::Page { blocks, is_small: true, ..horizon_ui::details::Page::new(self.file.as_str(), self.title(), self.file.as_str()) }
     }
@@ -683,6 +697,11 @@ impl PageModel for HairPage {
                     self.choose_region(region);
                 }
             }
+            Said::Details(DetailsEvent::Pressed(id)) if id == CLEAR_REFERENCE => {
+                self.reference = None;
+                self.reads_reference = None;
+                self.revision += 1;
+            }
             Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
             Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
             Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
@@ -864,6 +883,17 @@ impl PageModel for HairPage {
 
     fn poll(&mut self) -> bool {
         self.finish_check();
+        if let Some(result) = self.reads_reference.as_ref().map(Receiver::try_recv)
+            && !matches!(result, Err(TryRecvError::Empty))
+        {
+            self.reads_reference = None;
+            match result {
+                Ok(Ok(reference)) => self.reference = Some(reference),
+                Ok(Err(why)) => self.say(why, true),
+                Err(_) => self.say("The reference image could not be read", true),
+            }
+            self.revision += 1;
+        }
         let read = self.reads.as_ref().map(Receiver::try_recv);
         match read {
             Some(Err(TryRecvError::Empty)) | None => {}
@@ -889,7 +919,8 @@ impl PageModel for HairPage {
             self.revision += 1;
         }
         self.follow_wearer();
-        self.reads.is_some() || self.checking.is_some() || self.saving.is_some() || self.open.as_ref().is_some_and(|open| open.edit.is_shading())
+        self.reads.is_some() || self.checking.is_some() || self.saving.is_some() || self.reads_reference.is_some()
+            || self.open.as_ref().is_some_and(|open| open.edit.is_shading())
     }
 
     fn hover(&mut self, look: Option<&Look>) {
@@ -1035,6 +1066,34 @@ impl PageModel for HairPage {
 
     fn region_roots(&self) -> Vec<(StrandAt, Vec3)> {
         self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_roots(region))
+    }
+
+    fn drop_reference(&mut self, file: &Path) -> bool {
+        let extension = file.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+            return false;
+        }
+        let file = file.to_owned();
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (send, results) = channel();
+        let started = std::thread::Builder::new().name("hair reference".into()).spawn(move || {
+            let result = Image::load(&file, Filter::Linear).map_err(|error| format!("Can't read {name}: {error}"))
+                .map(|image| (name, image));
+            let _ = send.send(result);
+        });
+        match started {
+            Ok(_) => {
+                self.reads_reference = Some(results);
+                self.said = None;
+                self.revision += 1;
+            }
+            Err(error) => self.say(format!("Can't load the reference image: {error}"), true),
+        }
+        true
+    }
+
+    fn reference(&self) -> Option<&Image> {
+        self.reference.as_ref().map(|(_, image)| image)
     }
 
     fn shapes(&self, theme: &Theme, _: &Affine3A) -> Vec<Shape> {
@@ -1199,6 +1258,21 @@ mod tests {
         page.history(false);
         assert_eq!(page.style().unwrap().places, original);
         assert!(!page.is_changed());
+    }
+
+    #[test]
+    fn a_dropped_reference_can_be_removed_without_changing_the_groom() {
+        let (folder, mut page, ..) = page("reference");
+        let picture = folder.0.join("reference.png");
+        std::fs::write(&picture, include_bytes!("../../../assets/biomes/meadow.png")).unwrap();
+        assert!(!page.drop_reference(&picture.with_extension("glb")));
+        assert!(page.drop_reference(&picture));
+        settle(&mut page);
+        assert!(page.reference().is_some());
+        assert!(!page.is_changed());
+        page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Pressed(CLEAR_REFERENCE.into())));
+        assert!(page.reference().is_none());
+        assert_eq!(page.steps(), [false, false]);
     }
 
     #[test]

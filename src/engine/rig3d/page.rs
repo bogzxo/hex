@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
+use horizon::graphics::Image;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
@@ -224,6 +225,8 @@ pub(super) trait PageModel {
     fn hair_view_stats(&mut self, _strands: u32, _gpu_ms: Option<f32>) {}
     /// Scalp points of the selected hair region, with their strands for the preview pose.
     fn region_roots(&self) -> Vec<(horizon::render3d::StrandAt, Vec3)> { vec![] }
+    fn drop_reference(&mut self, _file: &Path) -> bool { false }
+    fn reference(&self) -> Option<&Image> { None }
     /// What is drawn over the viewport.
     fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
         vec![]
