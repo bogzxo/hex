@@ -413,6 +413,7 @@ impl HexApp {
             game_running: self.engine_has_child(),
             engine_active: self.engine_has_keys(),
             notebook_active: self.notebooks_is_active(),
+            sql_active: self.queries_is_sql(),
             designer_active: self.designer_active(),
             ai_editing: self.ai_edit_busy(),
             has_results: self.nav_has_results(),
@@ -698,6 +699,7 @@ impl HexApp {
         match id.split('.').next() {
             Some("notebook") => self.notebooks_command_available(id),
             Some("table") => self.table_command_available(id),
+            Some("sql" | "database") => self.database_command_available(id),
             Some("multibuffer") => self.multibuffer_command_available(id),
             _ => self.ai_command_off(id).is_none(),
         }

@@ -49,6 +49,20 @@ notify = "9"
 parry3d = { version = "=0.31.1", features = ["enhanced-determinism"] }
 roxmltree = "0.20"
 toml = "0.8"
+# Reads databases of SQLite, which is built in, and says where the statements of a `.sql` file begin and end.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks"] }
+sqlparser = { version = "0.64", default-features = false, features = ["std"] }
+# Asks servers of PostgreSQL. The certificate of a server on another computer is checked as the system checks any other.
+tokio = { version = "1.54", default-features = false, features = ["net", "rt", "sync", "time"] }
+tokio-postgres = "0.7.19"
+futures-util = { version = "0.3", default-features = false }
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+# Keeps a password in the credential store of the system.
+keyring = "4.2"
+# Reads the servers that a `compose.yaml` or an `application.yml` names.
+saphyr = { version = "0.5", default-features = false }
 # Whether a version of Python is one that a project allows.
 pep440_rs = { version = "0.7", default-features = false }
 regex = "1.13.2"
