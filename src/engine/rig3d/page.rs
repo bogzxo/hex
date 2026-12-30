@@ -89,9 +89,15 @@ pub(super) struct StrandLook {
     pub root_pose: Affine3A,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandleKind {
+    Guide(u32),
+    Parting(usize),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct GuideHandle {
-    pub guide: u32,
+    pub kind: HandleKind,
     pub index: usize,
     pub strand: horizon::render3d::StrandAt,
     pub place: Vec3,
@@ -226,6 +232,7 @@ pub(super) trait PageModel {
     /// The part of the model this page frames, in the model's space.
     fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
     fn guide_handles(&self) -> Vec<GuideHandle> { vec![] }
+    fn parting_path(&self) -> Vec<GuideHandle> { vec![] }
     fn held_strand(&self) -> Option<horizon::render3d::StrandAt> { None }
     fn hair_view_stats(&mut self, _now: Instant, _strands: u32, _gpu_ms: Option<f32>) -> bool { false }
     fn panel_revision(&self) -> u64 { 0 }

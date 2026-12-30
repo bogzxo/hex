@@ -1416,11 +1416,16 @@ impl FileEditor for RigTab {
                     let at = pose.transform_point3(handle.place);
                     Shape::new(Form::Dot { at, size: if handle.selected { 9.0 } else { 5.0 } }).filled(ctx.theme.accent)
                 });
+                let path: Vec<_> = page.parting_path().into_iter().filter_map(|anchor| {
+                    let pose = self.stage.extractor.strand_pose_of(self.figure, anchor.strand)?;
+                    Some(pose.transform_point3(anchor.place))
+                }).collect();
+                let line = (path.len() >= 2).then(|| Shape::new(Form::Line { places: path, is_closed: false }).lined(1.5, ctx.theme.accent));
                 let hints = page.hint_places().into_iter().map(|(strand, place)| {
                     let pose = strand.and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand)).unwrap_or_else(|| self.place());
                     Shape::new(Form::Dot { at: pose.transform_point3(place), size: 6.0 }).filled(ctx.theme.accent)
                 });
-                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter().chain(handles).chain(hints)
+                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter().chain(line).chain(handles).chain(hints)
                     .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();

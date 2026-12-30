@@ -15,7 +15,7 @@ use horizon::components3d::{GarmentFile, Hair3D};
 use horizon::graphics::{Filter, Image};
 use horizon::hair3d::{HairEdit, HairHint, HairHintMark, HairRegionRoot, HairTool};
 use horizon::render3d::StrandAt;
-use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, HeadField, LONGEST};
+use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, HeadField, LONGEST, MOST_PARTINGS};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
@@ -35,7 +35,7 @@ use super::super::file_editor::{ProjectSave, ProjectTask, save_confirmed_project
 use super::super::prefabs::parse_tint;
 use super::Wearer;
 use super::desk::is_plain;
-use super::page::{GuideHandle, Look, PageModel, Side};
+use super::page::{GuideHandle, HandleKind, Look, PageModel, Side};
 
 const TOOL: &str = "tool";
 const HISTORY: &str = "history";
@@ -92,6 +92,22 @@ struct Over {
     root: Option<u32>,
     ahead: Vec3,
     pose: Affine3A,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlTool {
+    Guide,
+    Parting,
+}
+
+const CONTROLS: [(ControlTool, &str, &str); 2] = [
+    (ControlTool::Guide, "Handles", "H"),
+    (ControlTool::Parting, "Parting Line", "P"),
+];
+
+enum PartingDrag {
+    Draw { line: usize, path: Vec<Vec3> },
+    Move { line: usize, point: usize },
 }
 
 struct HandleDrag {
@@ -171,7 +187,9 @@ pub(super) struct HairPage {
     region: Option<HairRegion>,
     region_drag: Option<RegionDrag>,
     region_number: Option<(HairRegion, bool)>,
-    uses_handles: bool,
+    control: Option<ControlTool>,
+    parting_drag: Option<PartingDrag>,
+    selected_parting: Option<usize>,
     handle_strand: Option<u32>,
     handle_index: Option<usize>,
     handle_drag: Option<HandleDrag>,
@@ -249,6 +267,8 @@ impl HairPage {
         self.region_drag = None;
         self.region_number = None;
         self.handle_drag = None;
+        self.parting_drag = None;
+        self.selected_parting = None;
         self.handle_strand = None;
         self.handle_index = None;
         self.check_again = false;
@@ -292,7 +312,7 @@ impl HairPage {
             row(FALLOFF, "Falloff", self.brush.falloff, usual.falloff, FALLOFFS, 0.05, Unit::PERCENT),
             Block::Row(mirror.changed(self.brush.is_mirrored != usual.is_mirrored)),
         ];
-        if !self.uses_handles && matches!(self.tool, HairTool::Comb | HairTool::Smooth) {
+        if self.control.is_none() && matches!(self.tool, HairTool::Comb | HairTool::Smooth) {
             blocks.push(Block::Row(PageRow::new(KEEP_LENGTH, "Keep length", Holds::Switch(self.brush.keeps_length))));
         }
         if let Some(open) = &self.open {
@@ -367,7 +387,9 @@ impl HairPage {
                 Err(_) => self.say("The clothing check stopped before it finished", true),
             }
         }
-        if self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some() || self.region_number.is_some() {
+        if self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some()
+            || self.region_number.is_some() || self.parting_drag.is_some()
+        {
             return;
         }
         let Some(open) = &self.open else { return };
@@ -467,10 +489,10 @@ impl HairPage {
     }
 
     fn choose_tool(&mut self, index: usize) -> bool {
-        if self.open.is_none() || index > TOOLS.len() {
+        if self.open.is_none() || index >= TOOLS.len() + CONTROLS.len() {
             return false;
         }
-        self.uses_handles = index == TOOLS.len();
+        self.control = index.checked_sub(TOOLS.len()).and_then(|index| CONTROLS.get(index)).map(|(control, ..)| *control);
         if let Some((tool, ..)) = TOOLS.get(index) {
             self.tool = *tool;
         }
@@ -481,7 +503,7 @@ impl HairPage {
 
     fn handle_options(&self, strand: u32) -> Vec<GuideHandle> {
         let Some((guide, handles)) = self.open.as_ref().and_then(|open| open.edit.strand_handles(strand)) else { return vec![] };
-        handles.map(|(index, strand, place)| GuideHandle { guide, index, strand, place, selected: self.handle_index == Some(index) }).collect()
+        handles.map(|(index, strand, place)| GuideHandle { kind: HandleKind::Guide(guide), index, strand, place, selected: self.handle_index == Some(index) }).collect()
     }
 
     fn grab_handle(&mut self, look: &Look) -> bool {
@@ -503,6 +525,61 @@ impl HairPage {
         self.said = None;
         self.revision += 1;
         true
+    }
+
+    fn parting_handles(&self) -> Vec<GuideHandle> {
+        let Some(open) = &self.open else { return vec![] };
+        let lines = &open.edit.style().partings;
+        let Some(line) = self.selected_parting.or_else(|| lines.len().checked_sub(1)) else { return vec![] };
+        let Some(controls) = lines.get(line) else { return vec![] };
+        controls.points.iter().copied().enumerate().filter_map(|(index, place)| {
+            let strand = open.edit.scalp_strand(place)?;
+            let selected = matches!(self.parting_drag, Some(PartingDrag::Move { line: current, point }) if current == line && point == index);
+            Some(GuideHandle { kind: HandleKind::Parting(line), index, strand, place, selected })
+        }).collect()
+    }
+
+    fn grab_parting(&mut self, look: &Look) -> bool {
+        let Some(open) = &mut self.open else { return false };
+        if let Some((GuideHandle { kind: HandleKind::Parting(line), index, .. }, _)) = look.handle {
+            self.selected_parting = Some(line);
+            self.parting_drag = Some(PartingDrag::Move { line, point: index });
+        } else {
+            let Some(root) = look.strand.and_then(|hit| open.edit.strand_root(hit.at.number)) else { return false };
+            let line = open.edit.style().partings.len();
+            if line >= MOST_PARTINGS {
+                self.say("Select one of the existing parting points to move it", false);
+                return false;
+            }
+            self.selected_parting = Some(line);
+            self.parting_drag = Some(PartingDrag::Draw { line, path: vec![root] });
+        }
+        self.over = None;
+        self.said = None;
+        open.edit.begin_named_stroke("Parting Line");
+        self.revision += 1;
+        true
+    }
+
+    fn drag_parting(&mut self, look: &Look) {
+        let Some((open, drag)) = self.open.as_mut().zip(self.parting_drag.as_mut()) else { return };
+        let Some(root) = look.strand.and_then(|hit| open.edit.strand_root(hit.at.number)) else { return };
+        let (line, controls, reach) = match drag {
+            PartingDrag::Draw { line, path } => {
+                if path.len() >= 96 || path.last().is_some_and(|last| last.distance(root) < 0.004) {
+                    return;
+                }
+                path.push(root);
+                (*line, parting_controls(path), 0.06)
+            }
+            PartingDrag::Move { line, point } => {
+                let Some(old) = open.edit.style().partings.get(*line) else { return };
+                let mut controls = old.points.clone();
+                controls[*point] = root;
+                (*line, controls, old.reach)
+            }
+        };
+        self.revision += u64::from(open.edit.set_parting(line, controls, reach));
     }
 
     // ---- Strokes
@@ -760,14 +837,15 @@ impl PageModel for HairPage {
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
                 }).collect();
-                lines.push(ListLine {
+                lines.extend(CONTROLS.iter().map(|(_, name, key)| ListLine {
                     sign: Some(LineSign::Icon(Icon::PATH, Ink::Tone(Tone::Neutral))),
-                    name: "Handles".into(),
-                    says: vec![("H".into(), Tone::Neutral)],
+                    name: (*name).into(),
+                    says: vec![((*key).into(), Tone::Neutral)],
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
-                });
-                let selected = if self.uses_handles { Some(TOOLS.len()) } else { TOOLS.iter().position(|(tool, ..)| *tool == self.tool) };
+                }));
+                let selected = self.control.and_then(|chosen| CONTROLS.iter().position(|(control, ..)| *control == chosen))
+                    .map(|index| TOOLS.len() + index).or_else(|| TOOLS.iter().position(|(tool, ..)| *tool == self.tool));
                 parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected));
                 if let Some(open) = &self.open {
                     parts.head(HISTORY, "History", vec![]);
@@ -803,6 +881,9 @@ impl PageModel for HairPage {
         if list != TOOL { return None; }
         if line == TOOLS.len() {
             return Some("Drag a point on a guide. The segment lengths stay fixed.".into());
+        }
+        if line == TOOLS.len() + 1 {
+            return Some("Draw a line along the scalp. Drag any of its five points to move it.".into());
         }
         TOOLS.get(line).map(|(_, _, tip, _)| (*tip).to_owned())
     }
@@ -913,8 +994,12 @@ impl PageModel for HairPage {
         if let Some(said) = &self.said {
             return said.clone();
         }
-        if self.uses_handles && self.open.is_some() {
-            return ("Click the hair to choose a guide. Drag a handle to move it.".into(), false);
+        if self.open.is_some() && let Some(control) = self.control {
+            let text = match control {
+                ControlTool::Guide => "Click the hair to choose a guide. Drag a handle to move it.",
+                ControlTool::Parting => "Draw a line along the scalp. Drag a point to move the parting.",
+            };
+            return (text.into(), false);
         }
         let says = match (&self.wrong, &self.open, self.tool) {
             (Some(_), ..) => return (String::new(), false),
@@ -1058,7 +1143,7 @@ impl PageModel for HairPage {
     }
 
     fn hover(&mut self, look: Option<&Look>) {
-        self.see(look.filter(|_| !self.shows_saved && !self.uses_handles));
+        self.see(look.filter(|_| !self.shows_saved && self.control.is_none()));
     }
 
     fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
@@ -1076,8 +1161,11 @@ impl PageModel for HairPage {
             self.region_drag = Some(RegionDrag { region, plane: hit.position, ahead: look.ahead, length });
             return true;
         }
-        if self.uses_handles {
-            return self.grab_handle(look);
+        if let Some(control) = self.control {
+            return match control {
+                ControlTool::Guide => self.grab_handle(look),
+                ControlTool::Parting => self.grab_parting(look),
+            };
         }
         let tool = if held.shift { HairTool::Smooth } else { self.tool };
         self.over = self.over_at(look, tool);
@@ -1095,13 +1183,18 @@ impl PageModel for HairPage {
     }
 
     fn drag(&mut self, look: &Look) {
+        if self.parting_drag.is_some() {
+            return self.drag_parting(look);
+        }
         if let Some(drag) = &self.handle_drag {
             let pose = look.held_pose.unwrap_or(drag.pose);
             if let Some(open) = &mut self.open
                 && let Some(world) = plane_meets(look.ray, pose.transform_point3(drag.chosen.place), look.ahead)
             {
                 let target = pose.inverse().transform_point3(world) - drag.offset;
-                self.revision += u64::from(open.edit.move_handle(&self.brush, drag.chosen.guide, drag.chosen.index, target));
+                if let HandleKind::Guide(guide) = drag.chosen.kind {
+                    self.revision += u64::from(open.edit.move_handle(&self.brush, guide, drag.chosen.index, target));
+                }
             }
             return;
         }
@@ -1138,7 +1231,7 @@ impl PageModel for HairPage {
     /// The stroke is one step of Undo.
     fn let_go(&mut self, keeps: bool) {
         let was_held = self.held.take().is_some() | self.region_drag.take().is_some() | self.handle_drag.take().is_some()
-            | self.region_number.take().is_some();
+            | self.region_number.take().is_some() | self.parting_drag.take().is_some();
         let Some(open) = self.open.as_mut().filter(|_| was_held) else { return };
         if keeps {
             open.edit.end_stroke();
@@ -1160,8 +1253,8 @@ impl PageModel for HairPage {
 
     fn key(&mut self, key: Key, held: Modifiers) -> bool {
         if is_plain(held) {
-            if key == Key::H {
-                return self.choose_tool(TOOLS.len());
+            if let Some(index) = [Key::H, Key::P].into_iter().position(|own| own == key) {
+                return self.choose_tool(TOOLS.len() + index);
             }
             let keys = [Key::Number1, Key::Number2, Key::Number3, Key::Number4, Key::Number5, Key::Number6, Key::Number7, Key::Number8];
             if let Some(index) = keys.iter().position(|&tool| tool == key) {
@@ -1185,7 +1278,7 @@ impl PageModel for HairPage {
     }
 
     fn note(&self) -> Option<String> {
-        if self.uses_handles || self.shows_saved || self.over.is_none() {
+        if self.control.is_some() || self.shows_saved || self.over.is_none() {
             return None;
         }
         let tool = self.held.as_ref().map_or(self.tool, |held| held.tool);
@@ -1213,8 +1306,19 @@ impl PageModel for HairPage {
     }
 
     fn guide_handles(&self) -> Vec<GuideHandle> {
-        self.handle_strand.filter(|_| self.uses_handles && !self.shows_saved)
-            .map_or_else(Vec::new, |strand| self.handle_options(strand))
+        match self.control.filter(|_| !self.shows_saved) {
+            Some(ControlTool::Guide) => self.handle_strand.map_or_else(Vec::new, |strand| self.handle_options(strand)),
+            Some(ControlTool::Parting) => self.parting_handles(),
+            None => vec![],
+        }
+    }
+
+    fn parting_path(&self) -> Vec<GuideHandle> {
+        if self.control == Some(ControlTool::Parting) && !self.shows_saved {
+            self.parting_handles()
+        } else {
+            vec![]
+        }
     }
 
     fn held_strand(&self) -> Option<StrandAt> {
@@ -1272,6 +1376,24 @@ impl PageModel for HairPage {
     fn shapes(&self, theme: &Theme, _: &Affine3A) -> Vec<Shape> {
         self.rings(theme)
     }
+}
+
+/// Five evenly spaced controls are easier to adjust than one point for every pointer event.
+fn parting_controls(path: &[Vec3]) -> Vec<Vec3> {
+    const CONTROLS: usize = 5;
+    let lengths: Vec<_> = path.windows(2).map(|ends| ends[0].distance(ends[1])).collect();
+    let length: f32 = lengths.iter().sum();
+    let mut at = 0;
+    let mut before = 0.0;
+    (0..CONTROLS).map(|index| {
+        let want = length * index as f32 / (CONTROLS - 1) as f32;
+        while at + 1 < lengths.len() && before + lengths[at] < want {
+            before += lengths[at];
+            at += 1;
+        }
+        let share = ((want - before) / lengths[at]).clamp(0.0, 1.0);
+        path[at].lerp(path[at + 1], share)
+    }).collect()
 }
 
 #[cfg(test)]
@@ -1400,6 +1522,16 @@ mod tests {
         let ring = page.over.unwrap().pose.transform_point3(got);
         assert_eq!(got, guide.place);
         assert!(ring.distance(position) < 1.0e-6);
+    }
+
+    #[test]
+    fn a_parting_uses_five_controls_even_when_picks_are_unevenly_spaced() {
+        let points = [Vec3::ZERO, Vec3::Z * 0.01, Vec3::Z * 0.065, Vec3::Z * 0.1];
+        let controls = parting_controls(&points);
+        assert_eq!(controls.len(), 5);
+        for (index, control) in controls.into_iter().enumerate() {
+            assert!((control.z - index as f32 * 0.025).abs() < 1.0e-6);
+        }
     }
 
     #[test]
