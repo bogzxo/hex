@@ -498,22 +498,27 @@ impl EngineWorkspaceView {
                 },
                 Step::Applying { path, answer } => match answer.try_recv() {
                     Ok(Some((delta, prepared))) => {
+                        let (scene, state, entity, name, path) = (
+                            import.doc.clone(), import.state, import.entity, import.name.clone(), path.clone(),
+                        );
+                        view.brush.height_import = None;
                         let result = self
                             .document
                             .as_mut()
-                            .filter(|doc| doc.path == import.doc && doc.state() == import.state)
+                            .filter(|doc| doc.path == scene && doc.state() == state)
                             .ok_or("The scene changed while the height map was being prepared.")
                             .map_err(str::to_owned)
                             .and_then(|document| {
                                 let before = document.source.clone();
                                 let asset = layers::import(
                                     document,
-                                    import.entity,
+                                    entity,
                                     &view.library.root,
-                                    path,
+                                    &path,
                                     delta,
                                     before,
                                 )?;
+                                view.read_now(document);
                                 document.lands.show(&mut view.scene.world);
                                 view.scene
                                     .world
@@ -524,9 +529,8 @@ impl EngineWorkspaceView {
                             });
                         notice = Some(result.map(|path| {
                             view.brush.edit_layer = Some(path);
-                            format!("Added {} as a height edit layer.", import.name)
+                            format!("Added {name} as a height edit layer.")
                         }));
-                        view.brush.height_import = None;
                     }
                     Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
                         view.brush.height_import = None;
