@@ -101,7 +101,7 @@ pub(super) struct Saves {
     /// Whether it was said that a preview has to be kept or stopped before a save.
     waits_for_preview: bool,
     pub(super) shape_save: Option<ShapeSave>,
-    shape_failure: Option<(PathBuf, String)>,
+    pub(super) shape_failure: Option<(PathBuf, String)>,
     /// The pictures of grounds and the heights of terrains, which have threads of their own.
     masks: Files<Mask>,
     lands: Files<Land>,
@@ -305,6 +305,12 @@ impl EngineWorkspaceView {
     fn save_document(&mut self, wait: bool) -> bool {
         if self.previews_only() {
             return false;
+        }
+        if wait && let Some(path) = self.shape_saving_path() {
+            self.saves.shape_save.as_mut().unwrap().save_scene = true;
+            if let Err(error) = self.before_scene_save(&path, true) {
+                return self.end_save(Err(error), true);
+            }
         }
         if let Some(saved) = self.editors.save() {
             return self.end_editors(saved, wait);
@@ -916,13 +922,16 @@ impl EngineWorkspaceView {
     fn before_scene_save(&mut self, path: &Path, wait: bool) -> Result<(), String> {
         if self.shape_saving_path().as_deref() == Some(path) {
             if wait {
-                let _ = self.collect_shape_save(None);
+                let result = self.collect_shape_save(None).transpose().map(|_| ());
+                self.saves.shape_failure.take_if(|(file, _)| file == path);
+                return result;
             } else {
                 self.saves.shape_save.as_mut().unwrap().save_scene = true;
                 self.saves.news.push(SaveNews::Waits(path.to_owned()));
             }
         }
-        self.saves.shape_failure.take_if(|(file, _)| file == path).map_or(Ok(()), |(_, error)| Err(error))
+        self.saves.shape_failure.take_if(|(file, _)| file == path);
+        Ok(())
     }
 
     fn collect_shape_save(&mut self, until: Option<Instant>) -> Option<Result<(), String>> {
@@ -932,12 +941,17 @@ impl EngineWorkspaceView {
                 let current = self.document.as_ref().filter(|doc| doc.path == path);
                 if let Some(document) = current.or_else(|| self.open_documents.get(&path)) {
                     self.saves.hand_over(document, true)?;
+                    if let Some(waiting) = self.saves.waiting.last_mut().filter(|save| save.path == path) {
+                        waiting.said = true;
+                    }
                 }
             }
             Ok(())
         });
         if let Err(error) = &result {
             self.saves.shape_failure = Some((path, error.clone()));
+        } else {
+            self.saves.shape_failure.take_if(|(file, _)| *file == path);
         }
         Some(result)
     }

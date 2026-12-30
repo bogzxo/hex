@@ -233,6 +233,7 @@ impl EngineWorkspaceView {
         }) {
             Ok(()) => {
                 view.shape_writing = true;
+                self.saves.shape_failure.take_if(|(file, _)| *file == path);
                 self.saves.shape_save = Some(ShapeSave { path, revision: document.revision(), open, task, save_scene: false, discarded: false });
             }
             Err((_, why)) => self.result(Err(why)),
@@ -247,7 +248,7 @@ impl EngineWorkspaceView {
         let result = self.saves.shape_save.as_mut()?.task.finish(until)?;
         let save = self.saves.shape_save.take().unwrap();
         let shown = self.document.as_ref().is_some_and(|doc| doc.path == save.path);
-        let view = self.view3d.get_mut().as_mut().filter(|_| shown);
+        let view = self.view3d.get_mut().as_mut().filter(|view| view.path == save.path);
         let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&save.path) };
         if save.discarded {
             return None;
@@ -282,7 +283,7 @@ impl EngineWorkspaceView {
             save.discarded = true;
             save.save_scene = false;
             if let Some(view) = self.view3d.get_mut().as_mut()
-                && self.document.as_ref().is_some_and(|doc| doc.path == path)
+                && view.path == path
             {
                 view.shape_writing = false;
                 view.clear_shape_tools();
@@ -1105,7 +1106,7 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         std::fs::write(&original, &before).unwrap();
         view.document.as_mut().unwrap().now_on_disk(&before);
         let other = root.path().join("Other.scene.hor");
-        let other_source = "scene 3d\nentity Other {}\n";
+        let other_source = "scene 2d\nentity Other {}\n";
         std::fs::write(&other, other_source).unwrap();
 
         let (locked, ready) = channel();
@@ -1121,13 +1122,20 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         assert!(view.save_aside());
         assert_eq!(std::fs::read_to_string(&original).unwrap(), before);
         view.load(other.clone());
+        let viewport = view.view3d.get_mut().as_ref().unwrap();
+        assert_eq!(viewport.path, original);
+        assert!(viewport.shape_writing);
         view.finish_saves().unwrap();
+        let viewport = view.view3d.get_mut().as_ref().unwrap();
+        assert!(!viewport.shape_writing);
+        assert!(viewport.shape_draft.is_none());
         let updated = std::fs::read_to_string(&original).unwrap();
         assert_ne!(updated, before);
         assert_eq!(std::fs::read_to_string(&other).unwrap(), other_source);
         assert_eq!(view.document.as_ref().unwrap().source, other_source);
         view.load(original);
         assert_eq!(view.document.as_ref().unwrap().source, updated);
+        assert!(view.saves_tick().0.into_iter().any(|news| matches!(news, crate::engine::saves::SaveNews::Saved(_))));
         disk.join().unwrap();
     }
 
@@ -1157,5 +1165,33 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
             assert_eq!(doc.source, before);
             assert_eq!(std::fs::read_to_string(&doc.path).unwrap(), before);
         }
+    }
+
+    #[test]
+    fn an_already_reported_shape_failure_does_not_block_a_later_save() {
+        let (root, mut shown) = shape();
+        open(&mut shown);
+        let view = shown.view_mut();
+        let doc = view.document.as_mut().unwrap();
+        let before = doc.source.clone();
+        std::fs::write(&doc.path, &before).unwrap();
+        doc.now_on_disk(&before);
+        let shapes = root.path().join("Block.scene.hor.shapes");
+        std::fs::rename(&shapes, root.path().join("saved-shapes")).unwrap();
+        std::fs::write(&shapes, "A file where the shape folder should be.").unwrap();
+        view.view3d.get_mut().as_mut().unwrap().shape_edit.as_mut().unwrap().selection = Some(Selection::Face(0));
+        view.press_shape(Part::Press(EXTRUDE));
+        let until = Instant::now() + Duration::from_secs(10);
+        while !view.finish_shape_change() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let doc = view.document.as_mut().unwrap();
+        let changed = format!("{before}\nentity Other {{}}\n");
+        doc.change_text(changed.clone()).unwrap();
+        let path = doc.path.clone();
+        assert!(view.save());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), changed);
+        assert!(view.finish_saves().is_ok());
     }
 }
