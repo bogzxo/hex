@@ -304,7 +304,12 @@ mod started {
             Own { platform: "linux-x64", keys: [installer_tests::KEY, ""], version: "5.1.1", loads, fetches, copy, ..own }
         });
         let asked = checks_now(&mut window);
-        for part in ["Hex 5.2.0 is available", "Settings and projects are kept.", "Installer: 1 MB", "Update: 174 MB", "Location: ~/"] {
+        let location = if cfg!(target_os = "macos") {
+            "Location: Application Support/HexRS Versions"
+        } else {
+            "Location: ~/.local/opt/hexrs"
+        };
+        for part in ["Hex 5.2.0 is available", "Settings and projects are kept.", "Installer: 1 MB", "Update: 174 MB", location] {
             assert!(asked.contains(part), "{part} isn't in {asked}");
         }
         let place = folder.path().join("data/installer");
