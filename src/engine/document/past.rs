@@ -41,7 +41,7 @@ impl Document {
             let (known, path) = match &step.stroke {
                 Some(Stroke::Sculpted(stroke)) => (&mut sculpted, stroke.path.as_str()),
                 Some(Stroke::Painted(stroke)) => (&mut painted, stroke.path.as_str()),
-                None => continue,
+                Some(Stroke::Grown(_)) | None => continue,
             };
             if !known.contains(&path) {
                 known.push(path);

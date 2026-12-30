@@ -1,6 +1,6 @@
 //! Selection and tools for editable block faces, edges and corners.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 #[cfg(test)]
 use std::time::Instant;
@@ -20,7 +20,7 @@ use super::super::block_mesh::{self, Operation};
 use super::super::document::Document;
 use super::super::world3d::DocumentWorld3D;
 use super::super::scene_change::{SceneChange, SceneFiles};
-use super::super::floor_plan::{self, component};
+use super::super::floor_plan::component;
 use super::super::{Category, EngineWorkspaceView, gizmos3d, pipeline};
 use super::scattering::Offers;
 use super::tool_panel::{Line, Part, Tracks, share_of};
