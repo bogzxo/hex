@@ -165,10 +165,7 @@ impl Bench {
     pub fn choose(&mut self, material: AssetPath) {
         if self.chosen.as_ref() != Some(&material) {
             (self.effect, self.naming) = (None, None);
-            if self.sample == Sample::Rain {
-                self.preview_rain = Some(false);
-            }
-            self.sample = Sample::Dry;
+            self.reset_sample();
         }
         self.chosen = Some(material);
         if self.images.is_none() {

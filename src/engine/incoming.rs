@@ -2,6 +2,7 @@
 //! others of their kind are, beside the window, and whatever a model needs comes along with it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -294,6 +295,12 @@ pub(super) fn create_file(root: &Path, file: &Path, bytes: &[u8]) -> Result<(), 
     }
 }
 
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    bytes.hash(&mut hash);
+    hash.finish()
+}
+
 /// Lets a caller finish an import, and takes back the files made here if any step fails.
 pub(super) fn take_in_with<T>(
     root: &Path,
@@ -323,7 +330,7 @@ pub(super) fn take_in_with<T>(
         if companions.clone().any(|(from, to)| to.exists() && !alike(&from, &to)) {
             continue;
         }
-        let mut written = Vec::<(PathBuf, Vec<u8>)>::new();
+        let mut written = Vec::<(PathBuf, u64)>::new();
         let copied = (|| {
             // The model itself comes last, so that nobody reads it without the others.
             let pending = companions.filter(|(from, to)| !alike(from, to)).chain([(file.to_owned(), to.clone())]);
@@ -331,13 +338,13 @@ pub(super) fn take_in_with<T>(
                 let relative = copy_relative(root, &target)?;
                 let bytes = std::fs::read(&from).map_err(|error| format!("Can't read {}: {error}", from.display()))?;
                 create_file(root, &relative, &bytes)?;
-                written.push((relative, bytes));
+                written.push((relative, fingerprint(&bytes)));
             }
             finish(&to, written.iter().map(|(path, _)| path.clone()).collect())
         })();
         return copied.map_err(|mut why| {
-            for (path, bytes) in written.into_iter().rev() {
-                match remove_project_file(root, &path, |disk| disk == Some(bytes.as_slice())) {
+            for (path, saved) in written.into_iter().rev() {
+                match remove_project_file(root, &path, |disk| disk.map(fingerprint) == Some(saved)) {
                     Ok(ProjectSave::Written) => {}
                     Ok(ProjectSave::Changed(_)) => why.push_str(&format!(" {} has since changed.", path.display())),
                     Err(cleanup) => why.push_str(&format!(" {cleanup}")),
