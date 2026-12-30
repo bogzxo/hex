@@ -133,11 +133,9 @@ pub(super) fn paint(
                 parts::word(ctx.canvas, ctx.font, Rect { height: height::BUTTON, ..row }, name, text::SIDE, t.quiet());
                 let area = Rect::new(row.x + NAMED, row.y, row.width - NAMED, height::BUTTON);
                 let state = over(area);
-                parts::field(ctx.canvas, t, area, false, state);
                 let arrow = Rect::new(area.right() - height::BUTTON, area.y, height::BUTTON, height::BUTTON);
                 let place = Rect::new(area.x + space::INNER, area.y, arrow.x - area.x - space::INNER, area.height);
-                let shown = parts::fit(ctx.font, chosen, text::SIDE, place.width);
-                parts::word(ctx.canvas, ctx.font, place, &shown, text::SIDE, t.ink());
+                chosen_in(ctx, area, place, chosen, false, state);
                 parts::sign(ctx.canvas, arrow, Icon::DOWN, icon::ARROW, t.quiet());
                 hit(area, Part::Press(*which), says);
             }
@@ -197,10 +195,8 @@ pub(super) fn paint(
             }
             Line::Choice(which, index, label, chosen, says) => {
                 let area = Rect { height: row.height - space::HAIR, ..row };
-                parts::field(ctx.canvas, t, area, *chosen, over(area));
-                let text_area = Rect::new(row.x + space::INNER, row.y, row.width - 2.0 * space::INNER, area.height);
-                let shown = parts::fit(ctx.font, label, text::SIDE, text_area.width);
-                parts::word(ctx.canvas, ctx.font, text_area, &shown, text::SIDE, t.ink());
+                let words = Rect::new(row.x + space::INNER, row.y, row.width - 2.0 * space::INNER, area.height);
+                chosen_in(ctx, area, words, label, *chosen, over(area));
                 hit(area, Part::Row(*which, *index), says);
             }
             Line::Switch(which, name, is_on, says) => {
@@ -226,6 +222,14 @@ pub(super) fn paint(
         }
     }
     tracks
+}
+
+/// Draws a field and its selected value.
+fn chosen_in(ctx: &mut Paint<'_>, area: Rect, words: Rect, said: &str, is_set: bool, state: State) {
+    let theme = ctx.theme;
+    parts::field(ctx.canvas, theme, area, is_set, state);
+    let shown = parts::fit(ctx.font, said, text::SIDE, words.width);
+    parts::word(ctx.canvas, ctx.font, words, &shown, text::SIDE, theme.ink());
 }
 
 /// A share of a slider as a value that grows by the same part everywhere, and back.
