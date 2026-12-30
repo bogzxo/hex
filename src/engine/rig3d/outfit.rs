@@ -57,7 +57,6 @@ const ALL: &str = "All";
 pub(super) const GARMENTS: &str = ".garment.hor";
 /// Steps back that are kept.
 const MOST_STEPS: usize = 200;
-const CARDS_PER_FRAME: usize = 12;
 
 /// What a step changes.
 #[derive(Clone, Default, PartialEq)]
@@ -107,9 +106,6 @@ pub(super) struct Outfit {
     shots: Option<Rc<Shots>>,
     /// Prepared card names and their order, reused when thumbnails arrive.
     shelf_stands: RefCell<Option<Rc<[shelf::Stand]>>>,
-    /// A large shelf starts with its controls alone. Later updates reveal one group at a time.
-    cards_shown: Option<usize>,
-    has_shown_shelf: bool,
     /// What the cards are narrowed down to.
     search: String,
     slot: Option<GarmentSlot>,
@@ -165,7 +161,7 @@ impl Outfit {
     pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
         let shots = Rc::new(Shots::new(root.clone(), kept()));
         let bench = Bench::new(root.clone(), shots.clone());
-        Self { root, body: Some((cooks, body)), shots: Some(shots), bench, cards_shown: Some(0), ..Self::default() }
+        Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
     }
 
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
@@ -412,10 +408,6 @@ impl Outfit {
             }
         }
         parts.tools(SLOTS, chips);
-        if self.cards_shown == Some(0) && self.now.files.len() > CARDS_PER_FRAME {
-            parts.words(CARDS, "Loading garments", Tone::Neutral);
-            return;
-        }
         let shelf = self.shelf();
         let chosen = self.chosen.as_ref().and_then(|chosen| shelf.place(chosen));
         let empty = if self.now.files.is_empty() {
@@ -460,12 +452,10 @@ impl Outfit {
         });
         Rc::new(Shelf {
             stands: stands.clone(),
-            shown: self.cards_shown.unwrap_or(usize::MAX),
             shots: self.shots.clone(),
             materials: self.bench.materials(false).clone(),
         })
     }
-
 }
 
 /// The material of a garment, edited in the place of the page.
@@ -809,9 +799,6 @@ impl PageModel for Outfit {
                 }
             }
         }
-        if self.now.files.is_empty() && now.len() > CARDS_PER_FRAME {
-            self.cards_shown = Some(0);
-        }
         (self.now.files, self.saved, self.saved_texts) = (now, files, saved_texts);
         // The steps before know the old files.
         (self.back, self.forth, self.about) = (vec![], vec![], None);
@@ -852,9 +839,6 @@ impl PageModel for Outfit {
         let mut worn = if is_in_front { before.unwrap_or(&self.now.worn).clone() } else { vec![] };
         worn.retain(|own| !self.hidden.contains(&own.garment));
         if is_in_front {
-            if !std::mem::replace(&mut self.has_shown_shelf, true) && self.now.files.len() <= CARDS_PER_FRAME {
-                self.cards_shown = None;
-            }
             // Only worn garments are submitted to this preview world.
             Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
             let files = if self.shows_saved { &self.saved } else { &self.now.files };
@@ -883,18 +867,12 @@ impl PageModel for Outfit {
     }
 
     fn poll(&mut self) -> bool {
-        if let Some(shown) = self.cards_shown.filter(|_| self.has_shown_shelf) {
-            let next = shown + CARDS_PER_FRAME;
-            self.cards_shown = (next < self.now.files.len()).then_some(next);
-            self.revision += 1;
-        }
         if self.shots.as_ref().is_some_and(|shots| shots.poll()) {
             self.revision += 1;
         }
         let (has_images, finds_images) = self.bench.poll();
         self.revision += u64::from(has_images);
-        let draws = self.cards_shown.is_some() && self.has_shown_shelf
-            || finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy());
+        let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy());
         let Some((garment, answer)) = self.finds.take() else { return draws };
         match answer.try_recv() {
             Err(TryRecvError::Empty) => self.finds = Some((garment, answer)),
@@ -1122,26 +1100,16 @@ mod tests {
     }
 
     #[test]
-    fn a_large_shelf_reveals_cards_a_group_at_a_time() {
-        let mut own = Outfit { cards_shown: Some(0), ..Outfit::default() };
-        let garment = Rc::new(GarmentFile::read(r#"let garment = { slot: "outer", model: "coat.glb" };"#).unwrap());
-        for index in 0..(2 * CARDS_PER_FRAME + 1) {
-            own.now.files.insert(path(&format!("coat_{index:03}")), garment.clone());
-        }
-        assert_eq!(own.shelf().count(), 0);
-        assert!(!own.poll(), "the shelf waits for a visible page");
+    fn a_small_shelf_has_every_card_from_its_first_view() {
+        let mut own = outfit(&[("coat", "outer"), ("shirt", "top"), ("hat", "hat")]);
+        assert_eq!(own.shelf().count(), 3);
         let mut world = World::new();
         let figure = world.spawn("Preview");
-        own.show(&mut world, figure, true);
-        assert_eq!(own.shelf().count(), 0, "the first view can draw just its controls");
-        for visible in [CARDS_PER_FRAME, CARDS_PER_FRAME * 2] {
-            assert!(own.poll());
-            assert_eq!(own.shelf().count(), visible);
-            assert!(own.at(CARDS, visible).is_none());
+        for _ in 0..2 {
+            own.poll();
+            own.show(&mut world, figure, true);
+            assert_eq!(own.shelf().count(), 3);
         }
-        own.poll();
-        assert_eq!(own.shelf().count(), 2 * CARDS_PER_FRAME + 1);
-        assert!(own.at(CARDS, 2 * CARDS_PER_FRAME).is_some());
     }
 
     #[test]

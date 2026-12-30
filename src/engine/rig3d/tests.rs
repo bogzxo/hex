@@ -1058,6 +1058,14 @@ fn the_first_outfit_frame_presents_the_controls_before_recording_a_new_viewport(
     go_on(&mut tab);
     tab.draw(WINDOW, None, &mut frame);
     assert!(frame.world3d.is_some());
+
+    tab.turn_to(&mut event_ctx(), Page::Rig);
+    go_on(&mut tab);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some(), "returning to Outfit keeps its viewport from the first frame");
 }
 
 #[test]
