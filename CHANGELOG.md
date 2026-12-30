@@ -32,9 +32,22 @@ Changes in Hex, by version.
 
 ## HexRS 5.1.1
 
-- New Project offers HIDL Web Server and HTML with Tailwind. Creating a project with the skills for agents takes a few seconds instead of up to a minute on a busy disk.
-- The snippets extension's command is now called Insert Extension Snippet in the Command Palette.
-- On macOS and Linux, Hex can open the installer for a newer version when the signed list of updates names one.
+### Projects
+
+- **New Project** offers HIDL Web Server and HTML with Tailwind. Creating a project with the skills for agents takes a few seconds instead of up to a minute on a busy disk.
+
+### Engine workspace
+
+- **Films** wait until light probes and shader pipelines are ready, however long that takes, as long as they make progress.
+- **Strands of hair** are there from the first frame of a film or game. Figures that enter a film later load their hair before the next frame. Before, a game could wait 10 seconds longer on the loading screen and then show hair cards.
+
+### Extensions
+
+- **Snippets:** the command of the extension is now called Insert Extension Snippet in the Command Palette.
+
+### Updates
+
+- **macOS and Linux:** Hex can open the installer for a newer version when the signed list of updates names one.
 
 ## HexRS 5.1
 

@@ -290,12 +290,24 @@ fn f5_starts_every_new_project_of_hidl_as_it_is_suggested() {
             if matches!(one.id.as_str(), "library" | "extension") {
                 continue;
             }
-            suggested(&mut window, &one.id);
+            let project = suggested(&mut window, &one.id);
+            if one.id == "server" {
+                let entry = project.join("src/main.hor");
+                let source = fs::read_to_string(&entry).expect("the server entry point");
+                fs::write(&entry, source.replace("127.0.0.1:8080", "127.0.0.1:0")).expect("use an available loopback port");
+                window.frame();
+            }
             keys(&mut window, "F5");
-            if one.id == "terminal" {
-                wait(&mut window, "what it prints", |app| {
+            // These two have no window.
+            let prints = match one.id.as_str() {
+                "terminal" => Some("Hello"),
+                "server" => Some("Listening on http://127.0.0.1:"),
+                _ => None,
+            };
+            if let Some(prints) = prints {
+                wait(&mut window, &format!("what {} prints", one.id), |app| {
                     no_mistake(app);
-                    app.tools.debug.console().text().contains("Hello")
+                    app.tools.debug.console().text().contains(prints)
                 });
             } else {
                 let mut size = None;
