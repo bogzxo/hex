@@ -20,7 +20,7 @@ use super::super::growth_paint::{self, GrownStroke, GrowthPaints, painted_name};
 use super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::EngineWorkspaceView;
 use super::tool_panel::{Line, Part, Tracks, grown, share_of};
-use super::{LOADING, Viewport3D, wake};
+use super::{LOADING, SceneTool, Viewport3D, wake};
 
 const KIND: u8 = 100;
 const COAT: u8 = 101;
@@ -319,6 +319,7 @@ impl EngineWorkspaceView {
             return;
         }
         let Some((document, index)) = self.document.as_ref().zip(self.selected) else { return };
+        view.keep_scene_tool(SceneTool::Growth);
         view.leave_chunks();
         view.growing = Some(Growing::new(super::super::pipeline::path(document, index)));
         view.ruler.active = false;

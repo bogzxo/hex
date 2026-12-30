@@ -78,7 +78,7 @@ impl Item {
     fn is_line(&self) -> bool {
         match self {
             Self::Field { property, .. } => spot(property) == Spot::Line,
-            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Arrange(..) | Self::Loads(_) | Self::Room { .. } => true,
+            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) | Self::Arrange(..) | Self::Room { .. } => true,
             Self::Head { .. } | Self::Buttons { .. } | Self::Section { .. } | Self::Control(_) => false,
         }
     }

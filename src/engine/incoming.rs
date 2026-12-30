@@ -2,6 +2,7 @@
 //! others of their kind are, beside the window, and whatever a model needs comes along with it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -12,6 +13,7 @@ use horizon_input::Modifiers;
 
 use super::{EngineWorkspaceView, clips};
 use super::assets_dock::Category;
+use super::file_editor::{ProjectSave, copy_relative, remove_project_file, save_project_file};
 use super::nature_set::Offer;
 
 /// Formats of 3D programs that Hex can't read.
@@ -282,7 +284,30 @@ pub(super) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Copies a file with everything it needs into `home` and says where it is now. One that is there already is taken as
 /// it is, and another one of that name stays.
-pub(super) fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
+pub(super) fn take_in(root: &Path, home: &Path, file: &Path) -> Result<PathBuf, String> {
+    take_in_with(root, home, file, |model, _| Ok(model.to_owned()))
+}
+
+pub(super) fn create_file(root: &Path, file: &Path, bytes: &[u8]) -> Result<(), String> {
+    match save_project_file(root, file, bytes, |disk| disk.is_none())? {
+        ProjectSave::Written => Ok(()),
+        ProjectSave::Changed(_) => Err(format!("{} is already in this project.", file.display())),
+    }
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    bytes.hash(&mut hash);
+    hash.finish()
+}
+
+/// Lets a caller finish an import, and takes back the files made here if any step fails.
+pub(super) fn take_in_with<T>(
+    root: &Path,
+    home: &Path,
+    file: &Path,
+    finish: impl FnOnce(&Path, Vec<PathBuf>) -> Result<T, String>,
+) -> Result<T, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let beside = companions(file)?;
@@ -297,14 +322,36 @@ pub(super) fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
         let folder = to.parent().unwrap_or(home).to_owned();
         if to.exists() {
             if alike(file, &to) && beside.iter().all(|name| alike(&from.join(name), &folder.join(name))) {
-                return Ok(to);
+                return finish(&to, vec![]);
             }
             continue;
         }
-        // The model itself comes last, so that nobody reads it without the others.
-        let mut all = beside.iter().map(|name| (from.join(name), folder.join(name)));
-        let copied = all.try_for_each(|(from, to)| copy(&from, &to)).and_then(|()| copy(file, &to));
-        return copied.map(|()| to).map_err(|error| format!("Can't copy {name} into the project: {error}"));
+        let companions = beside.iter().map(|name| (from.join(name), folder.join(name)));
+        if companions.clone().any(|(from, to)| to.exists() && !alike(&from, &to)) {
+            continue;
+        }
+        let mut written = Vec::<(PathBuf, u64)>::new();
+        let copied = (|| {
+            // The model itself comes last, so that nobody reads it without the others.
+            let pending = companions.filter(|(from, to)| !alike(from, to)).chain([(file.to_owned(), to.clone())]);
+            for (from, target) in pending {
+                let relative = copy_relative(root, &target)?;
+                let bytes = std::fs::read(&from).map_err(|error| format!("Can't read {}: {error}", from.display()))?;
+                create_file(root, &relative, &bytes)?;
+                written.push((relative, fingerprint(&bytes)));
+            }
+            finish(&to, written.iter().map(|(path, _)| path.clone()).collect())
+        })();
+        return copied.map_err(|mut why| {
+            for (path, saved) in written.into_iter().rev() {
+                match remove_project_file(root, &path, |disk| disk.map(fingerprint) == Some(saved)) {
+                    Ok(ProjectSave::Written) => {}
+                    Ok(ProjectSave::Changed(_)) => why.push_str(&format!(" {} has since changed.", path.display())),
+                    Err(cleanup) => why.push_str(&format!(" {cleanup}")),
+                }
+            }
+            why
+        });
     }
     unreachable!("there is always another number")
 }
@@ -313,7 +360,7 @@ pub(super) fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
 pub(super) fn bring(root: &Path, files: &[PathBuf], file: &Path) -> Result<PathBuf, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     match kind_of(file) {
-        Some(kind) => take_in(&home(root, files, kind), file),
+        Some(kind) => take_in(root, &home(root, files, kind), file),
         None if FOREIGN.contains(&&*ending(file)) => Err(format!("Can't read {name}. Models must be .glb, .gltf or .obj files. In Blender, export as glTF 2.0 (.glb).")),
         None => Err(format!("{name} isn't a model, texture, sound or tilemap.")),
     }
@@ -326,6 +373,11 @@ impl EngineWorkspaceView {
         let Some(root) = self.root.clone() else {
             return self.push_console("Open a project before dropping files".into(), true);
         };
+        if let [file] = files.as_slice()
+            && self.editors.drop_file(file, at)
+        {
+            return;
+        }
         // What a model brings along itself, when the whole folder was dropped.
         let brought: BTreeSet<PathBuf> = files
             .iter()
@@ -357,7 +409,7 @@ impl EngineWorkspaceView {
                 let result = match home {
                     // What a `.glb` is for can only be said once it is read.
                     Some(_) if place.is_some() && clips::is_for_its_clips(&file) => Ok(Arrived::Clips(file)),
-                    Some(home) if !file.starts_with(&root) => take_in(&home, &file).map(Arrived::File),
+                    Some(home) if !file.starts_with(&root) => take_in(&root, &home, &file).map(Arrived::File),
                     Some(_) => Ok(Arrived::File(file)),
                     None => Ok(Arrived::Clips(file)),
                 };
@@ -460,33 +512,34 @@ mod tests {
         outside.write("my room.bin", "12345");
         outside.write("tex/wood.png", "wood");
         let home = project.0.join("models");
-        let there = take_in(&home, &room).unwrap();
+        let take = |file: &Path| take_in(&project.0, &home, file);
+        let there = take(&room).unwrap();
         assert_eq!(there, home.join("room/room.gltf"));
         assert_eq!(std::fs::read_to_string(home.join("room/my room.bin")).unwrap(), "12345");
         assert!(home.join("room/tex/wood.png").is_file());
-        assert_eq!(take_in(&home, &room).unwrap(), there, "it is there already");
+        assert_eq!(take(&room).unwrap(), there, "it is there already");
         outside.write("tex/wood.png", "dark");
-        assert_eq!(take_in(&home, &room).unwrap(), home.join("room_2/room.gltf"), "the old one stays as it was");
+        assert_eq!(take(&room).unwrap(), home.join("room_2/room.gltf"), "the old one stays as it was");
 
         outside.write("chair.mtl", "newmtl a\nmap_Kd -s 1 1 1 seat.png\n");
         outside.write("seat.png", "seat");
         let chair = outside.write("chair.obj", "mtllib chair.mtl\nv 0 0 0\n");
-        assert_eq!(take_in(&home, &chair).unwrap(), home.join("chair/chair.obj"));
+        assert_eq!(take(&chair).unwrap(), home.join("chair/chair.obj"));
         assert!(home.join("chair/seat.png").is_file() && home.join("chair/chair.mtl").is_file());
 
         outside.write("old lamp.mtl", "newmtl a\nmap_Kd -s 1 1 1 green glass.png\n");
         outside.write("green glass.png", "glass");
         let lamp = outside.write("lamp.obj", "mtllib old lamp.mtl\nv 0 0 0\n");
-        take_in(&home, &lamp).unwrap();
+        take(&lamp).unwrap();
         assert!(home.join("lamp/green glass.png").is_file() && home.join("lamp/old lamp.mtl").is_file());
 
         outside.write("dark sky.png", "sky");
         let dome = outside.write("dome.glb", &glb(r#"{"images":[{"uri":"dark%20sky.png"},{"bufferView":0}]}"#));
-        assert_eq!(take_in(&home, &dome).unwrap(), home.join("dome/dome.glb"));
+        assert_eq!(take(&dome).unwrap(), home.join("dome/dome.glb"));
         assert_eq!(std::fs::read_to_string(home.join("dome/dark sky.png")).unwrap(), "sky");
 
         let up = outside.write("deep/hall.gltf", r#"{"images":[{"uri":"../seat.png"}]}"#);
-        assert!(take_in(&home, &up).unwrap_err().contains("../seat.png"));
+        assert!(take(&up).unwrap_err().contains("../seat.png"));
         let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|file| file.unwrap().file_name()).collect();
         assert_eq!(left.len(), 5, "{left:?}");
     }

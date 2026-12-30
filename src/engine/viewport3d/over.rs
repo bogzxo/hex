@@ -144,6 +144,36 @@ fn notice(view: &Viewport3D) -> Option<Notice> {
     Some(Notice { title, reason: format!("{why}.{more}"), is_low: true })
 }
 
+fn fit_bar<'a>(
+    mut items: Vec<Item<'a>>,
+    names: &[Option<(Option<&str>, &str)>],
+    font: &Font,
+    wide: f32,
+    menu: Chip,
+    hint: &'static str,
+) -> (Vec<Item<'a>>, Vec<(String, Hit)>) {
+    let room = wide - plates::AWAY * 2.0;
+    if plates::width(&items, font) <= room {
+        return (items, vec![]);
+    }
+    let more = Item::Button {
+        face: Face::icon(Icon::MORE).that_opens(), is_on: false, hit: Hit::View3D(menu), hint,
+    };
+    let fit = plates::fitting(&items, font, room - more.width(font));
+    let (mut menu, mut group) = (Vec::new(), None);
+    for (item, name) in items[fit..].iter().zip(&names[fit..]) {
+        let (Item::Button { hit, .. }, Some((next, name))) = (item, name) else { continue };
+        if group != *next {
+            menu.extend(next.map(heading));
+            group = *next;
+        }
+        menu.push(((*name).to_owned(), hit.clone()));
+    }
+    items.truncate(fit);
+    items.push(more);
+    (items, menu)
+}
+
 impl EngineWorkspaceView {
     /// What one works with. `snap` is what the step of the grid says.
     pub(super) fn tools_3d<'a>(&self, view: &Viewport3D, snap: &'a str, font: &Font, wide: f32) -> (Vec<Item<'a>>, Vec<(String, Hit)>) {
@@ -165,36 +195,25 @@ impl EngineWorkspaceView {
             }
             group = Some(next);
             items.push(item);
-            names.push(Some((next, name)));
+            names.push(Some((Some(next), name)));
         }
-        let room = wide - plates::AWAY * 2.0;
-        if plates::width(&items, font) <= room {
-            return (items, vec![]);
-        }
-        let more = Item::Button {
-            face: Face::icon(Icon::MORE).that_opens(), is_on: false, hit: Hit::View3D(Chip::MoreTools), hint: "More tools",
-        };
-        let fit = plates::fitting(&items, font, room - more.width(font));
-        let (mut menu, mut group) = (Vec::new(), None);
-        for (item, name) in items[fit..].iter().zip(&names[fit..]) {
-            let (Item::Button { hit, .. }, Some((next, name))) = (item, name) else { continue };
-            if group != Some(*next) {
-                menu.push(heading(*next));
-                group = Some(*next);
-            }
-            menu.push(((*name).to_owned(), hit.clone()));
-        }
-        items.truncate(fit);
-        items.push(more);
-        (items, menu)
+        fit_bar(items, &names, font, wide, Chip::MoreTools, "More tools")
     }
 
     pub(in crate::engine) fn more_tools_3d(&self) -> Vec<(String, Hit)> {
         self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.more_tools.clone())
     }
 
-    pub(in crate::engine) fn is_hidden_tool_3d(&self, hit: &Hit) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.more_tools.iter().any(|(_, tool)| tool == hit))
+    pub(in crate::engine) fn more_looks_3d(&self) -> Vec<(String, Hit)> {
+        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.more_looks.clone())
+    }
+
+    pub(in crate::engine) fn overflow_anchor_3d(&self, hit: &Hit) -> Option<Hit> {
+        let held = self.view3d.borrow();
+        let view = held.as_ref()?;
+        [(&view.more_tools, Chip::MoreTools), (&view.more_looks, Chip::MoreLooks)].into_iter()
+            .find(|(rows, _)| rows.iter().any(|(_, hidden)| hidden == hit))
+            .map(|(_, chip)| Hit::View3D(chip))
     }
 
     pub(super) fn isolation_plate<'a>(&self, status: &'a str) -> [Item<'a>; 2] {
@@ -205,13 +224,13 @@ impl EngineWorkspaceView {
     }
 
     /// How the scene is looked at.
-    pub(super) fn looks_3d(&self, view: &Viewport3D) -> [Item<'static>; 6] {
+    pub(super) fn looks_3d(&self, view: &Viewport3D, font: &Font, wide: f32) -> (Vec<Item<'static>>, Vec<(String, Hit)>) {
         let stage = &view.stage;
         let shown = VIEWS.iter().find(|(shown, _)| *shown == stage.debug).map_or("Lit", |(_, name)| name);
         let is_own = stage.quality != Quality3D::Auto || view.own_detail;
         let is_lit = view.scene.light() != Light::Scene;
         let button = |chip| Hit::View3D(chip);
-        [
+        let items = vec![
             Item::menu(
                 shown,
                 view.shows_another(),
@@ -233,7 +252,12 @@ impl EngineWorkspaceView {
             ),
             Item::sign(Icon::CHART, view.counts, button(Chip::Counts), "Rendering statistics"),
             Item::sign(Icon::CAMERA, stage.camera.is_orthographic, button(Chip::Cameras), "Camera and projection of the viewport"),
-        ]
+        ];
+        let names = [
+            Some((None, "View Mode")), Some((None, "Quality")), None,
+            Some((None, "Viewport Lighting")), Some((None, "Rendering Statistics")), Some((None, "Camera")),
+        ];
+        fit_bar(items, &names, font, wide, Chip::MoreLooks, "More viewport options")
     }
 
     pub(in crate::engine) fn view_menu(&self) -> Vec<(String, Hit)> {
@@ -685,10 +709,11 @@ mod tests {
         let view = shown.view();
         let held = view.view3d.borrow();
         let held = held.as_ref().unwrap();
-        let (font, looks) = (Font::ui(), view.looks_3d(held));
+        let font = Font::ui();
         for (wide, rows) in [(1200.0, 1.0), (460.0, 2.0)] {
             let area = Rect::new(250.0, 90.0, wide, 600.0);
             let (tools, _) = view.tools_3d(held, "0.25 m", &font, wide);
+            let (looks, _) = view.looks_3d(held, &font, wide);
             let below = Plates::new(&font, area, &tools, &looks).below;
             assert!(below > area.y + 36.0 * rows && below < area.y + 60.0 * rows, "{wide}: {below}");
         }
@@ -711,6 +736,21 @@ mod tests {
         assert_eq!(hits.last().copied(), Some(&Hit::View3D(Chip::MoreTools)));
         assert!(hidden.iter().any(|(name, hit)| name == "Grid Snap" && *hit == Hit::View3D(Chip::Grid)));
         assert!(hidden.iter().all(|(_, hit)| !hits.contains(&hit)));
+    }
+
+    #[test]
+    fn camera_opens_from_the_look_overflow_in_a_narrow_window() {
+        let mut shown = shown();
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().stage.quality = Quality3D::Cinematic;
+        shown.ui.style_mut(shown.id).unwrap().size = Vec2::new(880.0, Shown::BOUNDS.height);
+        shown.frame();
+        assert_eq!(shown.view().overflow_anchor_3d(&Hit::View3D(Chip::Cameras)), Some(Hit::View3D(Chip::MoreLooks)));
+        click(&mut shown, Chip::MoreLooks);
+        assert!(matches!(shown.view().popup, Some(Popup::MoreLooks)));
+        click(&mut shown, Chip::Cameras);
+        assert!(matches!(shown.view().popup, Some(Popup::Cameras)));
+        click(&mut shown, Chip::Flat);
+        assert!(camera(&shown).is_orthographic);
     }
 
     #[test]

@@ -1348,7 +1348,10 @@ impl Document {
     }
 
     fn replace_source(&mut self, source: String) -> Result<(), String> {
-        let (format, solid, entities) = Parser::new(&source)?.parse()?;
+        let (format, solid, entities) = {
+            let _slow = SlowRender::scope("document syntax and entities", "parse");
+            Parser::new(&source)?.parse()?
+        };
         self.solid = solid;
         self.source = source;
         self.revision = next_revision();
@@ -1358,22 +1361,11 @@ impl Document {
         Ok(())
     }
 
-    fn patch(&mut self, mut edits: Vec<Change>, record: bool) -> Result<(), String> {
+    fn patch(&mut self, edits: Vec<Change>, record: bool) -> Result<(), String> {
         let _slow = SlowRender::scope("the text of a scene", "change");
-        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-        if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
-            return Err("Conflicting edits at the same position".into());
-        }
-        // From the front to the back, so that a thousand of them don't move a long text a thousand times.
-        let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
-        let mut source = String::with_capacity(self.source.len() + added);
-        let mut kept = 0;
-        for (range, text) in edits.into_iter().rev() {
-            source.push_str(&self.source[kept..range.start]);
-            source.push_str(&text);
-            kept = range.end;
-        }
-        source.push_str(&self.source[kept..]);
+        let text = SlowRender::scope("the edited document text", "assemble");
+        let source = horizon_hidl::documents::patch_source(&self.source, edits)?;
+        drop(text);
         if source == self.source {
             return Ok(());
         }
@@ -1618,9 +1610,21 @@ impl Document {
 
     /// The same for several, for which the text is read only once.
     pub fn set_places(&mut self, places: &[(usize, Place3)], record: bool) -> Result<(), String> {
+        self.set_places_and_field(places, None, record)
+    }
+
+    pub(super) fn set_places_and_field(
+        &mut self,
+        places: &[(usize, Place3)],
+        field: Option<(usize, usize, &str, String)>,
+        record: bool,
+    ) -> Result<(), String> {
         let mut edits = Vec::new();
         for (index, value) in places {
             edits.extend(self.place_edits(*index, *value)?);
+        }
+        if let Some((index, component, key, value)) = field {
+            edits.extend(self.field_edits(self.fields_of(index, Some(component)), [(key, value)]));
         }
         self.patch(edits, record)
     }

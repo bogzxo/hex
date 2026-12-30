@@ -3,12 +3,12 @@
 use std::collections::VecDeque;
 
 use glam::{Vec2, Vec3};
-use horizon::render3d::{PickAnswer, PickTicket};
-use horizon_core::Rect;
+use horizon::render3d::{DebugGeometry3D, PickAnswer, PickTicket};
+use horizon_core::{Color, Rect};
 use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneLabel, Shape, plane_meets, secondary_ink};
 use horizon_ui::Theme;
 
-use super::{OverScene, Viewport3D, ground};
+use super::{OverScene, Viewport3D, ground, tool_lines};
 
 #[derive(Default)]
 pub(super) struct Ruler {
@@ -44,16 +44,10 @@ impl Ruler {
             return;
         }
         let ink = theme.warning();
-        let line = |places, width, color| Shape::new(Form::Line { places, is_closed: false }).lined(width, color);
         for &at in &self.points {
             over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(ink));
         }
         if let [.., from, to] = self.points.as_slice() {
-            over.shapes.push(line(self.points.clone(), 2.0, ink));
-            let foot = Vec3::new(to.x, from.y, to.z);
-            if (from.y - to.y).abs() >= 0.01 {
-                over.shapes.push(line(vec![*from, foot, *to], 1.0, secondary_ink(ink)));
-            }
             labels(&mut over.labels, *from, *to);
         }
         let mut plate = Plate::new(PlateCorner::BottomLeft).line("Ruler: click two points. Shift adds a segment. Escape clears.");
@@ -64,6 +58,15 @@ impl Ruler {
         over.plates.push(plate);
     }
 
+    pub(super) fn lines(&self, drawing: &mut DebugGeometry3D, color: Color) {
+        if self.active && let [.., from, to] = self.points.as_slice() {
+            tool_lines::path(drawing, self.points.iter().copied(), 2.0, color);
+            let foot = Vec3::new(to.x, from.y, to.z);
+            if (from.y - to.y).abs() >= 0.01 {
+                tool_lines::path(drawing, [*from, foot, *to], 1.0, secondary_ink(color));
+            }
+        }
+    }
 }
 
 fn labels(into: &mut Vec<SceneLabel>, from: Vec3, to: Vec3) {

@@ -110,7 +110,7 @@ pub(super) fn remove_project_file(
 }
 
 /// Finds the path chosen in the dialog relative to the project, even when the two use different names for the root.
-fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
+pub(super) fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
     let outside = || format!("{} is outside the project. Choose a file in the project.", target.display());
     if target.components().any(|part| part == Component::ParentDir) {
         return Err(outside());
@@ -464,12 +464,20 @@ mod project_save_tests {
     }
 }
 
+pub(crate) struct EditorFileDialog {
+    pub request: horizon_ui::file_browser::FileDialogRequest,
+    pub picked: Box<dyn FnOnce(&Path)>,
+}
+
 /// What such an editor has to know. It has the whole room between the toolbar and the assets.
 pub(super) trait FileEditor {
     /// The file it is open for.
     fn path(&self) -> &Path;
     /// Whether it has changes that its file doesn't have.
     fn is_unsaved(&self) -> bool;
+    /// Whether the front editor already presents a Save action.
+    fn has_save_button(&self) -> bool { false }
+    fn set_save_shortcut(&mut self, _keys: &str) {}
     /// The files that they go to. One lies beside a model for its rig.
     fn files(&self) -> Vec<PathBuf> {
         vec![self.path().to_owned()]
@@ -478,7 +486,7 @@ pub(super) trait FileEditor {
     fn has_changes_for(&self, _file: &Path) -> bool {
         self.is_unsaved()
     }
-    /// Writes them, and comes back when they are in the files. What it [`asks`](Self::asks) about isn't written.
+    /// Writes them or starts a background save. What it [`asks`](Self::asks) about isn't written.
     fn save(&mut self) -> Result<(), String>;
     fn saves_pending(&self) -> bool { false }
     /// Takes completed background saves, waiting until the deadline or without a limit if there isn't one.
@@ -503,6 +511,9 @@ pub(super) trait FileEditor {
     fn history(&mut self, redo: bool);
     /// Takes the pending request to open a project file as text.
     fn take_source_request(&mut self) -> Option<PathBuf> {
+        None
+    }
+    fn take_file_dialog(&mut self) -> Option<EditorFileDialog> {
         None
     }
     /// What the files of the project name, such as its materials. It is told again with every tick.
@@ -539,6 +550,10 @@ pub(super) trait FileEditor {
     fn tooltip_at(&self, _area: Rect, _point: Vec2) -> Option<String> {
         None
     }
+    /// The active editor may claim a file let go over its own viewport.
+    fn drop_file(&mut self, _file: &Path, _point: Vec2, _area: Rect) -> bool {
+        false
+    }
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect);
     /// Puts its world into the frame, after it was painted. `area` is the one it was painted in.
     fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame);
@@ -563,6 +578,11 @@ impl FileEditors {
 
     pub fn is_in_front(&self) -> bool {
         self.front.borrow().is_some()
+    }
+
+    pub fn drop_file(&mut self, file: &Path, point: Vec2) -> bool {
+        let area = self.area.get();
+        self.front.get_mut().as_mut().is_some_and(|front| front.drop_file(file, point, area))
     }
 
     /// Shows the scene again. The editor stays open with all it has.
@@ -615,6 +635,10 @@ impl FileEditors {
     /// The file of the one in front.
     pub fn front_path(&self) -> Option<PathBuf> {
         self.front.borrow().as_ref().map(|front| front.path().to_owned())
+    }
+
+    pub fn front_has_save_button(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.has_save_button())
     }
 
     /// The files of all of them, and whether they have changes that aren't saved.
@@ -718,9 +742,10 @@ impl FileEditors {
         self.all().map(|editor| editor.window_in_front(yes)).count() > 0
     }
 
-    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
+    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect, save_keys: &str) {
         self.area.set(area);
         if let Some(front) = &mut *self.front.borrow_mut() {
+            front.set_save_shortcut(save_keys);
             front.paint(ctx, area);
         }
     }
@@ -738,6 +763,10 @@ impl FileEditors {
 }
 
 impl EngineWorkspaceView {
+    pub(crate) fn take_editor_file_dialog(&mut self) -> Option<EditorFileDialog> {
+        self.editors.front.get_mut().as_mut()?.take_file_dialog()
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_project_writer() -> std::sync::MutexGuard<'static, ()> {
         PROJECT_WRITER.lock().unwrap_or_else(PoisonError::into_inner)

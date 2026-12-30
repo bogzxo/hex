@@ -389,7 +389,7 @@ fn take(
     // They are read before anything is copied, so that a mistake in one of them leaves everything as it was.
     let mut list = read_list(root, model)?;
     read_rig(&root.join(model))?;
-    let there = if file.starts_with(root) { file.to_owned() } else { super::incoming::take_in(&home(root), file)? };
+    let there = if file.starts_with(root) { file.to_owned() } else { super::incoming::take_in(root, &home(root), file)? };
     let inside = there.strip_prefix(root).map_err(|_| "the file is outside the project".to_owned())?;
     let inside = inside.to_string_lossy().replace('\\', "/");
     // A clip whose name says nothing is called like its file, and the copy is called otherwise if there was such a file already.

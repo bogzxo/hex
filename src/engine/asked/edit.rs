@@ -46,12 +46,12 @@ pub(crate) enum Do {
     Environment,
     Scatter,
     Break,
+    Drop,
     FloorPlan,
     Block,
     Replace,
     Kit,
     CutRegion,
-    Drop,
 }
 
 /// One change, as a call has it.

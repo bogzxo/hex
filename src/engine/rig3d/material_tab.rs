@@ -6,17 +6,19 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
+use std::sync::Arc;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
-use horizon::components3d::{BlockKind3D, DirectionalLight3D, Environment3D, GarmentFile, Material3D, Materials3D, PrototypeBlock3D};
+use horizon::components3d::{BlockKind3D, DirectionalLight3D, Environment3D, GarmentFile, Material3D, Mesh3D, PrototypeBlock3D};
 use horizon::graphics::Card;
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{LOADING, SceneView, Steering, ViewCamera};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers};
 use horizon_ui::lists::{Landing, Taken};
+use horizon_ui::look::parts::empty_view;
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
@@ -26,11 +28,11 @@ use super::super::file_editor::{ProjectSave, FileEditor, TextSaveResult, TextSav
 use super::super::library3d::Library3D;
 use super::super::material3d::file::{ENDING, Texts, name_of};
 use super::super::material3d::shots::Shots;
-use super::super::material3d::{Bench, Done, User};
-use super::super::project_names::{Index, Looks};
+use super::super::material3d::{Bench, Done, PreviewOn, User};
+use super::super::project_names::{Index, Looks, MaterialScenes};
 use super::super::thumbs::kept;
 use super::desk::{BarNow, Desk, MotionNow, Room, ViewNow, Want, is_plain};
-use super::motion::{Motion, RAINS};
+use super::motion::{HEAVY_RAIN, Motion, RAINS};
 use super::outfit::{GARMENTS, spoken};
 use super::page::{PageModel, Paged, Side};
 use super::panel::{Layout, Needs, layout, paint_lines};
@@ -63,6 +65,7 @@ struct MaterialPage {
     about: Option<(AssetPath, String)>,
     looks: Option<Looks>,
     garments: BTreeMap<AssetPath, GarmentFile>,
+    scenes: MaterialScenes,
     shots: Rc<Shots>,
     writes: TextSaves,
     shows_saved: bool,
@@ -70,8 +73,7 @@ struct MaterialPage {
     /// The file that it was opened for, until the files of the project are known.
     opens: Option<AssetPath>,
     open_source: Option<PathBuf>,
-    /// On what it is shown, and the component that says so.
-    part: Option<ComponentId>,
+    preview_garment: Option<AssetPath>,
     revision: u64,
 }
 
@@ -87,13 +89,14 @@ impl MaterialPage {
             about: None,
             looks: None,
             garments: BTreeMap::new(),
+            scenes: MaterialScenes::default(),
             shots,
             writes: TextSaves::default(),
             shows_saved: false,
             said: None,
             opens: Some(material),
             open_source: None,
-            part: None,
+            preview_garment: None,
             revision: 0,
         }
     }
@@ -128,8 +131,18 @@ impl MaterialPage {
             // The next change is a step of its own.
             Done::Changed(_) | Done::Looked => self.about = None,
             Done::Shows(user, Taken::Twice | Taken::Entered) => {
-                self.open_source = self.users().get(user).map(|(path, _)| self.root.join(path.as_str()));
+                let users = self.users();
+                self.open_source = if let Some((path, _)) = users.get(user) {
+                    Some(self.root.join(path.as_str()))
+                } else {
+                    self.scene_users().get(user.saturating_sub(users.len())).cloned()
+                };
                 return;
+            }
+            Done::Shows(user, Taken::Pressed) => {
+                let Some((garment, _)) = self.users().get(user).copied() else { return };
+                self.preview_garment = Some(garment.clone());
+                self.bench.set_preview_on(PreviewOn::Garment);
             }
             Done::Shows(_, _) => return,
             Done::OpenSource(path) => {
@@ -145,6 +158,16 @@ impl MaterialPage {
         self.garments.iter().filter(|(_, file)| of == Some(&file.fabric)).collect()
     }
 
+    fn garment(&self) -> Option<&GarmentFile> {
+        self.preview_garment.as_ref().and_then(|path| self.garments.get(path))
+            .or_else(|| self.garments.values().find(|file| self.bench.chosen() == Some(&file.fabric)))
+            .or_else(|| self.garments.values().next())
+    }
+
+    fn scene_users(&self) -> &[PathBuf] {
+        self.bench.chosen().and_then(|material| self.scenes.get(material)).map_or(&[], Vec::as_slice)
+    }
+
     fn material_in(&self, file: &Path) -> Result<AssetPath, String> {
         self.bench.material_in(&self.now, file).ok_or_else(|| format!("{} is no material of this project", file.display()))
     }
@@ -158,12 +181,17 @@ impl PageModel for MaterialPage {
                     name: spoken(path),
                     says: file.slot.name().to_owned(),
                     shot: self.shots.garment(path, file, self.bench.materials(false)).shot,
+                    is_scene: false,
                 };
-                let users: Vec<_> = self.users().into_iter().map(user).collect();
-                let uses = |material: &AssetPath| self.garments.values().filter(|file| file.fabric == *material).count();
+                let users: Vec<_> = self.users().into_iter().map(user).chain(self.scene_users().iter().map(|path| User::scene(path))).collect();
+                let uses = |material: &AssetPath| self.garments.values().filter(|file| file.fabric == *material).count()
+                    + self.scenes.get(material).map_or(0, Vec::len);
                 self.bench.build_family(&self.now, &users, uses, parts);
             }
-            Side::Cards => self.bench.build_wear(parts),
+            Side::Cards => {
+                self.bench.build_samples(parts);
+                self.bench.build_wear(parts);
+            }
             Side::Right => self.bench.build_values(&self.now, parts),
         }
     }
@@ -191,7 +219,7 @@ impl PageModel for MaterialPage {
     }
 
     fn compares(&self) -> Option<bool> {
-        Some(self.shows_saved)
+        self.preview_problem().is_none().then_some(self.shows_saved)
     }
 
     fn compare(&mut self, shows_saved: bool) {
@@ -200,11 +228,37 @@ impl PageModel for MaterialPage {
         }
     }
 
+    fn preview_problem(&self) -> Option<&'static str> {
+        self.bench.preview_problem()
+    }
+
+    fn preview_on(&self) -> Option<(PreviewOn, bool)> {
+        Some(self.bench.preview_on(!self.garments.is_empty()))
+    }
+
+    fn set_preview_on(&mut self, on: PreviewOn) {
+        self.bench.set_preview_on(on);
+        self.revision += 1;
+    }
+
+    fn preview_asset(&self) -> Option<AssetPath> {
+        let (on, _) = self.preview_on()?;
+        if on == PreviewOn::Garment { Some(self.garment()?.model.clone()) } else { None }
+    }
+
+    fn take_preview_rain(&mut self) -> Option<bool> {
+        self.bench.take_preview_rain()
+    }
+
     fn revision(&self) -> u64 {
         self.revision
     }
 
     fn learn(&mut self, names: &Index) {
+        if !Arc::ptr_eq(&self.scenes, &names.material_scenes) {
+            self.scenes = names.material_scenes.clone();
+            self.revision += 1;
+        }
         if self.writes.is_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
@@ -225,11 +279,11 @@ impl PageModel for MaterialPage {
     }
 
     fn show(&mut self, world: &mut World, figure: EntityId, _: bool) {
-        Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
-        let material = Material3D { material: self.bench.chosen().cloned().unwrap_or_default(), ..Material3D::default() };
-        match self.part.and_then(|part| world.component_mut::<Material3D>(part)) {
+        self.bench.sampled_materials(self.shows_saved).provide(world);
+        let material = self.bench.sampled_material(self.shows_saved).unwrap_or_default();
+        match world.get_mut::<Material3D>(figure) {
             Some(there) => *there = material,
-            None => self.part = world.add(figure, material),
+            None => { world.add(figure, material); }
         }
     }
 
@@ -289,10 +343,10 @@ impl PageModel for MaterialPage {
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
         let mut results = Vec::new();
         while let Some(answer) = self.writes.finish(until) {
+            let is_copy = matches!(&answer, Ok(TextSaveResult::Copy { .. }));
             let complete = match &answer {
                 Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
-                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
-                Err(_) => false,
+                _ => false,
             };
             let done = match answer {
                 Ok(TextSaveResult::Update(writes)) => {
@@ -317,7 +371,7 @@ impl PageModel for MaterialPage {
             };
             let succeeded = complete && done.iter().all(Result::is_ok);
             results.extend(done);
-            if !succeeded {
+            if !is_copy && !succeeded {
                 self.writes.keep_copies();
             }
             if let Err(why) = self.writes.resume(self.root.clone(), |path| {
@@ -391,6 +445,9 @@ pub(in super::super) struct MaterialTab {
     world: World,
     shape: BlockKind3D,
     body: EntityId,
+    garment: EntityId,
+    garment_mesh: ComponentId,
+    shown_garment: Option<AssetPath>,
     sun: EntityId,
     sky: EntityId,
     /// How far it has turned, in radians, while it does.
@@ -403,8 +460,8 @@ pub(in super::super) struct MaterialTab {
 }
 
 /// The block that shows the material. A plane stands upright, as thin as a sheet.
-fn block(shape: BlockKind3D) -> PrototypeBlock3D {
-    let size = if shape == BlockKind3D::Box { Vec3::splat(PREVIEW_DIAMETER * 0.8) } else { Vec3::splat(PREVIEW_DIAMETER) };
+pub(super) fn block(shape: BlockKind3D, diameter: f32) -> PrototypeBlock3D {
+    let size = if shape == BlockKind3D::Box { Vec3::splat(diameter * 0.8) } else { Vec3::splat(diameter) };
     PrototypeBlock3D { shape, size, sides: 64, collision: false, ..PrototypeBlock3D::default() }
 }
 
@@ -424,11 +481,14 @@ impl MaterialTab {
             entity
         };
         let (sun, sky, body) = (spawn("Sun", Vec3::ZERO), spawn("Sky", Vec3::ZERO), spawn("Material", Vec3::ZERO));
+        let garment = spawn("Garment", Vec3::ZERO);
         let floor = spawn("Floor", Vec3::NEG_Y * (PREVIEW_DIAMETER * 0.5 + 0.01));
         world.add(sun, DirectionalLight3D::default());
         world.add(sky, Environment3D::default());
         let shape = BlockKind3D::Sphere;
-        world.add(body, block(shape));
+        world.add(body, block(shape, PREVIEW_DIAMETER));
+        let garment_mesh = world.add(garment, Mesh3D::default()).expect("Garment preview entity exists");
+        world.set_entity_enabled(garment, false);
         let size = Vec3::new(PREVIEW_DIAMETER * 8.0, 0.02, PREVIEW_DIAMETER * 8.0);
         world.add(floor, PrototypeBlock3D { size, material: "slate".into(), collision: false, ..PrototypeBlock3D::default() });
         let mut stage = SceneView::new(&library.meshes).with_steering(Steering::EXPLORE);
@@ -446,6 +506,9 @@ impl MaterialTab {
             world,
             shape,
             body,
+            garment,
+            garment_mesh,
+            shown_garment: None,
             sun,
             sky,
             turned: None,
@@ -473,7 +536,7 @@ impl MaterialTab {
     fn put(&mut self, shape: BlockKind3D) {
         self.shape = shape;
         if let Some(there) = self.world.get_mut::<PrototypeBlock3D>(self.body) {
-            *there = block(shape);
+            *there = block(shape, PREVIEW_DIAMETER);
         }
     }
 
@@ -488,14 +551,16 @@ impl MaterialTab {
                 }
                 Want::Save => ctx.emit(Action::Custom("engine:shortcut-save".into())),
                 Want::Shape(shape) => self.put(shape),
+                Want::PreviewOn(on) => self.page.page.borrow_mut().set_preview_on(on),
                 Want::Turn => self.turned = if self.turned.is_some() { None } else { Some(0.0) },
                 Want::View(view) => self.stage.debug = view,
                 Want::Quality(quality) => self.stage.quality = quality,
                 Want::Light(light) => self.motion.light = light,
                 Want::Rain(at) => self.motion.rain = at,
                 Want::Distance(away) => {
+                    let middle = self.middle();
                     let eye = &mut self.stage.camera;
-                    eye.position = -eye.ahead() * away;
+                    eye.position = middle - eye.ahead() * away;
                     self.stage.extractor.cut();
                 }
                 // Those of a figure have no button here.
@@ -514,15 +579,29 @@ impl MaterialTab {
             is_changed: page.is_changed(),
             ..BarNow::default()
         };
+        let preview = page.preview_on();
         drop(page);
-        let view = ViewNow { shape: Some(self.shape), turns: self.turned.is_some(), view: self.stage.debug, quality: self.stage.quality, ..ViewNow::default() };
-        let distance = (self.stage.camera.position.length() * 10.0).round() as u32;
+        let shape = self.shown_garment.is_none().then_some(self.shape);
+        let view = ViewNow { shape, preview, turns: self.turned.is_some(), view: self.stage.debug, quality: self.stage.quality, ..ViewNow::default() };
+        let distance = (self.stage.camera.position.distance(self.middle()) * 10.0).round() as u32;
         let motion = MotionNow { is_still: true, light: self.motion.light, rain: self.motion.rain, distance, ..MotionNow::default() };
         self.desk.tell(bar, view, motion);
     }
 
+    fn middle(&self) -> Vec3 {
+        if self.shown_garment.is_some()
+            && let Some((low, high)) = self.stage.bounds(&self.world, self.garment)
+        {
+            return (low + high) * 0.5;
+        }
+        Vec3::ZERO
+    }
+
     /// The light and the rain that the bar has, and the turn. Whether something moves.
     fn go_on(&mut self, dt: f32) -> bool {
+        if let Some(rain) = self.page.page.borrow_mut().take_preview_rain() {
+            self.motion.rain = if rain { HEAVY_RAIN } else { 0 };
+        }
         let lit = (self.motion.light, self.motion.rain);
         if self.lit.replace(lit) != Some(lit) {
             let (rotation, sun) = lit.0.sun(Vec3::Z);
@@ -543,7 +622,8 @@ impl MaterialTab {
         if let Some(turned) = &mut self.turned {
             *turned = (*turned + dt * std::f32::consts::TAU / ROUND) % std::f32::consts::TAU;
             let rotation = Quat::from_rotation_y(*turned);
-            self.world.set_spatial(self.body, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
+            let subject = if self.shown_garment.is_some() { self.garment } else { self.body };
+            self.world.set_spatial(subject, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
         }
         self.world.fixed_update(dt);
         true
@@ -576,8 +656,7 @@ impl MaterialTab {
                 }
             }
             Key::F if is_plain(held) => {
-                self.stage.camera = eye(Self::room(self.area).view.size());
-                self.stage.extractor.cut();
+                self.is_set_up = false;
             }
             Key::Tab if !held.primary() && !held.alt => {
                 let mut panes = panes(&mut self.desk, &mut self.page);
@@ -611,6 +690,10 @@ impl FileEditor for MaterialTab {
     fn is_unsaved(&self) -> bool {
         self.page.page.borrow().is_changed()
     }
+
+    fn has_save_button(&self) -> bool { true }
+
+    fn set_save_shortcut(&mut self, keys: &str) { self.desk.set_save_shortcut(keys); }
 
     fn files(&self) -> Vec<PathBuf> {
         // A variant that is only there since then has its changes here too.
@@ -694,7 +777,19 @@ impl FileEditor for MaterialTab {
         let room = Self::room(self.area);
         self.page.refresh();
         self.page.place(&room);
-        self.page.show(ctx, &mut self.world, self.body);
+        let garment = self.page.page.borrow().preview_asset();
+        if self.shown_garment != garment {
+            let shows_garment = garment.is_some();
+            self.world.set_entity_enabled(self.body, !shows_garment);
+            self.world.set_entity_enabled(self.garment, shows_garment);
+            if let Some(mesh) = self.world.component_mut::<Mesh3D>(self.garment_mesh) {
+                mesh.asset = garment.clone().unwrap_or_default();
+            }
+            self.shown_garment = garment;
+            self.is_set_up = false;
+        }
+        let subject = if self.shown_garment.is_some() { self.garment } else { self.body };
+        self.page.show(ctx, &mut self.world, subject);
         if self.go_on(dt) {
             ctx.redraw();
             ctx.request_smooth();
@@ -735,19 +830,31 @@ impl FileEditor for MaterialTab {
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect) {
         self.area = area;
         let room = Self::room(area);
-        self.stage.paint_in(ctx, room.view);
+        if let Some(why) = self.page.page.borrow().preview_problem() {
+            empty_view(ctx, room.view, why);
+        } else {
+            self.stage.paint_in(ctx, room.view);
+        }
         paint_lines(ctx, &room);
         self.keys.paint(ctx, &self.all_panes());
     }
 
     fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame) {
         let view = Self::room(area).view;
-        if view.width < 1.0 || view.height < 1.0 {
+        if view.width < 1.0 || view.height < 1.0 || self.page.page.borrow().preview_problem().is_some() {
             return;
         }
-        if !std::mem::replace(&mut self.is_set_up, true) {
-            self.stage.camera = eye(view.size());
-            self.stage.extractor.cut();
+        if !self.is_set_up {
+            if self.shown_garment.is_none() {
+                self.stage.camera = eye(view.size());
+                self.is_set_up = true;
+            } else if let Some((low, high)) = self.stage.bounds(&self.world, self.garment) {
+                self.stage.camera.frame(low, high, view.size());
+                self.is_set_up = true;
+            }
+            if self.is_set_up {
+                self.stage.extractor.cut();
+            }
         }
         self.stage.draw(&self.world, view, &[], card, frame);
     }
@@ -890,6 +997,9 @@ mod tests {
 
         page.heard(Side::Left, "users", Said::Took(0, Taken::Pressed));
         assert_eq!(page.take_source_request(), None);
+        assert_eq!(page.preview_asset(), Some(AssetPath::new("coat.glb")));
+        page.set_preview_on(PreviewOn::Object);
+        assert_eq!(page.preview_asset(), None);
         for taken in [Taken::Twice, Taken::Entered] {
             page.heard(Side::Left, "users", Said::Took(0, taken));
             assert_eq!(page.take_source_request(), Some(root.path().join(garment.as_str())));

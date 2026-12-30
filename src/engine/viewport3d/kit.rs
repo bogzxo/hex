@@ -238,9 +238,8 @@ impl EngineWorkspaceView {
         if self.running {
             return;
         }
+        view.keep_scene_tool(super::SceneTool::Kit);
         view.kit.get_or_insert_default();
-        view.art = None;
-        view.clear_shape_tools();
         self.offer(Offers::Kit);
     }
 
@@ -303,7 +302,7 @@ impl EngineWorkspaceView {
             .view3d
             .get_mut()
             .as_ref()
-            .is_none_or(|view| view.kit.is_none())
+            .is_none_or(|view| view.kit.is_none() || view.drags())
         {
             return false;
         }

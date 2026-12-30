@@ -245,7 +245,7 @@ impl Scene {
                 }
                 file
             }
-            _ => return Err("Give one prefab or model to replace with.".into()),
+            _ => return Err("Give either prefab or a model name in fields.model.".into()),
         };
         no_fields(fields)?;
         let prefab = file.ends_with(".prefab.hor");

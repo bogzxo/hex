@@ -369,7 +369,11 @@ impl DocumentWorld3D {
             self.assets.invalidate(&stale);
         }
         self.assets.invalidate(&path);
-        let entities = match self.assets.entities_there_are(&path) {
+        let resolved = {
+            let _slow = SlowRender::scope("scene assets and prefabs", "resolve");
+            self.assets.entities_there_are(&path)
+        };
+        let entities = match resolved {
             Ok((entities, mut without)) => {
                 // Inside of the project everybody knows where that is.
                 let root = format!("{}/", self.root.to_string_lossy().replace('\\', "/"));
@@ -420,7 +424,11 @@ impl DocumentWorld3D {
             report: SpawnReport::default(),
             touched: 0,
         };
-        edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        {
+            let _slow = SlowRender::scope("resolved scene entities", "apply to the world");
+            edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        }
+        let _slow = SlowRender::scope("scene parts, links and lighting", "refresh");
         let part = self.part.clone();
         cut_grounds(edit.world, &self.nodes, &part);
         horizon::components3d::prepare_buildings(edit.world);
@@ -527,9 +535,9 @@ impl DocumentWorld3D {
     }
 
     /// Shows what the running game has moved or taken away as the game has it, by the names from the root of the scene
-    /// down, and everything else as the document has it. `held` is an entity somebody is dragging, which follows the hand.
-    pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: Option<usize>) {
-        let held = held.and_then(|index| self.id_of(index));
+    /// down, and everything else as the document has it. The dragged entities in `held` follow the hand.
+    pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: &[usize]) {
+        let held: HashSet<_> = held.iter().filter_map(|index| self.id_of(*index)).collect();
         let before = std::mem::take(&mut self.followed);
         if game.is_empty() && before.is_empty() {
             return;
@@ -540,13 +548,13 @@ impl DocumentWorld3D {
             paths
         });
         for (path, shown) in game {
-            let Some(id) = paths.ids.get(path).copied().filter(|id| Some(*id) != held) else { continue };
+            let Some(id) = paths.ids.get(path).copied().filter(|id| !held.contains(id)) else { continue };
             let (pose, enabled) = paths.own[&id];
             self.followed.insert(id);
             self.show(id, shown.pose.map_or(pose, Spatial::D3), shown.enabled.unwrap_or(enabled));
         }
         for id in before {
-            if !self.followed.contains(&id)
+            if !held.contains(&id) && !self.followed.contains(&id)
                 && let Some((pose, enabled)) = paths.own.get(&id).copied()
             {
                 self.show(id, pose, enabled);
@@ -652,6 +660,8 @@ impl DocumentWorld3D {
     /// Leaves only these entities and their children active in the editor's world.
     pub fn isolate(&mut self, document: &Document, paths: Vec<Vec<String>>) {
         self.clear_isolation();
+        horizon::components3d::prepare_buildings(&mut self.world);
+        horizon::components3d::show_buildings(&mut self.world);
         let numbered = super::pipeline::numbered_paths(document);
         let wanted: HashSet<_> = paths.iter().collect();
         let mut kept_paths = Vec::new();
@@ -686,9 +696,16 @@ impl DocumentWorld3D {
                 if let Some(entity) = self.world.entity(id) {
                     // Painted terrain can use the block or mesh on its own entity as its receiving surface.
                     let has_terrain = entity.enabled_components::<Terrain3D>().next().is_some();
-                    let is_surface = |kind: TypeId| has_terrain && [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>(), TypeId::of::<Material3D>()].contains(&kind);
+                    use horizon::components3d::{BlockMesh3D, FloorPlan3D, Path3D, building_section};
+                    let building = building_section(&self.world, id);
+                    let plan_data = [TypeId::of::<BlockMesh3D>(), TypeId::of::<FloorPlan3D>(), TypeId::of::<Path3D>()];
+                    let is_plan_data = |kind| building.is_some() && plan_data.contains(&kind);
+                    let is_surface = |info: &horizon::scene::ComponentInfo| {
+                        has_terrain && (building == Some(info.id)
+                            || [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>(), TypeId::of::<Material3D>()].contains(&info.type_id))
+                    };
                     components.extend(entity.component_infos()
-                        .filter(|info| info.enabled && !isolation_context(info.type_id) && !is_surface(info.type_id))
+                        .filter(|info| info.enabled && !isolation_context(info.type_id) && !is_plan_data(info.type_id) && !is_surface(info))
                         .map(|info| info.id));
                 }
             } else if self.world.parent_of(id).flatten().is_none_or(|parent| kept.contains(&parent) || parents.contains(&parent) || context.contains(&parent))
@@ -1132,21 +1149,57 @@ mod tests {
             entity Sun { DirectionalLight3D light {} }\n\
             entity Sky { Environment3D sky {} }\n\
             entity Camera { Camera3D camera {} }\n\
-            entity Land { Terrain3D ground { size: (32, 32) }, PrototypeBlock3D floor { size: (32, 1, 32) }, Material3D trim { slot: \"Edge\" } }\n";
+            entity Land { Terrain3D ground { size: (32, 32) }, PrototypeBlock3D floor { size: (32, 1, 32) }, Material3D trim { slot: \"Edge\" } }\n\
+            entity PlanGround { Terrain3D ground {}, Path3D outline { points: [(0, 0, 0), (4, 0, 0), (4, 0, 4), (0, 0, 4)], closed: true, corners: sharp }, FloorPlan3D plan {} }\n\
+            entity ShapeGround { Terrain3D ground {}, BlockMesh3D shape { mesh: \"Ground.block.json\" } }\n";
         let (mut world, mut document) = open(text.to_owned());
         let paths = super::super::pipeline::numbered_paths(&document);
         world.isolate(&document, vec![paths[1].clone(), paths[2].clone()]);
         let enabled = |world: &DocumentWorld3D, index| world.world.hierarchy_enabled(world.id_of(index).unwrap());
         assert!(!enabled(&world, 0) && enabled(&world, 1));
-        assert!((3..7).all(|id| enabled(&world, id)));
+        assert!((3..9).all(|id| enabled(&world, id)));
         let land = world.world.entity(world.id_of(6).unwrap()).unwrap();
         assert!(land.enabled_components::<Terrain3D>().next().is_some());
         assert!(land.enabled_components::<PrototypeBlock3D>().next().is_some(), "painted terrain needs its receiving surface");
         assert!(land.enabled_components::<Material3D>().any(|material| material.slot == "Edge"), "other ground slots keep their materials");
+        for index in [7, 8] {
+            let id = world.id_of(index).unwrap();
+            let surface = horizon::components3d::building_section(&world.world, id).unwrap();
+            assert!(world.world.entity(id).unwrap().component_infos().any(|info| info.id == surface && info.enabled));
+        }
         document.delete_all(&[2]).unwrap();
         assert!(world.read(&document));
-        assert_eq!(world.isolation_counts(), Some((1, 6)));
+        assert_eq!(world.isolation_counts(), Some((1, 8)));
         assert!(enabled(&world, 1) && !enabled(&world, 0));
+    }
+
+    #[test]
+    fn an_isolated_window_keeps_its_model_without_drawing_its_house() {
+        use horizon::components3d::{FloorPlan3D, building_section, show_buildings};
+        let text = r#"scene 3d
+entity House {
+    Path3D outline { points: [(0, 0, 0), (6, 0, 0), (6, 0, 5), (0, 0, 5)], closed: true, corners: sharp },
+    FloorPlan3D plan {},
+    entity Window { Opening3D window { wall: 0, along: 2, sill: 1, model: "Window.obj" } },
+}
+"#;
+        let (mut scene, document) = open(text.into());
+        let (house, window) = (scene.id_of(0).unwrap(), scene.id_of(1).unwrap());
+        scene.isolate(&document, vec![vec!["House".into(), "Window".into()]]);
+        show_buildings(&mut scene.world);
+        let model = scene.world.children_of(window).unwrap()[0];
+        let part = building_section(&scene.world, house).unwrap();
+        let shown = |scene: &DocumentWorld3D| {
+            scene.world.entity(house).unwrap().component_infos()
+                .find(|info| info.id == part).unwrap().enabled
+        };
+        assert!(scene.world.hierarchy_enabled(model));
+        assert!(scene.world.entity(house).unwrap().enabled_components::<FloorPlan3D>().next().is_some());
+        assert!(!shown(&scene));
+        scene.clear_isolation();
+        show_buildings(&mut scene.world);
+        assert!(shown(&scene));
+        assert!(scene.world.hierarchy_enabled(model));
     }
 
     /// Without them a road isn't painted, since it says which layer by its name.
@@ -1180,16 +1233,16 @@ mod tests {
             // Of the game's own making.
             ("Hall/Spark".to_owned(), pose(40.0)),
         ]);
-        world.follow(&game, None);
+        world.follow(&game, &[]);
         assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [20.0, 30.0, 2.0]);
 
         // What somebody drags follows the hand, and an edit of something else takes nobody away from the game.
         document.write_field(2, None, "position", "(5, 0, 0)".into()).unwrap();
         world.read(&document);
-        world.follow(&game, Some(2));
+        world.follow(&game, &[2]);
         assert_eq!([at(&world, 1).x, at(&world, 2).x], [20.0, 5.0]);
 
-        world.follow(&BTreeMap::new(), None);
+        world.follow(&BTreeMap::new(), &[]);
         assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [0.0, 5.0, 2.0]);
     }
 

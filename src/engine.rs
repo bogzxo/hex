@@ -547,6 +547,7 @@ enum Popup {
     Cameras,
     ManageViews(viewport3d::ViewMenu),
     MoreTools,
+    MoreLooks,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
     Replace(Rc<[String]>),
@@ -606,6 +607,7 @@ impl Popup {
             Self::Lights => Some(Hit::View3D(viewport3d::Chip::Lights)),
             Self::Cameras | Self::ManageViews(_) => Some(Hit::View3D(viewport3d::Chip::Cameras)),
             Self::MoreTools => Some(Hit::View3D(viewport3d::Chip::MoreTools)),
+            Self::MoreLooks => Some(Hit::View3D(viewport3d::Chip::MoreLooks)),
             Self::Arrange | Self::Replace(_) => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::SelectionSets | Self::ManageSets(_) => Some(Hit::SelectionSets),
             Self::Create => Some(Hit::AddEntity),
@@ -1214,7 +1216,7 @@ impl EngineWorkspaceView {
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
         self.is_behind = true;
-        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments)) {
+        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments | Category::Outfits)) {
             self.names.forget();
         }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
@@ -1768,7 +1770,7 @@ impl EngineWorkspaceView {
 
     pub(crate) fn history(&mut self, redo: bool) {
         // Copies whose panel is open are no step yet, and they are what somebody wants to take back.
-        if self.end_array(false) || self.end_scatter(false) {
+        if self.end_array(false) || self.scatter_history(redo) || !redo && self.end_scatter(false) {
             return;
         }
         self.is_behind = true;
@@ -1790,6 +1792,7 @@ impl EngineWorkspaceView {
                 doc.undo();
             }
         }
+        self.follow_scatter_history();
         if goes_along {
             self.save_aside();
         }
@@ -2010,6 +2013,7 @@ impl EngineWorkspaceView {
             Popup::Cameras => self.camera_menu(),
             Popup::ManageViews(menu) => self.manage_views_menu(*menu),
             Popup::MoreTools => self.more_tools_3d(),
+            Popup::MoreLooks => self.more_looks_3d(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Replace(files) => {
                 let filter = self.edit.as_ref().map_or("", |edit| edit.text()).to_lowercase();
@@ -2263,18 +2267,14 @@ impl EngineWorkspaceView {
         let Some(doc) = &mut self.document else {
             return;
         };
-        let result = doc.create(
-            parent,
-            kind.unwrap_or(if reference.is_some() {
-                "Instance"
-            } else {
-                "Entity"
-            }),
-            kind.map(|kind| (kind, &*fields)),
-            position,
-            reference,
-        );
+        let under = doc.place_for(parent);
+        let name = doc.free_name(under, kind.unwrap_or(if reference.is_some() { "Instance" } else { "Entity" }));
+        let result = doc.create(parent, &name, kind.map(|kind| (kind, &*fields)), position, reference);
+        let added = result.is_ok().then(|| doc.entities.iter().position(|node| node.parent == under && node.name == name)).flatten();
         self.result(result);
+        if added.is_some() {
+            self.select(added);
+        }
     }
 
     fn activate(&mut self, hit: Hit, point: Vec2, bounds: Rect, ctx: &mut EventCtx, time: f64) {
@@ -2757,7 +2757,7 @@ impl Widget for EngineWorkspaceView {
         self.paint_bar(ctx, area, &mut hits);
         let in_front = self.editors.is_in_front();
         if in_front {
-            self.editors.paint(ctx, Self::room_in_front(&layout));
+            self.editors.paint(ctx, Self::room_in_front(&layout), &self.told.save);
         } else {
             self.paint_document(ctx, &layout, dragged, &mut hits);
         }
