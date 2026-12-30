@@ -78,7 +78,7 @@ impl Map {
             let (paint, wide) = match () {
                 () if has("River3D") => (WATER, way.width[1]),
                 () if has("Road3D") => (ROAD, way.width[1]),
-                () if has("Fence3D") => (FENCE, 0.0),
+                () if has("PathMesh3D") => (FENCE, 0.0),
                 () => (PATH, 0.0),
             };
             for pair in way.line.windows(2) {

@@ -2133,7 +2133,7 @@ impl EngineWorkspaceView {
         // The camera is what is chosen in a scene that was just opened.
         const STANDS_ALONE: [&str; 16] = [
             "Camera3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D", "LightProbeVolume3D", "ReflectionProbe3D", "Environment3D",
-            "EnvironmentVolume3D", "FogVolume3D", "Path3D", "Water3D", "River3D", "Road3D", "Fence3D", "Scatter3D", "TerrainHole3D",
+            "EnvironmentVolume3D", "FogVolume3D", "Path3D", "Water3D", "River3D", "Road3D", "PathMesh3D", "Scatter3D", "TerrainHole3D",
         ];
         let stands_alone = chosen.is_some_and(|(_, node)| node.parent.is_none()) && STANDS_ALONE.into_iter().any(has);
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
