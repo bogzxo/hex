@@ -49,7 +49,7 @@ pub(super) fn fields(cut: &Cut3D) -> Vec<(&'static str, String)> {
         CutRemoved3D::Rubble => "rubble",
     };
     let points = cut.points.iter().copied().map(triple).collect::<Vec<_>>().join(", ");
-    vec![
+    let mut fields = vec![
         ("shape", shape.to_owned()),
         ("center", triple(cut.center)),
         ("size", triple(cut.size)),
@@ -62,7 +62,11 @@ pub(super) fn fields(cut: &Cut3D) -> Vec<(&'static str, String)> {
         ("removed", removed.to_owned()),
         ("chunks", cut.chunks.to_string()),
         ("seed", cut.seed.to_string()),
-    ]
+    ];
+    if cut.masonry != Vec3::ZERO || cut.masonry_origin != Vec3::ZERO {
+        fields.extend([("masonry", triple(cut.masonry)), ("masonry_origin", triple(cut.masonry_origin))]);
+    }
+    fields
 }
 
 pub(super) fn add(document: &mut Document, index: usize, fields: &[(&str, &str)]) -> Result<(), String> {
