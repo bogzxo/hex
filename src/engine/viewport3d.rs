@@ -932,6 +932,7 @@ impl Viewport3D {
         self.clear_shape_tools();
         self.art = None;
         self.plan = None;
+        horizon::components3d::end_building_preview(&mut self.scene.world);
         (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
