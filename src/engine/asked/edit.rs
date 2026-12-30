@@ -5,6 +5,7 @@ use std::path::Path;
 use glam::{Affine3A, Vec2, Vec3};
 use hidl_compiler::markers::{self, Shape};
 use horizon::assets2d::Loading;
+use horizon::components3d::WearEffect3D;
 use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -14,7 +15,7 @@ use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
-use super::values::{Takes, flat};
+use super::values::{Takes, blocks, flat};
 use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
@@ -603,6 +604,9 @@ impl Scene {
             let Some(field) = fields.iter().find(|field| field.name == name) else {
                 return Err(self.no_field(kind, name, &fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>()));
             };
+            if kind == MATERIAL && name == "wear.effects" {
+                return blocks(value, &WearEffect3D::FIELDS).map_err(wrong);
+            }
             return Takes::Engine(field.kind).written(value, &field.value).map_err(wrong);
         }
         let short = last_word(kind);
@@ -1079,8 +1083,13 @@ mod tests {
         assert_eq!(text.matches("bulb.intensity: 500").count(), 2, "{text}");
         assert!(text.contains("size: (60, 1, 60)") && text.contains("enabled: false") && text.contains("position: (0, -1, 0)"), "{text}");
         assert!(text.contains("Door door {\n        speed: 3,\n    }"), "{text}");
-        // What was set on a copy goes back to what the prefab says.
+        // The wear of a material is a list of blocks.
         let mut scene = scene;
+        let wear = json!({ "wear": { "amount": 0.5, "effects": [{ "effect": "scratches", "preset": "old" }, { "effect": "dust", "amount": 0.3 }] } });
+        scene.change(&steps(json!([{ "do": "material", "entity": "Ground", "fields": wear }]))).expect("worn");
+        let text = scene.text();
+        assert!(text.contains("wear.amount: 0.5") && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"), "{text}");
+        // What was set on a copy goes back to what the prefab says.
         scene.change(&steps(json!([{ "do": "set", "entity": "Lamps/Lamp", "fields": { "intensity": null } }]))).expect("taken away");
         assert_eq!(scene.text().matches("bulb.intensity: 500").count(), 1);
     }

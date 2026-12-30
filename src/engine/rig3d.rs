@@ -20,13 +20,15 @@ use horizon_input::{Key, Modifiers};
 use horizon_ui::overlay::Clicks;
 
 use super::clips::{rig_of_text, rig_text, write_beside};
-use page::Page;
 pub(super) use wearer::{Swap, Wearer};
 
 mod bones;
 mod colliders;
+mod desk;
 mod hair;
 mod humanoid;
+mod material_tab;
+mod motion;
 mod outfit;
 mod page;
 mod panel;
@@ -84,15 +86,12 @@ pub(super) enum Slider {
 /// What a click in a panel does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Press {
-    /// Another page of the editor.
-    Page(Page),
     Stage(Stage),
     Part(Part),
     Mirror,
     AutoMap,
     Undo,
     Redo,
-    Save,
     /// The selected humanoid bone is right as it is.
     Confirm,
     ConfirmAll,
@@ -483,8 +482,6 @@ impl RigEditor {
                 }
             }
             Press::Undo | Press::Redo => self.go(press == Press::Undo),
-            // Whoever holds the editor saves, since the model has to be imported again after it, and has the pages.
-            Press::Save | Press::Page(_) => {}
             Press::Confirm => self.confirm(),
             Press::ConfirmAll => {
                 let roles = self.to_review();

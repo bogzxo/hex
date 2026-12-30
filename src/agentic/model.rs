@@ -388,6 +388,9 @@ pub struct Chat {
     /// What an agent lacks that has its task and hasn't begun. It counts as one at work, because nobody has to do anything for it.
     #[serde(skip)]
     pub lacks: Option<Lack>,
+    /// A question of it is open, whether a turn runs or not.
+    #[serde(skip)]
+    pub asks: bool,
     pub messages: Vec<Message>,
     pub state: ChatState,
     pub unread: u32,
@@ -469,6 +472,7 @@ impl Fleet {
             parent: None,
             helper: None,
             lacks: None,
+            asks: false,
             messages: Vec::new(),
             state: ChatState::Idle,
             unread: 0,

@@ -47,6 +47,7 @@ mod marker_list;
 mod markers3d;
 mod lands;
 mod masks;
+mod material3d;
 mod menus;
 pub(crate) mod morph;
 pub(crate) mod moved;
@@ -104,7 +105,6 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
-use horizon_ui::look::parts;
 use assets_dock::{AssetsDock, Category, Tab};
 use color_value::Picking;
 use curve_popover::Popover;
@@ -1806,7 +1806,8 @@ impl EngineWorkspaceView {
     fn layout(&self, bounds: Rect) -> Regions {
         let above = horizon_ui::look::height::BAR;
         let head = bounds.y + above;
-        let bottom = self.widths[2].min((bounds.height - above - 135.0).max(48.0));
+        let hides_dock = self.editors.hide_dock();
+        let bottom = if hides_dock { 0.0 } else { self.widths[2].min((bounds.height - above - 135.0).max(48.0)) };
         let available = (bounds.width - 140.0).max(20.0);
         let left = self.widths[0].min(available * 0.45);
         let right = self.widths[1].min(available - left);
@@ -1825,7 +1826,7 @@ impl EngineWorkspaceView {
             splits: [
                 Rect::new(view.x - 4.0, head, 8.0, height),
                 Rect::new(view.right() - 4.0, head, 8.0, height),
-                Rect::new(bounds.x, view.bottom() - 4.0, bounds.width, 8.0),
+                if hides_dock { Rect::default() } else { Rect::new(bounds.x, view.bottom() - 4.0, bounds.width, 8.0) },
             ],
         }
     }

@@ -2053,7 +2053,7 @@ mod tests {
         app.agent_tools_ask_for(chat, chat, push(2));
         let asks = app.agent_tools_asks(chat);
         assert_eq!((asks.len(), app.agent_tools_asks(other).len()), (2, 0));
-        assert_eq!([&asks[0].asks, &asks[0].code, &asks[0].about], ["May it run this command?", "git push", "Reason: You asked for it"]);
+        assert_eq!([&asks[0].asks, &asks[0].code, &asks[0].about], ["Allow the agent to run this command?", "git push", "Reason: You asked for it"]);
         let labels: Vec<&str> = asks[0].answers.iter().map(|(label, _)| label.as_str()).collect();
         assert_eq!((labels, asks[0].has_no), (vec!["Run It Once", "No"], true));
         assert!(app.shell_open_cards_test().is_empty(), "it stands in front of the person already");

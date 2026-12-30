@@ -495,7 +495,7 @@ impl super::HexApp {
         );
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None if self.intelligence_offer_words(mark.clone()) => {}
+            None if self.intelligence_offer_columns(&mark) || self.intelligence_offer_words(mark.clone()) => {}
             None => self.tools_notify_no_server(&mark.path, "Code completion"),
         }
     }

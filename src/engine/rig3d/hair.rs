@@ -3,25 +3,25 @@
 
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::{Affine3A, Vec3};
 use horizon::assets3d::AssetPath;
-use horizon::components3d::{Animator3D, Hair3D};
+use horizon::components3d::Hair3D;
 use horizon::hair3d::{HairEdit, HairTool};
 use horizon::render3d::hair::{Brush, HairStyle};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::Theme;
-use horizon_ui::controls::Tool;
 use horizon_ui::details::{Block, DetailsEvent, Holds, PageRow};
-use horizon_ui::look::parts::Variant;
+use horizon_ui::lists::ListLine;
 use horizon_ui::overlay::{Form, Shape, plane_meets};
 use horizon_ui::theme::Tone;
 use horizon_ui::units::Unit;
-use horizon_ui::view::{Parts, Said};
+use horizon_ui::view::{Parts, Rows, Said};
 
 use super::super::document::{number, unquote};
 use super::super::prefabs::parse_tint;
@@ -44,9 +44,9 @@ const FALLOFFS: [f64; 2] = [0.0, 1.0];
 const LARGER: f32 = 1.2;
 
 const TOOLS: [(HairTool, &str, &str); 3] = [
-    (HairTool::Comb, "Comb", "Turns hair in the direction of the drag. Length and roots stay."),
-    (HairTool::Smooth, "Smooth", "Takes bends out of hair. Hold Shift to smooth with any brush."),
-    (HairTool::Cut, "Cut", "Cuts hair where the brush crosses it."),
+    (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length."),
+    (HairTool::Cut, "Cut", "Shortens the guides that cross the brush."),
+    (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush."),
 ];
 
 /// A stroke that is being made, on the plane that goes through its first place and faces the camera. Places are those of the model.
@@ -99,8 +99,9 @@ pub(super) struct HairPage {
     over: Option<(Vec3, Vec3)>,
     /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
     look: Hair3D,
-    /// What the page puts on the figure.
-    parts: Option<(ComponentId, Option<ComponentId>)>,
+    /// The Hair3D that the page puts on the figure.
+    part: Option<ComponentId>,
+    shows_saved: bool,
     /// What the last step did, and whether that is bad news.
     said: Option<(String, bool)>,
     /// Why nothing can be edited.
@@ -148,6 +149,7 @@ impl HairPage {
         }
         (self.reads, self.is_read) = (Some(receive), true);
         (self.open, self.held, self.over, self.other, self.wrong) = (None, None, None, None, None);
+        self.shows_saved = false;
         self.asks = false;
         self.revision += 1;
     }
@@ -157,7 +159,9 @@ impl HairPage {
     }
 
     fn style(&self) -> Option<&Arc<HairStyle>> {
-        self.open.as_ref().map(|open| open.edit.style())
+        self.open.as_ref().map(|open| {
+            if self.shows_saved { open.edit.saved_style() } else { open.edit.style() }
+        })
     }
 
     fn has_changes(&self) -> bool {
@@ -176,8 +180,9 @@ impl HairPage {
             Block::Row(PageRow::new(id, name, holds).changed(now != usual))
         };
         let mirror = PageRow::new(MIRROR, "Mirror", Holds::Switch(self.brush.is_mirrored)).tipped("The other side of the head gets the same strokes");
+        let brush = TOOLS.iter().find(|(tool, ..)| *tool == self.tool).map_or("Brush", |(_, name, _)| *name);
         let mut blocks = vec![
-            Block::section("Brush"),
+            Block::section(brush),
             row(RADIUS, "Radius", self.brush.radius, usual.radius, RADII, 0.005, Unit::CENTIMETRES),
             row(STRENGTH, "Strength", self.brush.strength, usual.strength, STRENGTHS, 0.05, Unit::PERCENT),
             row(FALLOFF, "Falloff", self.brush.falloff, usual.falloff, FALLOFFS, 0.05, Unit::PERCENT),
@@ -265,12 +270,6 @@ impl HairPage {
     }
 }
 
-fn switch(world: &mut World, hair: ComponentId, animator: Option<ComponentId>, is_on: bool) {
-    for part in std::iter::once(hair).chain(animator) {
-        world.set_enabled(part, is_on);
-    }
-}
-
 fn write_to(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::editor::write_note(path, bytes).map_err(|error| format!("Can't write {}: {}", path.display(), std::io::Error::from(error)))
 }
@@ -305,23 +304,29 @@ impl PageModel for HairPage {
         }
         match side {
             Side::Left => {
-                let tools = TOOLS.map(|(tool, name, tip)| {
-                    let button = Tool::new(name, name).with_variant(Variant::Secondary);
-                    Tool { is_chosen: tool == self.tool, is_off: self.open.is_none(), tip: tip.to_owned(), ..button }
-                });
-                parts.buttons(TOOL, tools.to_vec());
-                if let Some((_, _, tip)) = TOOLS.iter().find(|(tool, ..)| *tool == self.tool) {
-                    parts.words(TIP, *tip, Tone::Neutral);
-                }
+                parts.head("tools", "Tools", vec![]);
+                let lines: Vec<_> = TOOLS.iter().map(|(_, name, _)| ListLine {
+                    name: (*name).to_owned(),
+                    is_quiet: self.open.is_none(),
+                    ..ListLine::default()
+                }).collect();
+                let selected = TOOLS.iter().position(|(tool, ..)| *tool == self.tool);
+                parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected));
             }
+            Side::Cards => {}
             Side::Right => parts.details(PAGE, self.page()),
         }
     }
 
-    fn heard(&mut self, _: Side, _: &'static str, said: Said) {
+    fn tip(&self, list: &'static str, line: usize) -> Option<String> {
+        if list != TOOL { return None; }
+        TOOLS.get(line).map(|(_, _, tip)| (*tip).to_owned())
+    }
+
+    fn heard(&mut self, _: Side, part: &'static str, said: Said) {
         match said {
-            Said::Pressed(id) => {
-                if let Some((tool, ..)) = TOOLS.iter().find(|(_, name, _)| id == *name) {
+            Said::Chose(Some(index)) if part == TOOL && self.open.is_some() => {
+                if let Some((tool, ..)) = TOOLS.get(index) {
                     (self.tool, self.said) = (*tool, None);
                     self.revision += 1;
                 }
@@ -337,6 +342,18 @@ impl PageModel for HairPage {
 
     fn revision(&self) -> u64 {
         self.revision
+    }
+
+    fn compares(&self) -> Option<bool> {
+        self.open.as_ref().filter(|open| !open.is_apart).map(|_| self.shows_saved)
+    }
+
+    fn compare(&mut self, shows_saved: bool) {
+        if self.compares().is_none() || self.shows_saved == shows_saved { return; }
+        self.let_go(false);
+        self.shows_saved = shows_saved;
+        self.over = None;
+        self.revision += 1;
     }
 
     fn stands_for(&mut self, wearer: Option<&Wearer>) {
@@ -356,9 +373,10 @@ impl PageModel for HairPage {
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool) {
         if !is_in_front {
             self.over = None;
+            self.shows_saved = false;
             world.resources.remove::<HairStyles3D>();
-            if let Some((hair, animator)) = self.parts {
-                switch(world, hair, animator, false);
+            if let Some(hair) = self.part {
+                world.set_enabled(hair, false);
             }
             return;
         }
@@ -366,18 +384,14 @@ impl PageModel for HairPage {
             self.read();
         }
         let hair = Hair3D { groom: AssetPath::new(&self.file), ..self.look.clone() };
-        match self.parts {
-            Some((own, animator)) => {
-                switch(world, own, animator, true);
+        match self.part {
+            Some(own) => {
+                world.set_enabled(own, true);
                 if let Some(there) = world.component_mut::<Hair3D>(own).filter(|there| **there != hair) {
                     *there = hair;
                 }
             }
-            None => {
-                // Strands follow the bones of a pose, and a model without an animator has none.
-                let animator = if world.get::<Animator3D>(figure).is_none() { world.add(figure, Animator3D::default()) } else { None };
-                self.parts = world.add(figure, hair).map(|own| (own, animator));
-            }
+            None => self.part = world.add(figure, hair),
         }
         match self.style() {
             Some(style) => world.resources.insert(HairStyles3D([(figure, style.clone())].into())),
@@ -423,6 +437,7 @@ impl PageModel for HairPage {
             // The step that read the file of another program.
             std::mem::swap(&mut self.open, &mut self.aside);
             (self.is_back, self.reads, self.wrong, self.over) = (!redo && self.aside.is_some(), None, None, None);
+            self.shows_saved = false;
         }
         self.say(if redo { "Redo" } else { "Undo" }, false);
     }
@@ -512,10 +527,11 @@ impl PageModel for HairPage {
     }
 
     fn hover(&mut self, look: Option<&Look>) {
-        self.see(look);
+        self.see(look.filter(|_| !self.shows_saved));
     }
 
     fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
+        if self.shows_saved { return false; }
         self.see(Some(look));
         let Some((last, ahead)) = self.over else { return false };
         self.said = None;
@@ -572,6 +588,7 @@ impl PageModel for HairPage {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use horizon::components3d::Animator3D;
     use horizon::render3d::hair::Groom;
 
     use super::super::super::character::{BESIDE, FIGURE, FIGURE_PLACE};
@@ -601,6 +618,8 @@ mod tests {
         let mut world = World::new();
         let figure = world.spawn("Model");
         page.show(&mut world, figure, true);
+        assert!(world.get::<Animator3D>(figure).is_none());
+        world.add(figure, Animator3D::default());
         assert!(page.status().0.starts_with("Loading"));
         settle(&mut page);
         assert_eq!(page.wrong, None);
@@ -648,6 +667,14 @@ mod tests {
         page.show(&mut world, figure, true);
         let shown = |world: &World| world.resources.get::<HairStyles3D>().map(|styles| styles.0[&figure].clone());
         assert!(shown(&world).is_some_and(|style| Arc::ptr_eq(&style, &combed)));
+        let saved_style = page.open.as_ref().unwrap().edit.saved_style().clone();
+        page.compare(true);
+        page.show(&mut world, figure, true);
+        assert!(shown(&world).is_some_and(|style| Arc::ptr_eq(&style, &saved_style)));
+        assert!(page.is_changed());
+        page.compare(false);
+        page.show(&mut world, figure, true);
+        assert!(shown(&world).is_some_and(|style| Arc::ptr_eq(&style, &combed)));
         assert!(world.get::<Hair3D>(figure).is_some() && world.get::<Animator3D>(figure).is_some());
         page.show(&mut world, figure, false);
         assert!(shown(&world).is_none() && world.get::<Hair3D>(figure).is_some_and(|_| world.entity(figure).unwrap().enabled_components::<Hair3D>().next().is_none()));
@@ -656,7 +683,7 @@ mod tests {
         println!("normals and openness take {:.0} ms", began.elapsed().as_secs_f32() * 1000.0);
         assert!(page.revision() > revision, "nobody shows the new light");
         // Escape takes back a stroke that isn't finished.
-        page.heard(Side::Left, TOOL, Said::Pressed("Cut".into()));
+        page.heard(Side::Left, TOOL, Said::Chose(Some(1)));
         assert!(page.grab(&look(0.0, high), Modifiers::default()));
         page.drag(&look(0.05, high));
         page.let_go(false);
@@ -725,8 +752,9 @@ mod tests {
         settle(&mut page);
         assert!(Groom::read(&std::fs::read(&copy).unwrap()).unwrap().style.is_some_and(|style| style.places == mine));
         assert!(!page.is_changed() && page.steps() == [true, false] && page.style().unwrap().places != mine);
+        page.compare(true);
         page.history(false);
-        assert!(page.is_changed() && page.steps() == [true, true] && page.style().unwrap().places == mine);
+        assert!(page.is_changed() && page.steps() == [true, true] && page.style().unwrap().places == mine && !page.shows_saved);
         page.history(true);
         assert!(!page.is_changed() && page.steps() == [true, false]);
         page.history(false);

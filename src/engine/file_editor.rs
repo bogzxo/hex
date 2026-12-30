@@ -52,6 +52,9 @@ pub(super) trait FileEditor {
         Err("This editor only writes its own file".into())
     }
     fn history(&mut self, redo: bool);
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        None
+    }
     /// What the files of the project name, such as its materials. It is told again with every tick.
     fn learn(&mut self, _names: &Index) {}
     /// The selected entity of the scene behind it, if that has the file of the editor as its model, with every tick. What comes back is
@@ -65,6 +68,10 @@ pub(super) trait FileEditor {
     }
     /// Whether Tab goes to its next control.
     fn wants_tab(&self) -> bool {
+        false
+    }
+    /// Whether it needs the height that the files of the project have below it.
+    fn hides_dock(&self) -> bool {
         false
     }
     fn cursor(&self) -> Option<Cursor> {
@@ -99,6 +106,11 @@ pub(super) struct FileEditors {
 }
 
 impl FileEditors {
+    /// Whether the one in front needs the room of the dock.
+    pub fn hide_dock(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.hides_dock())
+    }
+
     pub fn is_in_front(&self) -> bool {
         self.front.borrow().is_some()
     }
@@ -317,6 +329,9 @@ impl EngineWorkspaceView {
         }
         if let Some(front) = self.editors.front.get_mut() {
             front.event(ctx, event, area);
+            if let Some(path) = front.take_source_request() {
+                self.files_to_open.push((path, None));
+            }
         }
         // The cards of the assets want to know where the pointer is, and that the window lost the keyboard.
         let for_all = matches!(event.event, InputEvent::MouseMotion(_) | InputEvent::Focus(_));

@@ -7,6 +7,7 @@ pub mod agentic;
 pub(crate) mod answers;
 pub mod app;
 pub mod bridge;
+mod database;
 pub mod designer;
 pub mod dock;
 pub mod dusk_mode;
