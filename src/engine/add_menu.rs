@@ -282,6 +282,7 @@ mod tests {
         let choices = view.options(&Popup::Characters);
         assert_eq!(choices.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Player", "Woman"]);
         assert_eq!(view.menu_at.get(), Some(0));
+        assert!(horizon_ui::Widget::wants_drawing(view), "the list comes with the next frame");
         view.woman_module = Some(temp.path().join("missing"));
         let Hit::Create(Some(variant)) = &choices[1].1 else { panic!("Woman entry"); };
         view.create_beside(Some(variant));

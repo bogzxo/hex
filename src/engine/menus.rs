@@ -4,10 +4,10 @@
 //! and behind the names, and what the keys do.
 
 use horizon_core::Rect;
-use horizon_graphics::{Color, Filter, Image};
+use horizon_graphics::{Filter, Image};
 use horizon_input::Key;
 use horizon_ui::accessibility::{AccessNode, Role};
-use horizon_ui::look::{Icon, height, icon, parts, space};
+use horizon_ui::look::{Icon, height, icon, parts, space, tool_rows};
 use horizon_ui::menus::{PickList, PickPart, PickRow, PickSign};
 use horizon_ui::{EventCtx, Paint, Widget};
 
@@ -74,7 +74,7 @@ impl EngineWorkspaceView {
             }
             THUMBNAIL.with(|image| {
                 if let Some(image) = image {
-                    ctx.canvas.image(image, thumbs::fit(area, image.size()), Color::WHITE);
+                    tool_rows::preview(ctx, area, image);
                 }
             });
         } else if let Hit::PlaceKind(name) = hit {
