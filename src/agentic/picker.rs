@@ -271,6 +271,7 @@ impl Offers {
             step,
             buttons_title: "Use as Default".to_owned(),
             buttons,
+            secret: None,
         }
     }
 

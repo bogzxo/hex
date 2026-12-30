@@ -7,6 +7,7 @@
 pub mod address;
 mod connection;
 mod found;
+pub mod guards;
 pub mod names;
 pub mod passwords;
 mod postgres;

@@ -14,8 +14,9 @@ use serde_json::{Map, Value};
 
 use super::host::Host;
 use crate::app::database::choosing::Known;
+use crate::database::guards::{Guard, holds};
 use crate::database::statements::{self, Dialect, Kind};
-use crate::database::{self, Database, Page, Place, Server};
+use crate::database::{self, Database, PAGE, Page, Place, Server};
 use crate::words::counted;
 
 const OUTSIDE: &str = "A program that Hex didn't start can't read databases here. Start a chat in Hex for that.";
@@ -70,7 +71,7 @@ fn wants(name: &str, sql: Option<&str>) -> String {
 
 fn read_server(host: &Host, chat: u64, call: u64, url: &str, sql: Option<&str>, cancel: &Cancel) -> Result<String, String> {
     let (server, password) = Server::from_url(url).ok_or("The address isn't one of a PostgreSQL server: postgres://user@host:5432/database")?;
-    if password.is_some() {
+    if password.is_some() && holds(Guard::AgentPassword) {
         return Err("Leave the password out of the address. Hex has it from the person.".to_owned());
     }
     let address = server.url();
@@ -90,13 +91,13 @@ fn read_server(host: &Host, chat: u64, call: u64, url: &str, sql: Option<&str>, 
 /// What the person has to know before a server is asked something, and whether a yes may be for the whole chat.
 fn warnings(known: &Known, sql: Option<&str>) -> (String, bool) {
     let mut about = Vec::new();
-    if !known.server.is_here() {
+    if !known.server.is_here() && holds(Guard::AgentElsewhere) {
         about.push("The query leaves this computer.".to_owned());
     }
-    if known.about.is_mighty {
+    if known.about.is_mighty && holds(Guard::AgentUser) {
         about.push(format!("The user {} may do more than read tables, such as read files of the server.", known.server.user));
     }
-    if let Some(name) = sql.and_then(statements::calls_unknown) {
+    if let Some(name) = sql.and_then(statements::calls_unknown).filter(|_| holds(Guard::AgentFunctions)) {
         about.push(format!("Hex doesn't know what {name} does. It could do more than read."));
     }
     let for_chat = about.is_empty();
@@ -107,9 +108,13 @@ fn warnings(known: &Known, sql: Option<&str>) -> (String, bool) {
 /// The one statement of `sql`, if it is one that only reads.
 fn may_run(sql: &str, dialect: Dialect) -> Result<&str, String> {
     let all = statements::split(sql, dialect);
-    let [one] = all.as_slice() else { return Err("sql takes one statement.".to_owned()) };
+    let one = match all.as_slice() {
+        [one] => one,
+        [one, ..] if !holds(Guard::AgentOneStatement) => one,
+        _ => return Err("sql takes one statement.".to_owned()),
+    };
     let one = &sql[one.at.clone()];
-    if dialect == Dialect::Postgres && !matches!(statements::kind(one, dialect), Kind::Query | Kind::Tells) {
+    if dialect == Dialect::Postgres && !matches!(statements::kind(one, dialect), Kind::Query | Kind::Tells) && holds(Guard::AgentStatements) {
         return Err(ONLY_THESE.to_owned());
     }
     Ok(one)
@@ -120,9 +125,10 @@ fn said(place: &Place, known: Option<&Known>, sql: Option<&str>, longest: Durati
     let (stopped, until) = (cancel.clone(), Instant::now() + longest);
     let slow = |says: String| if cancel.is_stopped() { "Stopped.".to_owned() } else if Instant::now() > until { format!("The database didn't answer in {} s.", longest.as_secs()) } else { says };
     let password = known.and_then(|known| known.password.as_ref());
-    let mut open = Database::open(place, password, false, move || stopped.is_stopped() || Instant::now() > until).map_err(|wrong| slow(wrong.says))?;
+    let ends = if holds(Guard::AgentTime) { until } else { until + Duration::from_secs(5) };
+    let mut open = Database::open(place, password, false, move || stopped.is_stopped() || Instant::now() > ends).map_err(|wrong| slow(wrong.says))?;
     let Some(one) = one else { return about(&mut open).map_err(slow) };
-    let page = open.rows(one, 0, ROWS).map_err(|wrong| if wrong.wants_changes { ONLY_READS.to_owned() } else { slow(wrong.says) })?;
+    let page = open.rows(one, 0, if holds(Guard::AgentRows) { ROWS } else { PAGE }).map_err(|wrong| if wrong.wants_changes { ONLY_READS.to_owned() } else { slow(wrong.says) })?;
     Ok(rows(&page))
 }
 
@@ -143,7 +149,7 @@ fn about(open: &mut Database) -> Result<String, String> {
         };
         let many = many.map(|many| format!(", {many}")).unwrap_or_default();
         let _ = write!(text, "\n\n== {}{many}\n{}", table.called(), short(&schema, 4_000));
-        if text.len() > ALL {
+        if text.len() > ALL && holds(Guard::AgentSize) {
             text.push_str("\n\nThere are more tables. Read them from the schema with sql.");
             break;
         }
@@ -155,11 +161,11 @@ fn rows(page: &Page) -> String {
     if page.columns.is_empty() {
         return "It ran and has no rows.".to_owned();
     }
-    let line = |cells: &[String]| cells.iter().map(|cell| short(cell, CELL).replace('\n', "\\n")).collect::<Vec<_>>().join(" | ");
+    let line = |cells: &[String]| cells.iter().map(|cell| short(cell, if holds(Guard::AgentCell) { CELL } else { usize::MAX }).replace('\n', "\\n")).collect::<Vec<_>>().join(" | ");
     let mut text = line(&page.columns);
     let mut shown = 0;
     for row in &page.rows {
-        if text.len() > ALL {
+        if text.len() > ALL && holds(Guard::AgentSize) {
             break;
         }
         text.push('\n');
@@ -206,9 +212,12 @@ mod tests {
         stopped.stop();
         let endless = "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n";
         assert_eq!(said(&place, None, Some(endless), LONGEST, &stopped), Err("Stopped.".to_owned()));
+        let begun = Instant::now();
         let slow = said(&place, None, Some(endless), Duration::from_secs(1), &Cancel::default());
         assert_eq!(slow, Err("The database didn't answer in 1 s.".to_owned()));
+        assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
     }
+
     /// Another file of this computer can be the one with the passwords of a browser.
     #[test]
     fn an_agent_reaches_no_other_file_through_a_database() {
@@ -358,5 +367,32 @@ mod tests {
         let page = Page { columns: vec!["a".to_owned()], rows: vec![vec!["x".repeat(1_000)]; 500], ..Page::default() };
         let text = rows(&page);
         assert!(text.len() < ALL + CELL * 8 && text.contains("There are more"), "{}", text.len());
+        assert!(text.lines().all(|line| line.chars().count() <= CELL + 1), "a cell is whole");
+    }
+
+    #[test]
+    fn many_tables_are_cut() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let place = Place::File(folder.path().join("shop.db"));
+        std::fs::write(place.whole(), "").expect("an empty file");
+        let parts: Vec<Part> = (0..60).map(|at| Part { sql: format!("CREATE TABLE t{at} (a /* {} */)", "x".repeat(2_000)), begins: 0 }).collect();
+        assert_eq!(Database::open(&place, None, true, || false).expect("a database").run(&parts).wrong, None);
+        let text = said(&place, None, None, LONGEST, &Cancel::default()).expect("the tables");
+        assert!(text.len() < ALL + 5_000 && text.ends_with("Read them from the schema with sql."), "{}", text.len());
+    }
+
+    #[test]
+    fn a_password_is_not_taken_from_an_agent() {
+        let mut hex = HexApp::new(LaunchOptions::default());
+        let host = hex.agent_tools_host();
+        let call = std::thread::spawn(move || read_server(&host, 1, 0, "postgres://shop:word@localhost/shop", None, &Cancel::default()));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !call.is_finished() {
+            assert!(Instant::now() < end, "the call doesn't end");
+            hex.agent_tools_work();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let said = call.join().expect("no panic").expect_err("a refusal");
+        assert!(said.starts_with("Leave the password out") && !said.contains("word@"), "{said}");
     }
 }
