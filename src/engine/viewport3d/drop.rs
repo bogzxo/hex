@@ -224,7 +224,7 @@ impl Viewport3D {
                 _ => false,
             };
             if solids().any(waits) {
-                return Err(format!("The model of {} is still loading", node.name));
+                return Err(format!("{} is still loading", node.name));
             }
             let corners: Vec<_> = solids().map(|id| self.hull_points(id)).filter(|corners| !corners.is_empty()).collect();
             // A lamp or a mark has nothing that could lie on something.

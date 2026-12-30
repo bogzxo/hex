@@ -97,8 +97,7 @@ impl EngineWorkspaceView {
             let _ = send.send(result);
         };
         let started = std::thread::Builder::new().name("hex-art-targets".into()).spawn(work);
-        view.clear_kit();
-        view.clear_shape_tools();
+        view.keep_scene_tool(super::SceneTool::Art);
         view.art = Some(ArtPanel {
             asset: String::new(),
             fit: Fit::Uniform,

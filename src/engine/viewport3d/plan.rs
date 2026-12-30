@@ -319,6 +319,9 @@ impl EngineWorkspaceView {
             return;
         }
         let mode = usize::from(!plan.outline.is_empty());
+        if mode == 0 {
+            view.keep_scene_tool(super::SceneTool::Plan);
+        }
         view.plan = Some(PlanPanel {
             of,
             seen,
@@ -817,6 +820,19 @@ entity House {
         let stage = view.view3d.get_mut().as_ref().unwrap();
         assert!(stage.kit.is_some());
         assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 1));
+
+        let mut blank = Shown::new("scene 3d\nentity NewHouse { FloorPlan3D plan {} }\n");
+        blank.look();
+        let view = blank.view_mut();
+        view.choose(vec![]);
+        view.follow_plan();
+        view.press_3d(Chip::Ruler);
+        assert!(view.view3d.get_mut().as_ref().unwrap().ruler.active);
+        view.choose(vec![0]);
+        view.follow_plan();
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(!stage.ruler.active);
+        assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 0));
     }
 
     #[test]

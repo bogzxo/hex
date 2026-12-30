@@ -240,7 +240,6 @@ impl EngineWorkspaceView {
         }
         view.keep_scene_tool(super::SceneTool::Kit);
         view.kit.get_or_insert_default();
-        view.art = None;
         self.offer(Offers::Kit);
     }
 

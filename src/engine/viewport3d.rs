@@ -521,6 +521,7 @@ pub(super) enum Grasp {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SceneTool {
+    Art,
     Ruler,
     Route,
     Kit,
@@ -1360,20 +1361,25 @@ impl Viewport3D {
 
     /// The box around the active solid, along the world's axes.
     pub(super) fn box_of(&self, id: EntityId) -> Option<Span> {
-        let place = self.scene.world.world_matrix(id)?;
-        match self.solid_kind(id)? {
-            SolidKind::Building { .. } => {
-                let mesh = self.building_mesh(id)?;
-                join(mesh.positions.iter().map(|p| place.transform_point3(Vec3::from(*p))).map(|p| (p, p)))
+        match self.solid_kind(id) {
+            Some(SolidKind::Building { .. }) => {
+                let place = self.scene.world.world_matrix(id)?;
+                let [low, high] = self.library.cooks().lock().ok()?.building_bounds(&self.scene.world, id)?;
+                let half = (high - low) * 0.5;
+                let middle = place.transform_point3((low + high) * 0.5);
+                let turned = place.matrix3;
+                let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
+                Some((middle - reach, middle + reach))
             }
-            SolidKind::Block(block) => {
+            Some(SolidKind::Block(block)) => {
+                let place = self.scene.world.world_matrix(id)?;
                 let half = Vec3::from(block.spec().size) * 0.5;
                 let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
                 let turned = place.matrix3;
                 let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
                 Some((middle - reach, middle + reach))
             }
-            SolidKind::Model(_) => self.stage.extractor.bounds(id),
+            Some(SolidKind::Model(_)) | None => self.stage.extractor.bounds(id),
         }
     }
 
@@ -1420,10 +1426,11 @@ impl Viewport3D {
     fn carries(&self, id: EntityId) -> bool {
         let world = &self.scene.world;
         let use_collider = match self.solid_kind(id) {
-            Some(SolidKind::Building { collision: false }) | None => return false,
+            None => return false,
+            Some(SolidKind::Building { collision: true }) => return true,
             Some(SolidKind::Block(block)) if block.collision => return true,
-            Some(SolidKind::Block(_)) => false,
-            Some(SolidKind::Building { .. } | SolidKind::Model(_)) => true,
+            Some(SolidKind::Building { collision: false } | SolidKind::Block(_)) => false,
+            Some(SolidKind::Model(_)) => true,
         };
         let above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
         above.filter_map(|id| world.entity(id))
@@ -1452,7 +1459,7 @@ impl Viewport3D {
             let family = self.families(&[*index]);
             let span = join(family.iter().filter_map(|id| self.box_of(*id)));
             if span.is_none() && family.iter().any(|id| self.scene.world.get::<Mesh3D>(*id).is_some()) {
-                return Err(format!("The model of {} is still loading", document.entities[*index].name));
+                return Err(format!("{} is still loading", document.entities[*index].name));
             }
             // A lamp or a mark has no size.
             let at = Vec3::from(document.world3(*index).translation);
@@ -1599,6 +1606,9 @@ impl Viewport3D {
     }
 
     fn keep_scene_tool(&mut self, tool: SceneTool) {
+        if tool != SceneTool::Art {
+            self.art = None;
+        }
         if tool != SceneTool::Ruler {
             self.ruler.active = false;
             self.ruler.clear();
