@@ -248,6 +248,7 @@ pub(super) trait PageModel {
     fn panel_revision(&self) -> u64 { 0 }
     /// Scalp points of the selected hair region, with their strands for the preview pose.
     fn region_points(&self) -> Vec<HairRegionPoint> { vec![] }
+    fn shows_region_sample(&self, _place: Vec3, _towards: Vec3) -> bool { false }
     fn selected_region(&self) -> Option<usize> { None }
     fn hair_buttons(&self) -> Option<HairButtons> { None }
     fn toggle_hair_overlay(&mut self, _overlay: HairOverlay) {}

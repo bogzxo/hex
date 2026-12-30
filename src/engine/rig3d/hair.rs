@@ -60,6 +60,13 @@ const HINTS: [(HairHint, &str, &str); 3] = [
 const LENGTH: &str = "region-length";
 const DENSITY: &str = "region-density";
 const REGION_MAPS: [(&str, &str, GuideMap); 3] = [("region-clump", "Clumping", GuideMap::Clump), ("region-wave", "Wave", GuideMap::Wave), ("region-frizz", "Frizz", GuideMap::Frizz)];
+const REGION_FIELDS: [[&str; 2]; 5] = [
+    ["fringe-length", "fringe-density"],
+    ["crown-length", "crown-density"],
+    ["sides-length", "sides-density"],
+    ["nape-length", "nape-density"],
+    ["tail-length", "tail-density"],
+];
 const REGION_NAMES: [&str; 5] = ["Fringe", "Crown", "Sides", "Nape", "Tail"];
 
 fn grouped(number: usize) -> String {
@@ -80,7 +87,7 @@ const LARGER: f32 = 1.2;
 
 const TOOLS: [(HairTool, &str, &str, Icon); 9] = [
     (HairTool::Comb, "Comb", "Turns hair along the drag. Keep length locks the guide lengths.", Icon::HAIR_COMB),
-    (HairTool::Cut, "Cut", "Shortens the guides that cross the brush.", Icon::HAIR_CUT),
+    (HairTool::Cut, "Cut", "Cuts through the hair inside the brush.", Icon::HAIR_CUT),
     (HairTool::Grow, "Grow", "Lengthens the hair along its guide. Hold Ctrl to shorten it gradually.", Icon::HAIR_GROW),
     (HairTool::Thicken, "Thicken", "Increases the density of hair at the roots. Hold Ctrl to thin it.", Icon::HAIR_THICKEN),
     (HairTool::ThinOut, "Thin Out", "Reduces density at the roots. Hold Ctrl to thicken it.", Icon::HAIR_THIN),
@@ -364,31 +371,40 @@ impl HairPage {
             blocks.push(row(UNEVEN_ENDS, "Uneven Ends", self.brush.uneven_ends, DEFAULT_UNEVEN_ENDS, [0.0, 1.0], 0.01, Unit::PERCENT));
         }
         if let Some(open) = &self.open {
-            blocks.push(Block::noted("Regions", "Length  Density"));
-            for region in HairRegion::ALL {
+            let field = |id, name: String, value, high, unit, has_slider| PageRow::new(id, name, Holds::Number {
+                value: f64::from(value),
+                range: [0.0, high],
+                step: 0.05,
+                unit,
+                has_slider,
+                is_whole: false,
+            });
+            let multiple = Unit::times("?", 1.0);
+            let columns = ["Length", "Density"];
+            let highs = [f64::from(LONGEST), f64::from(u8::MAX) / f64::from(DENSE)];
+            let rows = HairRegion::ALL.into_iter().map(|region| {
                 let at = region as usize;
                 let amounts = open.edit.region_amounts(region);
                 let pick = Tool::choice(REGION_PICK[at], region.name(), self.region == Some(region))
                     .with_swatch(Theme::preview_group(at).0).off(amounts.is_none());
-                let values = amounts.map_or_else(|| "—".into(), |(length, density)| format!("{length:.1}×   {density:.1}×"));
-                blocks.push(Block::Tools(vec![pick, Tool::words(values).at_end()]));
-            }
+                let fields = std::array::from_fn(|col| {
+                    let name = format!("{} {}", region.name(), columns[col].to_lowercase());
+                    if let Some((length, density)) = amounts {
+                        field(REGION_FIELDS[at][col], name, [length, density][col], highs[col], multiple, false)
+                    } else {
+                        PageRow::value(name, "?")
+                    }
+                });
+                (pick, fields)
+            }).collect();
+            blocks.push(Block::Fields { title: "Regions".into(), columns, rows });
             if let Some((region, (length, density))) = self.region.and_then(|region| Some((region, open.edit.region_amounts(region)?))) {
-                let field = |id, name, value, high, unit| Block::Row(PageRow::new(id, name, Holds::Number {
-                    value: f64::from(value),
-                    range: [0.0, high],
-                    step: 0.05,
-                    unit,
-                    has_slider: true,
-                    is_whole: false,
-                }));
                 blocks.push(Block::section(region.name()));
-                let multiple = Unit::times("×", 1.0);
-                blocks.push(field(LENGTH, "Length", length, f64::from(LONGEST), multiple));
-                blocks.push(field(DENSITY, "Density", density, f64::from(u8::MAX) / f64::from(DENSE), multiple));
+                blocks.push(Block::Row(field(LENGTH, "Length".into(), length, highs[0], multiple, true)));
+                blocks.push(Block::Row(field(DENSITY, "Density".into(), density, highs[1], multiple, true)));
                 for (id, name, map) in REGION_MAPS {
                     if let Some(value) = open.edit.region_map(region, map) {
-                        blocks.push(field(id, name, value, 1.0, Unit::times("", 1.0)));
+                        blocks.push(Block::Row(field(id, name.into(), value, 1.0, Unit::times("", 1.0), true)));
                     }
                 }
             }
@@ -407,7 +423,7 @@ impl HairPage {
                     HairHint::Clothes => format!("Inside clothing · {count} {guides}"),
                     HairHint::Hairline => format!("Sparse hairline · {count} {guides}"),
                 };
-                blocks.push(Block::Row(PageRow::value(name, "")));
+                blocks.push(Block::words(name));
                 let visibility = if self.shown_hint == Some(index) { "Hide" } else { "Show" };
                 blocks.push(Block::Tools(vec![Tool::new(show, visibility), Tool::new(fix, "Fix")]));
             }
@@ -435,7 +451,7 @@ impl HairPage {
             })));
             blocks.push(Block::Tools(vec![Tool::new(CLEAR_REFERENCE, "Remove")]));
         } else {
-            blocks.push(Block::Row(PageRow::value("Image", "Drop a picture onto the viewport")));
+            blocks.push(Block::quiet("Drop an image onto the viewport"));
         }
         horizon_ui::details::Page { blocks, is_small: true, ..horizon_ui::details::Page::new(self.file.as_str(), self.title(), self.file.as_str()) }
     }
@@ -780,7 +796,12 @@ impl HairPage {
             if across.length_squared() > 1.0e-8 {
                 held.direction = across.normalize();
             }
-            self.revision += u64::from(open.edit.stroke_with_reverse(held.tool, &self.brush, held.last, over.place, held.reverse));
+            let changed = if held.tool == HairTool::Cut {
+                open.edit.cut_through(&self.brush, held.last, over.place, held.ahead)
+            } else {
+                open.edit.stroke_with_reverse(held.tool, &self.brush, held.last, over.place, held.reverse)
+            };
+            self.revision += u64::from(changed);
         }
         (held.last, held.root) = (over.place, over.root);
     }
@@ -791,18 +812,25 @@ impl HairPage {
         let (x, y) = ahead.any_orthonormal_pair();
         let ink = if self.held.as_ref().map_or(self.tool, |held| held.tool) == HairTool::Cut { theme.danger } else { theme.accent };
         let at = |place: Vec3, is_mirrored| pose.transform_point3(if is_mirrored { place.with_x(-place.x) } else { place });
-        let ring = |is_mirrored| {
-            let places = (0..48).map(|step| {
-                let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
-                let place = middle + (x * cos + y * sin) * self.brush.radius;
-                at(place, is_mirrored)
-            }).collect();
-            Shape::new(Form::Line { places, is_closed: true }).lined(if is_mirrored { 1.0 } else { 2.0 }, ink)
+        let ring_point = |step: usize, mirrored| {
+            let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
+            let ring = middle + (x * cos + y * sin) * self.brush.radius;
+            // Both rings face the viewport. Only the cursor's center is reflected.
+            let center = if mirrored { middle.with_x(-middle.x) } else { middle };
+            pose.transform_point3(center + ring - middle)
         };
-        let mut shapes = Vec::with_capacity(if self.brush.is_mirrored { 4 } else { 2 });
+        let mirrored_middle = middle.with_x(-middle.x);
+        let mirrors = self.brush.is_mirrored && (mirrored_middle - middle).cross(ahead).length() > self.brush.radius * 0.3;
+        let places = (0..48).map(|step| ring_point(step, false)).collect();
+        let mut shapes = vec![Shape::new(Form::Line { places, is_closed: true }).lined(2.0, ink)];
+        if mirrors {
+            for start in (0..48).step_by(6) {
+                let places = (start..=start + 3).map(|step| ring_point(step, true)).collect();
+                shapes.push(Shape::new(Form::Line { places, is_closed: false }).lined(1.3, ink));
+            }
+        }
         let direction = self.held.as_ref().map(|held| held.direction).filter(|way| *way != Vec3::ZERO);
-        for mirrored in [false, true].into_iter().take(if self.brush.is_mirrored { 2 } else { 1 }) {
-            shapes.push(ring(mirrored));
+        for mirrored in [false, true].into_iter().take(if mirrors { 2 } else { 1 }) {
             if let Some(way) = direction {
                 let radius = self.brush.radius;
                 let from = middle - way * (radius * 0.16);
@@ -1086,11 +1114,22 @@ impl PageModel for HairPage {
                     self.use_hint(&id);
                 }
             }
-            Said::Details(DetailsEvent::Entered(id) | DetailsEvent::Left(id)) if id == LENGTH || id == DENSITY || REGION_MAPS.iter().any(|(known, ..)| *known == id) => self.finish_number(true),
+            Said::Details(DetailsEvent::Entered(id) | DetailsEvent::Left(id))
+                if id == LENGTH || id == DENSITY || REGION_FIELDS.iter().flatten().any(|known| *known == id)
+                    || REGION_MAPS.iter().any(|(known, ..)| *known == id) =>
+            {
+                self.finish_number(true);
+            }
             Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
             Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
             Said::Details(DetailsEvent::Number(id, value)) => {
-                if let Some((id, name, map)) = REGION_MAPS.into_iter().find(|(known, ..)| *known == id) {
+                let field = REGION_FIELDS.iter().enumerate().find_map(|(region, fields)| {
+                    fields.iter().position(|known| *known == id).map(|column| (HairRegion::ALL[region], column))
+                });
+                if let Some((region, column)) = field {
+                    self.choose_region(region);
+                    self.adjust_region((column == 0).then_some(value as f32), (column == 1).then_some(value as f32));
+                } else if let Some((id, name, map)) = REGION_MAPS.into_iter().find(|(known, ..)| *known == id) {
                     if let Some(region) = self.begin_region_number(id, name) && let Some(open) = &mut self.open {
                         self.revision += u64::from(open.edit.set_region_map(region, map, value as f32));
                     }
@@ -1229,7 +1268,8 @@ impl PageModel for HairPage {
             (self.is_back, self.reads, self.wrong, self.over) = (!redo && self.aside.is_some(), None, None, None);
             self.shows_saved = false;
         }
-        self.say(if redo { "Redo" } else { "Undo" }, false);
+        self.said = None;
+        self.revision += 1;
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -1520,6 +1560,10 @@ impl PageModel for HairPage {
 
     fn region_points(&self) -> Vec<HairRegionPoint> {
         self.region.map_or_else(Vec::new, |region| self.visible_guides(Some(region)))
+    }
+
+    fn shows_region_sample(&self, place: Vec3, towards: Vec3) -> bool {
+        self.open.as_ref().is_some_and(|open| open.edit.shows_region_sample(place, towards))
     }
 
     fn selected_region(&self) -> Option<usize> { self.region.filter(|_| !self.hides_regions).map(|region| region as usize) }

@@ -1054,6 +1054,9 @@ fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
     std::fs::write(folder.0.join("models/giant.groom"), groom).unwrap();
     let (mut tab, _) = tab(&folder);
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    // The next tick places the toolbar in the painted window before it receives a click.
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let [rig, hair, outfit] = [Page::Rig, Page::Hair, Page::Outfit].map(|page| tab.desk.button(Want::Page(page)));
     assert!(rig.x < hair.x && hair.x < outfit.x);
     for down in [true, false] {

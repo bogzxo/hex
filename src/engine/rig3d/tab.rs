@@ -2,6 +2,7 @@
 //! What there is to edit is in [`RigEditor`] for the page Rig, and in a [`PageModel`](super::page::PageModel) for each of the others.
 
 use std::cell::{RefCell, RefMut};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use horizon::assets3d::AssetPath;
 use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D, worn};
 use horizon::graphics::Card;
 use horizon::nature::Weather;
+use horizon::render3d::hair::HairRegion;
 use horizon::render3d::{Pick3D, PickAnswer, PickTicket, Stats3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
@@ -387,42 +389,53 @@ impl RigTab {
         })
     }
 
-    fn hair_region(&self, page: &dyn PageModel, view: Rect) -> Vec<Shape> {
-        let Some(region) = page.selected_region() else { return vec![] };
+    fn paint_hair_region(&self, ctx: &mut Paint<'_>, page: &dyn PageModel, view: Rect) -> Option<(Vec2, String)> {
+        let region = page.selected_region()?;
         let (edge, fill) = horizon_ui::Theme::preview_group(region);
         let sight = self.stage.sight(view);
         let camera = &self.stage.camera;
-        let mut sides = [Vec::new(), Vec::new()];
-        for root in page.region_points() {
-            let Some(pose) = self.stage.extractor.strand_pose_of(self.figure, root.strand) else { continue };
-            let place = pose.transform_point3(root.place);
-            let normal = pose.transform_vector3(root.normal);
+        // The union of nearby visible samples follows the hair without bridging the face or independent locks.
+        const STEP: f32 = 6.0;
+        const SIDES: [((i32, i32), (f32, f32), (f32, f32)); 4] = [
+            ((-1, 0), (0.0, 0.0), (0.0, STEP)),
+            ((1, 0), (STEP, 0.0), (STEP, STEP)),
+            ((0, -1), (0.0, 0.0), (STEP, 0.0)),
+            ((0, 1), (0.0, STEP), (STEP, STEP)),
+        ];
+        let mut cells = BTreeSet::new();
+        let mut top: Option<Vec2> = None;
+        for sample in page.region_points() {
+            let Some(pose) = self.stage.extractor.strand_pose_of(self.figure, sample.strand) else { continue };
+            let place = pose.transform_point3(sample.place);
             let towards = if camera.is_orthographic { -camera.ahead() } else { camera.position - place };
-            if normal.dot(towards) > 0.0
-                && let Some(screen) = sight.on_screen(place)
-            {
-                sides[usize::from(root.separate_side)].push((screen, place));
+            if !page.shows_region_sample(sample.place, pose.inverse().transform_vector3(towards)) {
+                continue;
+            }
+            let Some(screen) = sight.on_screen(place).filter(|screen| view.contains(*screen)) else { continue };
+            if top.is_none_or(|top| screen.y < top.y) {
+                top = Some(screen);
+            }
+            let center = ((screen.x / STEP).floor() as i32, (screen.y / STEP).floor() as i32);
+            for y in -2i32..=2 {
+                for x in -2i32..=2 {
+                    if x.abs() + y.abs() <= 3 {
+                        cells.insert((center.0 + x, center.1 + y));
+                    }
+                }
             }
         }
-        let chain = |points: &mut dyn Iterator<Item = &(Vec2, Vec3)>| {
-            let mut side: Vec<(Vec2, Vec3)> = vec![];
-            for &(screen, world) in points {
-                while let [.., (before, _), (end, _)] = side.as_slice() {
-                    if (*end - *before).perp_dot(screen - *end) > 0.0 {
-                        break;
+        ctx.canvas.clipped(view, |canvas| {
+            for &(x, y) in &cells {
+                let at = vec2(x as f32, y as f32) * STEP;
+                canvas.fill_rect(Rect::from_min_size(at, Vec2::splat(STEP)), fill);
+                for ((dx, dy), (from_x, from_y), (to_x, to_y)) in SIDES {
+                    if !cells.contains(&(x + dx, y + dy)) {
+                        canvas.line(at + vec2(from_x, from_y), at + vec2(to_x, to_y), 1.5, edge);
                     }
-                    side.pop();
                 }
-                side.push((screen, world));
             }
-            side.pop();
-            side.into_iter().map(|(_, place)| place)
-        };
-        sides.into_iter().filter_map(|mut points| {
-            points.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
-            let places: Vec<_> = chain(&mut points.iter()).chain(chain(&mut points.iter().rev())).collect();
-            (places.len() >= 3).then(|| Shape::new(Form::Area(places)).filled(fill).lined(1.5, edge))
-        }).collect()
+        });
+        Some((top? + vec2(0.0, -12.0), HairRegion::ALL[region].name().to_owned()))
     }
 
     fn strand_of(&self, hit: &Pick3D) -> Option<StrandLook> {
@@ -1464,7 +1477,8 @@ impl FileEditor for RigTab {
                     }).collect();
                     (places.len() >= 2).then(|| Shape::new(Form::Line { places, is_closed: false }).lined(1.0, ctx.theme.accent))
                 });
-                overlay.shapes = self.hair_region(&*page, view).into_iter().chain(guides).chain(line).chain(tie).chain(handles).chain(hints)
+                overlay.note = self.paint_hair_region(ctx, &*page, view);
+                overlay.shapes = guides.chain(line).chain(tie).chain(handles).chain(hints)
                     .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();
@@ -1473,7 +1487,7 @@ impl FileEditor for RigTab {
                     let side = if point.x < view.center().x { -1.0 } else { 1.0 };
                     point + Vec2::X * side * 100.0
                 });
-                overlay.note = pointer.zip(page.note());
+                overlay.note = pointer.zip(page.note()).or(overlay.note);
             }
             if let Some(stats) = page.viewport_stats() {
                 overlay.plates.push(Plate::new(PlateCorner::BottomRight).line(stats));
