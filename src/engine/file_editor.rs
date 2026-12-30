@@ -11,9 +11,11 @@ use horizon::Frame;
 use horizon::graphics::Card;
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Phase};
-use horizon_ui::{EventCtx, Paint};
+use horizon_ui::{Cursor, EventCtx, Paint};
 
 use super::library3d::Library3D;
+use super::project_names::Index;
+use super::rig3d::{Swap, Wearer};
 use super::{EngineWorkspaceView, Regions};
 
 /// What such an editor has to know. It has the whole room between the toolbar and the assets.
@@ -22,30 +24,52 @@ pub(super) trait FileEditor {
     fn path(&self) -> &Path;
     /// Whether it has changes that its file doesn't have.
     fn is_unsaved(&self) -> bool;
-    /// The file that they go to. It lies beside a model for its rig.
-    fn file(&self) -> PathBuf {
-        self.path().to_owned()
+    /// The files that they go to. One lies beside a model for its rig.
+    fn files(&self) -> Vec<PathBuf> {
+        vec![self.path().to_owned()]
     }
-    /// Writes them, and comes back when they are in the file, or without having written anything when it [`asks`](Self::asks).
+    /// Whether there are some for this file, one of [`files`](Self::files).
+    fn has_changes_for(&self, _file: &Path) -> bool {
+        self.is_unsaved()
+    }
+    /// Writes them, and comes back when they are in the files. What it [`asks`](Self::asks) about isn't written.
     fn save(&mut self) -> Result<(), String>;
-    /// Whether somebody has to decide which one counts, since another program wrote or deleted the file and there are changes
-    /// here that it doesn't have. It is said once, and again by each try to save.
-    fn asks(&mut self) -> bool {
-        false
+    /// The files about which somebody has to decide which one counts, since another program wrote or deleted them and there are
+    /// changes here that they don't have. It is said once, and again by each try to save.
+    fn asks(&mut self) -> Vec<PathBuf> {
+        vec![]
     }
     /// Writes what is here over what another program left in the file.
-    fn keep_mine(&mut self) -> Result<(), String> {
+    fn keep_mine(&mut self, _file: &Path) -> Result<(), String> {
         self.save()
     }
     /// Goes on with what the file has now. One step back brings the changes made here again.
-    fn take_other(&mut self) -> Result<(), String> {
+    fn take_other(&mut self, _file: &Path) -> Result<(), String> {
         Err("This editor can't open another file".into())
     }
     /// Writes what is here into another file, and goes on with what its own has now.
-    fn save_as(&mut self, _target: &Path) -> Result<(), String> {
+    fn save_as(&mut self, _file: &Path, _target: &Path) -> Result<(), String> {
         Err("This editor only writes its own file".into())
     }
     fn history(&mut self, redo: bool);
+    /// What the files of the project name, such as its materials. It is told again with every tick.
+    fn learn(&mut self, _names: &Index) {}
+    /// The selected entity of the scene behind it, if that has the file of the editor as its model, with every tick. What comes back is
+    /// written into that entity.
+    fn stands_for(&mut self, _wearer: Option<&Wearer>) -> Option<Swap> {
+        None
+    }
+    /// Whether somebody types in it, so that a letter is none of a shortcut.
+    fn accepts_text(&self) -> bool {
+        false
+    }
+    /// Whether Tab goes to its next control.
+    fn wants_tab(&self) -> bool {
+        false
+    }
+    fn cursor(&self) -> Option<Cursor> {
+        None
+    }
     /// These files of the project were written, came or went, or any of them if there are none.
     fn files_changed(&mut self, files: &[PathBuf]);
     /// Whether the window of Hex has the keyboard. Nothing needs to move behind another one.
@@ -82,6 +106,18 @@ impl FileEditors {
     /// Shows the scene again. The editor stays open with all it has.
     pub fn go_behind(&mut self) {
         self.behind.extend(self.front.take());
+    }
+
+    pub fn accepts_text(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.accepts_text())
+    }
+
+    pub fn wants_tab(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.wants_tab())
+    }
+
+    pub fn cursor(&self) -> Option<Cursor> {
+        self.front.borrow().as_ref()?.cursor()
     }
 
     /// Brings the editor of a file to the front, and makes one if there is none yet.
@@ -140,17 +176,20 @@ impl FileEditors {
     pub fn is_unsaved(&self, path: &Path) -> bool {
         let front = self.front.borrow();
         let mut all = front.iter().chain(&self.behind);
-        all.any(|editor| editor.is_unsaved() && (editor.path() == path || editor.file() == path))
+        all.any(|editor| {
+            let is_its_file = || editor.files().iter().any(|file| file == path) && editor.has_changes_for(path);
+            editor.is_unsaved() && (editor.path() == path || is_its_file())
+        })
     }
 
     /// The editor whose changes go to `file`.
     pub fn of_file(&mut self, file: &Path) -> Option<&mut Box<dyn FileEditor>> {
-        self.all().find(|editor| editor.file() == file)
+        self.all().find(|editor| editor.files().iter().any(|own| own == file))
     }
 
     /// The files about which somebody has to be asked now, see [`FileEditor::asks`].
     pub fn questions(&mut self) -> Vec<PathBuf> {
-        self.all().filter_map(|editor| editor.asks().then(|| editor.file())).collect()
+        self.all().flat_map(|editor| editor.asks()).collect()
     }
 
     /// Saves the one in front. `None` when the scene is.
@@ -235,8 +274,16 @@ impl EngineWorkspaceView {
 
     pub(super) fn tick_in_front(&mut self, ctx: &mut EventCtx, dt: f32) {
         let mut says = self.tick_models(ctx);
+        let wearer = self.wearer();
+        let mut swap = None;
         if let Some(front) = self.editors.front.get_mut() {
+            front.learn(&self.names.index);
+            swap = front.stands_for(wearer.as_ref().map(|(_, wearer)| wearer));
             says.extend(front.tick(ctx, dt));
+        }
+        if let Some((swap, (id, _))) = swap.zip(wearer) {
+            self.write_wearer(id, &swap);
+            ctx.redraw();
         }
         for text in says {
             self.push_console(text, true);

@@ -21,7 +21,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
-use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
+use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_fences};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
@@ -52,6 +52,7 @@ use super::grass3d::{self, Brush, MapAsked, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
+use super::project_names::Looks;
 use horizon_ui::look::{parts, text};
 use super::sculpt3d;
 use super::plates::Plates;
@@ -658,6 +659,8 @@ pub(super) struct Viewport3D {
     kept: HashMap<PathBuf, Kept>,
     /// The presets that the shown scene knows.
     presets: Option<Presets>,
+    /// The material files that the scene knows.
+    looks: Option<Looks>,
     /// Whatever is held here, the stage knows that something is.
     hold: Option<(Hold, Vec2)>,
     pick: Option<PickTicket>,
@@ -733,6 +736,7 @@ impl Viewport3D {
             sculpted: false,
             kept: HashMap::new(),
             presets: None,
+            looks: None,
             hold: None,
             pick: None,
             picks_also: false,
@@ -884,13 +888,22 @@ impl Viewport3D {
         self.presets = Some(presets.clone());
     }
 
+    /// Lets the scene know the material files and the garments of the project.
+    fn give_looks(&mut self, looks: &Looks) {
+        if self.looks.as_ref().is_some_and(|known| known.is(looks)) {
+            return;
+        }
+        looks.provide(&mut self.scene.world);
+        self.looks = Some(looks.clone());
+    }
+
     /// Goes to another document of the same project, and keeps what there is of the one before.
     fn turn_to(&mut self, path: &Path) {
         if self.path == path {
             return;
         }
         self.leave_chunks();
-        self.presets = None;
+        (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
         self.scene.follow(&BTreeMap::new(), None);
@@ -937,7 +950,7 @@ impl Viewport3D {
         game: Option<&LivePoses>,
         chosen: Vec<usize>,
         painting: bool,
-        tried: Option<(usize, &EnvironmentPreset3D)>,
+        tried: Option<(usize, &FieldSet3D)>,
         area: Rect,
         card: Option<&Card>,
         frame: &mut Frame,
@@ -1711,6 +1724,7 @@ impl EngineWorkspaceView {
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         view.give_presets(&self.names.index.presets, |path| self.reference(path));
+        view.give_looks(&self.names.index.looks);
         let painting = self.chosen_to_paint().is_some();
         let tried = self.preset_to_try().map(|(index, preset)| (index, &preset.values));
         view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, tried, area, card, frame);

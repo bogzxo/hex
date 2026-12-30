@@ -11,6 +11,7 @@ use std::rc::Rc;
 use glam::Vec2;
 use horizon::assets3d::thumbnails::{ModelThumbnail, ModelThumbnails};
 use horizon::bridge::Metrics;
+use horizon::hidl::documents::PresetKind;
 use horizon_input::Modifiers;
 use horizon_ui::lists::CardLayout;
 use horizon_ui::log_view::LogFeed;
@@ -81,6 +82,10 @@ pub(super) enum Category {
     Scripts,
     /// Presets of the environment.
     Environments,
+    /// Material files.
+    Materials,
+    /// Clothes.
+    Garments,
     Sprites,
     Audio,
     Tilemaps,
@@ -92,12 +97,14 @@ pub(super) enum Category {
 }
 
 impl Category {
-    const ALL: [(Self, &str); 11] = [
+    const ALL: [(Self, &str); 13] = [
         (Self::All, "All types"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
         (Self::Scripts, "Scripts"),
         (Self::Environments, "Environments"),
+        (Self::Materials, "Materials"),
+        (Self::Garments, "Garments"),
         (Self::Sprites, "Sprites"),
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
@@ -120,6 +127,12 @@ impl Category {
         }
         if file.ends_with(super::presets3d::ENDING) {
             return Some(Self::Environments);
+        }
+        if file.ends_with(PresetKind::Material.ending()) {
+            return Some(Self::Materials);
+        }
+        if file.ends_with(".garment.hor") {
+            return Some(Self::Garments);
         }
         match file.rsplit_once('.')?.1 {
             "hor" => Some(Self::Scripts),

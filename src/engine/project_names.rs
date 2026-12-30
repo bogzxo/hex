@@ -18,7 +18,39 @@ use super::assets_dock::Category;
 use super::document::{Document, Field, FileChange, script_enums, unquote};
 use super::prefabs;
 use super::presets3d::Presets;
+use horizon::components3d::{Garments3D, Materials3D};
+use horizon::scene::World;
 use super::tags::{self, TAGS};
+
+/// The texts of the material files and the garments of a project, and what the engine reads in them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Looks(Arc<BTreeMap<String, String>>, Arc<(Materials3D, Garments3D)>);
+
+impl Looks {
+    fn new(texts: BTreeMap<String, String>) -> Self {
+        let places: Vec<_> = texts.keys().cloned().collect();
+        // What is wrong in one is told where it is opened.
+        let read = |path: &str| texts.get(path).cloned().ok_or_else(|| format!("File not found: {path}"));
+        let read = (Materials3D::load(&places, read).0, Garments3D::load(&places, read).0);
+        Self(Arc::new(texts), Arc::new(read))
+    }
+
+    /// The files as they are written, by their places in the project.
+    pub fn texts(&self) -> &BTreeMap<String, String> {
+        &self.0
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.1, &other.1)
+    }
+
+    /// Lets a scene know them.
+    pub fn provide(&self, world: &mut World) {
+        let (materials, garments) = &*self.1;
+        materials.clone().provide(world);
+        garments.clone().provide(world);
+    }
+}
 
 /// A file larger than this names nothing that is looked for.
 const LARGEST: usize = 4 << 20;
@@ -77,6 +109,8 @@ pub(super) struct Index {
     pub rules: Vec<Rule>,
     pub files: BTreeMap<PathBuf, Arc<FileNames>>,
     pub presets: Presets,
+    /// The material files and the garments, by their places in the project.
+    pub looks: Looks,
     stamps: HashMap<PathBuf, Stamp>,
     /// What the scripts declared when the scenes were read with them.
     declared: Arc<(Declared, BTreeMap<String, gameplay::Place>)>,
@@ -144,6 +178,11 @@ impl Index {
         let presets = Presets::of_files(files.iter().filter(is_preset).filter_map(read).collect());
         // The tab that shows them is built again only for others.
         new.presets = if presets.is_like(&self.presets) { self.presets.clone() } else { presets };
+
+        let is_look = |path: &&PathBuf| matches!(Category::path(path), Some(Category::Materials | Category::Garments));
+        let place = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let texts: BTreeMap<_, _> = files.iter().filter(is_look).filter_map(read).map(|(path, text)| (place(&path), text)).collect();
+        new.looks = if texts == *self.looks.0 { self.looks.clone() } else { Looks::new(texts) };
 
         let (mut declared, mut types) = (Declared::default(), BTreeMap::new());
         let is_script = |path: &Path| Category::path(path) == Some(Category::Scripts);

@@ -440,6 +440,12 @@ impl EngineWorkspaceView {
         if &*property.key == "preset" && self.is_field_of(id, property, environment3d::VOLUME) {
             return Some((Category::Environments, "an environment preset"));
         }
+        if matches!(&*property.key, "material" | "layer.material") && self.is_field_of(id, property, "Material3D") {
+            return Some((Category::Materials, "a material"));
+        }
+        if &*property.key == "garment" && self.is_field_of(id, property, "Garment3D") {
+            return Some((Category::Garments, "a garment"));
+        }
         if &*property.key == "scene" && self.is_field_of(id, property, cells::AREA) {
             return Some((Category::Scenes, "a scene"));
         }

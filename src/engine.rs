@@ -1054,7 +1054,7 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments]);
+        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments, Category::Materials, Category::Garments]);
         assets.extend(beside);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
@@ -1169,7 +1169,7 @@ impl EngineWorkspaceView {
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
         self.is_behind = true;
-        if Category::path(path) == Some(Category::Environments) {
+        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments)) {
             self.names.forget();
         }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
@@ -2620,12 +2620,12 @@ impl Widget for EngineWorkspaceView {
         true
     }
     fn accepts_text(&self) -> bool {
-        self.edit.is_some() || self.children.accepts_text()
+        self.edit.is_some() || self.children.accepts_text() || self.editors.accepts_text()
     }
     fn wants_tab(&self) -> bool {
         // One of several numbers, where it goes to the next.
         let is_typed = self.edit.as_ref().is_some_and(|editor| editor.axis.is_some());
-        is_typed || self.children.have_keyboard()
+        is_typed || self.children.have_keyboard() || self.editors.wants_tab()
     }
     fn accepts_scroll(&self) -> bool {
         true
@@ -2749,7 +2749,7 @@ impl Widget for EngineWorkspaceView {
         if self.edit.is_some() && self.typed.get().is_some_and(|typed| typed.field.contains(point)) {
             return Some(Cursor::Text);
         }
-        if let Some(cursor) = self.children.cursor() {
+        if let Some(cursor) = self.children.cursor().or_else(|| self.editors.cursor()) {
             return Some(cursor);
         }
         match self.drag {

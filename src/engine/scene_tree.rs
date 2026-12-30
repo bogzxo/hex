@@ -67,6 +67,8 @@ const SIGNS: &[(&str, Icon)] = &[
     ("Joint3D", Icon::JOINT),
     ("Ragdoll3D", Icon::PERSON),
     ("Hair3D", Icon::PERSON),
+    ("Outfit3D", Icon::PERSON),
+    ("Garment3D", Icon::PERSON),
     ("SoftMotion3D", Icon::PERSON),
     ("BoneAttachment3D", Icon::JOINT),
     ("Collider3D", Icon::COLLIDER),

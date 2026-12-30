@@ -548,7 +548,7 @@ impl EngineWorkspaceView {
 
     /// Whether a file belongs to what the names are read from.
     pub(super) fn has_names(path: &std::path::Path) -> bool {
-        matches!(Category::path(path), Some(Category::Scenes | Category::Prefabs | Category::Scripts | Category::Environments))
+        matches!(Category::path(path), Some(Category::Scenes | Category::Prefabs | Category::Scripts | Category::Environments | Category::Materials | Category::Garments))
     }
 }
 

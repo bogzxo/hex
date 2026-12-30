@@ -325,6 +325,12 @@ impl<'a> Index<'a> {
                 Kind::Asset if file.path.to_ascii_lowercase().ends_with(".environment.hor") => {
                     index.name(format!("environments.{}", normal(stem)), file);
                 }
+                Kind::Asset if file.path.to_ascii_lowercase().ends_with(".material.hor") => {
+                    index.name(format!("materials.{}", normal(stem)), file);
+                }
+                Kind::Asset if file.path.to_ascii_lowercase().ends_with(".garment.hor") => {
+                    index.name(format!("garments.{}", normal(stem)), file);
+                }
                 _ => {}
             }
         }
@@ -397,7 +403,10 @@ impl<'a> Index<'a> {
 /// The 3D components whose files are cooked, and the fields that name them. Whatever is named anywhere else is read as
 /// it is.
 const COOKED: [&str; 5] = ["Mesh3D", "Material3D", "ParticleEmitter3D", "TerrainLayer3D", "PlantKind3D"];
-const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
+const COOKED_FIELDS: [&str; 6] = ["asset", "model", "base_color_map", "normal_map", "orm_map", "emissive_map"];
+/// The groups of a `Material3D` with textures, and the fields in them that name one. The material files are read as they are.
+const COOKED_GROUPS: [&str; 3] = ["maps", "detail", "layer"];
+const COOKED_TEXTURES: [&str; 9] = ["base_color", "normal", "roughness", "metallic", "occlusion", "height", "emissive", "orm", "mask"];
 
 /// The field that names a folder in place of a file: what was changed by hand about a `Landscape3D`.
 const FOLDER_FIELD: &str = "edits";
@@ -430,7 +439,21 @@ fn references<'a>(
         match token {
             Token::Mark('{') => {
                 let mut is_cooked = false;
-                if let (Some(Token::Name(kind)), Some(Token::Name(name))) = (before(2), before(1)) {
+                if let (Some(Token::Name(group)), Some(Token::Mark(':'))) = (before(2), before(1)) {
+                    is_cooked = open.last() == Some(&true) && COOKED_GROUPS.contains(&&**group);
+                } else if let [Token::Name(word), Token::Name(_)] = &tokens[..tokens.len().min(2)]
+                    && word == "material"
+                    && open.is_empty()
+                {
+                    // A material file has the fields of a `Material3D`.
+                    is_cooked = true;
+                } else if let [Token::Name(word), Token::Name(name)] = &tokens[..tokens.len().min(2)]
+                    && word == "let"
+                    && name == "garment"
+                    && open.is_empty()
+                {
+                    is_cooked = true;
+                } else if let (Some(Token::Name(kind)), Some(Token::Name(name))) = (before(2), before(1)) {
                     is_cooked = COOKED.contains(&&**kind);
                     let asker = if is_cooked { Asker::Cooked } else { Asker::Game };
                     let known = components.entry(name.clone()).or_insert_with(|| asker.clone());
@@ -452,10 +475,14 @@ fn references<'a>(
                 }
                 let way = match (before(2), before(1)) {
                     (Some(Token::Name(field)), Some(Token::Mark(':'))) if in_3d => match field.rsplit_once('.') {
-                        None if open.last() == Some(&true) && COOKED_FIELDS.contains(&&**field) => Way::Cooked,
+                        None if open.last() == Some(&true) && [&COOKED_FIELDS[..], &COOKED_TEXTURES].concat().contains(&&**field) => Way::Cooked,
                         Some((path, last)) if COOKED_FIELDS.contains(&last) => {
                             Way::Of(path.rsplit('.').next().unwrap_or(path).to_owned())
                         }
+                        Some((path, last)) if COOKED_TEXTURES.contains(&last) => match path.rsplit_once('.') {
+                            Some((of, group)) if COOKED_GROUPS.contains(&group) => Way::Of(of.rsplit('.').next().unwrap_or(of).to_owned()),
+                            _ => Way::Other,
+                        },
                         _ => Way::Other,
                     },
                     _ => Way::Other,
@@ -688,7 +715,8 @@ pub(crate) fn plan(
             }
             continue;
         }
-        let in_3d = matches!(file.kind, Kind::Scene | Kind::Prefab) && is_3d_document(source.as_bytes());
+        let is_look = [".material.hor", ".garment.hor"].iter().any(|end| file.path.to_ascii_lowercase().ends_with(end));
+        let in_3d = is_look || matches!(file.kind, Kind::Scene | Kind::Prefab) && is_3d_document(source.as_bytes());
         for (next, way) in references(&index, &file.path, &source, in_3d, &mut components) {
             match way {
                 Way::Cooked => found.ask(next, Asker::Cooked),
@@ -1032,9 +1060,9 @@ entity Chair { Mesh3D mesh { asset: "models/room.gltf#Chair" } }
             (
                 "Main.scene.hor",
                 r#"scene 3d
-entity Room { Mesh3D mesh { asset: "m/room.gltf#Chair" }, Material3D paint { base_color_map: "m/paint.png" } }
+entity Room { Mesh3D mesh { asset: "m/room.gltf#Chair" }, Material3D paint { maps: { base_color: "m/paint.png" } } }
 entity Kept { Mesh3D mesh { asset: "kept/box.obj" } }
-entity Table : prefabs.table { mesh.asset: "m/round.obj", paint.base_color_map: "m/red.png", door.asset: "m/door.obj" }
+entity Table : prefabs.table { mesh.asset: "m/round.obj", paint.maps.base_color: "m/red.png", door.asset: "m/door.obj" }
 entity Broken { Mesh3D mesh { asset: "m/broken.gltf" } }
 entity Swap { Swapper swap { asset: "m/swap.obj" }, Mesh3D mesh { asset: "m/swap.obj" } }
 "#,
@@ -1163,6 +1191,56 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, Mesh3D mesh { asset: "m/swap
             assert!(plan.kept.contains(path), "{path}");
         }
         assert!(!plan.kept.contains("environments/noon.environment.hor"));
+    }
+
+    /// A material file is read by the game, and its textures are cooked, also those of what it builds on and of its layer.
+    #[test]
+    fn material_files_ship_with_their_textures() {
+        let plan = planned("materials", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            (
+                "Main.scene.hor",
+                "scene 3d\nentity Wall { PrototypeBlock3D block { }, Material3D paint { material: \"materials/wet.material.hor\", maps: { normal: \"m/n.png\" } } }\n",
+            ),
+            ("Rain.hor", "behaviour Rain { on ready { me.paint.material = materials.dry; } }"),
+            ("materials/wet.material.hor", "material Wet: materials.brick { layer: { material: \"materials/moss.material.hor\", mask: \"m/mask.png\" } }"),
+            ("materials/brick.material.hor", "material Brick { maps: { base_color: \"m/brick.png\" } }"),
+            ("materials/moss.material.hor", "material Moss { maps: { height: \"m/moss.png\" } }"),
+            ("materials/dry.material.hor", "material Dry { }"),
+            ("materials/steel.material.hor", "material Steel { }"),
+            ("m/n.png", ""),
+            ("m/mask.png", ""),
+            ("m/brick.png", ""),
+            ("m/moss.png", ""),
+        ]);
+        for path in ["wet", "brick", "moss", "dry"].map(|name| format!("materials/{name}.material.hor")) {
+            assert!(plan.kept.contains(&path), "{path}");
+        }
+        for path in ["m/n.png", "m/mask.png", "m/brick.png", "m/moss.png"] {
+            assert!(plan.kept.contains(path), "{path}");
+        }
+        assert!(!plan.kept.contains("materials/steel.material.hor"));
+    }
+
+    /// The model of a garment is cooked and its fabric is read, also for one that only a script names.
+    #[test]
+    fn garments_ship_with_their_models_and_fabrics() {
+        let plan = planned("garments", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            ("Main.scene.hor", "scene 3d\nentity Ada { Garment3D top { garment: \"clothes/shirt.garment.hor\" }, Outfit3D outfit { } }\n"),
+            ("Dresser.hor", "behaviour Dresser { on ready { me.outfit.wear(garments.coat); } }"),
+            ("clothes/shirt.garment.hor", "let garment = { slot: \"top\", model: \"clothes/shirt.glb\", fabric: \"materials/wool.material.hor\" };"),
+            ("clothes/coat.garment.hor", "let garment = { slot: \"outer\", model: \"clothes/coat.obj\" };"),
+            ("clothes/hat.garment.hor", "let garment = { slot: \"hat\", model: \"clothes/hat.obj\" };"),
+            ("materials/wool.material.hor", "material Wool { }"),
+            ("clothes/shirt.glb", ""),
+            ("clothes/coat.obj", ""),
+            ("clothes/hat.obj", ""),
+        ]);
+        for path in ["clothes/shirt.garment.hor", "clothes/coat.garment.hor", "clothes/shirt.glb", "clothes/coat.obj", "materials/wool.material.hor"] {
+            assert!(plan.kept.contains(path), "{path}");
+        }
+        assert!(!plan.kept.contains("clothes/hat.garment.hor") && !plan.kept.contains("clothes/hat.obj"));
     }
 
     #[test]

@@ -980,7 +980,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-pub(super) const SEVERAL: [&str; 3] = ["Material3D", "TerrainLayer3D", "PlantKind3D"];
+pub(super) const SEVERAL: [&str; 4] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -2271,19 +2271,19 @@ impl Document {
         Ok(free.iter().filter_map(|path| self.at_path(path)).collect())
     }
 
-    /// Gives an entity a material with these maps, or changes the first one it has. One of a block lies in metres.
+    /// Gives an entity a material with these maps, or changes the first one it has. One of a block lies in meters.
     pub fn cover(&mut self, index: usize, maps: &[(&str, String)], block: bool) -> Result<(), String> {
         let has = self.entities[index].components.iter().position(|component| component.kind == "Material3D");
         let Some(component) = has else {
-            let whole = if block { Some(("triplanar", "true")) } else { None };
+            let whole = if block { Some(("tile_size", "1")) } else { None };
             let fields: Vec<_> = whole.into_iter().chain(maps.iter().map(|(field, path)| (*field, &**path))).collect();
             return self.bring_component(index, "Material3D", &fields, true);
         };
         // A map of the surface before has nothing to do with this one.
         let fields = &self.entities[index].components[component].fields;
-        let old = ["base_color_map", "normal_map", "orm_map", "emissive_map"];
+        let old = ["base_color", "normal", "roughness", "metallic", "occlusion", "height", "emissive", "orm"].map(|map| format!("maps.{map}"));
         let gone = old.iter().filter(|field| fields.iter().any(|known| known.name == **field));
-        let gone = gone.filter(|field| maps.iter().all(|(new, _)| new != *field)).map(|field| ((*field).to_owned(), quoted("")));
+        let gone = gone.filter(|field| maps.iter().all(|(new, _)| new != field)).map(|field| (field.clone(), quoted("")));
         // Neither have those of the model below it.
         let of_model = fields.iter().any(|known| known.name == "model_maps").then(|| ("model_maps".to_owned(), "false".to_owned()));
         let gone = gone.chain(of_model);
@@ -2393,6 +2393,17 @@ impl Document {
     /// Adds components that are written already as a scene has them, all of them as one edit.
     pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
         self.as_one_edit(|document| document.preview_parts(index, parts))
+    }
+
+    /// Adds such components in place of those with these numbers. One step of undo.
+    pub(super) fn swap_parts(&mut self, index: usize, gone: &[usize], parts: &[String]) -> Result<(), String> {
+        self.as_one_edit(|document| {
+            let node = &document.entities[index];
+            let gone = gone.iter().map(|at| node.components[*at].range.clone()).collect();
+            let places = document.removals(&node.block, gone);
+            document.patch(joined(places).into_iter().map(|place| (place, String::new())).collect(), false)?;
+            document.preview_parts(index, parts)
+        })
     }
 
     /// The same without a step of undo, for a change that goes on.
@@ -3821,25 +3832,25 @@ entity Yard {
     #[test]
     fn a_surface_is_a_material_with_its_maps_and_another_one_takes_its_place() {
         let mut document = doc("scene 3d\n\nentity Wall {\n    position: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n");
-        let mud = [("base_color_map", quoted("mud.png")), ("normal_map", quoted("mud_n.png"))];
+        let mud = [("maps.base_color", quoted("mud.png")), ("maps.normal", quoted("mud_n.png"))];
         document.cover(0, &mud, true).unwrap();
         let of = |document: &Document, field: &str| {
             let material = document.entities[0].component("Material3D").unwrap();
             field_value(&material.fields, &document.source, &[field]).map(unquote)
         };
-        assert_eq!(of(&document, "triplanar").as_deref(), Some("true"));
-        assert_eq!(of(&document, "normal_map").as_deref(), Some("mud_n.png"));
-        document.cover(0, &[("base_color_map", quoted("tiles.png"))], true).unwrap();
-        assert_eq!(of(&document, "base_color_map").as_deref(), Some("tiles.png"));
-        assert_eq!(of(&document, "normal_map").as_deref(), Some(""), "the bumps of the mud are gone");
+        assert_eq!(of(&document, "tile_size").as_deref(), Some("1"));
+        assert_eq!(of(&document, "maps.normal").as_deref(), Some("mud_n.png"));
+        document.cover(0, &[("maps.base_color", quoted("tiles.png"))], true).unwrap();
+        assert_eq!(of(&document, "maps.base_color").as_deref(), Some("tiles.png"));
+        assert_eq!(of(&document, "maps.normal").as_deref(), Some(""), "the bumps of the mud are gone");
         document.undo();
-        assert_eq!(of(&document, "normal_map").as_deref(), Some("mud_n.png"));
+        assert_eq!(of(&document, "maps.normal").as_deref(), Some("mud_n.png"));
 
         let mut document = doc("scene 3d\n\nentity Wall {\n    position: (0, 0, 0),\n    Material3D material { model_maps: true },\n}\n");
         document.cover(0, &mud, false).unwrap();
         let material = document.entities[0].component("Material3D").unwrap();
         assert_eq!(field_value(&material.fields, &document.source, &["model_maps"]), Some("false"));
-        assert!(field_value(&material.fields, &document.source, &["normal_map"]).is_some());
+        assert!(field_value(&material.fields, &document.source, &["maps.normal"]).is_some());
     }
 
     /// The fields of the environment are in blocks inside its component, and here they have names such as `fog.density`.

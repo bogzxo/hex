@@ -1230,6 +1230,7 @@ pub(super) mod tests {
             ("Gate.hor", "Gate", "script"),
             ("scripts/new_project.hor", "new_project", "script"),
             ("cold_morning.environment.hor", "cold_morning", "environment"),
+            ("wet_brick.material.hor", "wet_brick", "material"),
             ("maps/Moss.PNG", "Moss", "image"),
             ("project.hor", "project.hor", "project settings"),
             ("LICENSE", "LICENSE", "file"),
