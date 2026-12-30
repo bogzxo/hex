@@ -103,14 +103,6 @@ pub(super) fn paint_lines(ctx: &mut Paint<'_>, room: &Layout) {
     }
 }
 
-pub(super) fn paint_preview_problem(ctx: &mut Paint<'_>, view: Rect, message: &str) {
-    ctx.canvas.fill_rect(view, ctx.theme.surface);
-    let says = fit(ctx.font, message, 13.0, (view.width - 2.0 * PAD).max(0.0));
-    let size = ctx.font.measure(&says, 13.0);
-    let at = view.center() - size * 0.5;
-    label(ctx.canvas, ctx.font, &says, at.x, at.y, ctx.theme.quiet());
-}
-
 /// The color of a state, and the sign that says the same without color.
 pub(super) fn sign(state: MappingState, theme: &Theme) -> (Color, &'static str, &'static str) {
     match state {

@@ -19,6 +19,7 @@ use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Ste
 use horizon_core::Rect;
 use horizon_core::diagnostics::SlowRender;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::look::parts::empty_view;
 use horizon_ui::overlay::SceneOverlay;
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
@@ -34,7 +35,7 @@ use super::material_tab::block;
 use super::motion::{Light, Motion};
 use super::outfit::Outfit;
 use super::page::{Look, Page, PageModel, Paged};
-use super::panel::{Layout, Needs, layout, paint_lines, paint_preview_problem};
+use super::panel::{Layout, Needs, layout, paint_lines};
 use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
 
@@ -1215,7 +1216,7 @@ impl FileEditor for RigTab {
         let room = self.room(area);
         let view = room.view;
         if let Some(why) = self.seen_page().and_then(|paged| paged.page.borrow().preview_problem()) {
-            paint_preview_problem(ctx, view, why);
+            empty_view(ctx, view, why);
             paint_lines(ctx, &room);
             self.keys.paint(ctx, &self.all_panes());
             return;

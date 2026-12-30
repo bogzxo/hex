@@ -18,6 +18,7 @@ use horizon::scene_view::{LOADING, SceneView, Steering, ViewCamera};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers};
 use horizon_ui::lists::{Landing, Taken};
+use horizon_ui::look::parts::empty_view;
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
@@ -34,7 +35,7 @@ use super::desk::{BarNow, Desk, MotionNow, Room, ViewNow, Want, is_plain};
 use super::motion::{Motion, RAINS};
 use super::outfit::{GARMENTS, spoken};
 use super::page::{PageModel, Paged, Side};
-use super::panel::{Layout, Needs, layout, paint_lines, paint_preview_problem};
+use super::panel::{Layout, Needs, layout, paint_lines};
 use crate::words::counted;
 
 const MOST_STEPS: usize = 200;
@@ -826,7 +827,7 @@ impl FileEditor for MaterialTab {
         self.area = area;
         let room = Self::room(area);
         if let Some(why) = self.page.page.borrow().preview_problem() {
-            paint_preview_problem(ctx, room.view, why);
+            empty_view(ctx, room.view, why);
         } else {
             self.stage.paint_in(ctx, room.view);
         }
