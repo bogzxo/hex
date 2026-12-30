@@ -1,10 +1,11 @@
 //! A 3D scene or prefab in the preview beside its text, drawn as the Engine workspace draws it. Nothing of it runs: it stands there as
 //! its text says, and its scripts aren't even read.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use horizon::components3d::{AssetPath, EnvironmentPresets3D};
+use horizon::components3d::{AssetPath, EnvironmentPresets3D, Materials3D};
 use horizon::graphics::Card;
 use horizon::scene_view::{SceneView, Steering};
 use horizon_core::Rect;
@@ -27,8 +28,13 @@ pub(super) struct Side3D {
 
 /// The files of the presets that a scene names, as paths from the folder of its project.
 fn named_presets(document: &Document) -> Vec<String> {
+    named_files(document, &["preset"])
+}
+
+/// The files that this field names anywhere in a document.
+fn named_files(document: &Document, field: &[&str]) -> Vec<String> {
     let parts = document.entities.iter().flat_map(|entity| &entity.components);
-    let named = parts.filter_map(|part| field_value(&part.fields, &document.source, &["preset"])).map(unquote);
+    let named = parts.filter_map(|part| field_value(&part.fields, &document.source, field)).map(unquote);
     let mut named: Vec<_> = named.filter(|path| path.ends_with(".hor")).collect();
     named.sort_unstable();
     named.dedup();
@@ -64,6 +70,20 @@ impl Side3D {
         self.scene.world.note_given();
     }
 
+    /// The material files that the document names, with all that lie beside them, since one can build on another or have it as a layer.
+    fn give_materials(&mut self, document: &Document) {
+        let root = &self.library.root;
+        let named = [&["material"][..], &["layer", "material"]].into_iter().flat_map(|field| named_files(document, field));
+        let folders: BTreeSet<_> = named.map(|path| path.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"))).collect();
+        let files = folders.iter().flat_map(|folder| {
+            let entries = std::fs::read_dir(root.join(folder)).into_iter().flatten().flatten();
+            entries.filter_map(move |entry| Some(format!("{folder}{}", entry.file_name().to_str()?)))
+        });
+        let files: Vec<_> = files.filter(|path| path.ends_with(".material.hor")).collect();
+        let (read, _) = Materials3D::load(&files, |path| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string()));
+        read.provide(&mut self.scene.world);
+    }
+
     /// These files are others now. Prefabs are read again, and the layers of the project with its own file.
     pub fn files_changed(&mut self, files: &[PathBuf]) {
         let ends = |path: &&PathBuf, end: &str| path.to_string_lossy().to_lowercase().ends_with(end);
@@ -77,6 +97,7 @@ impl Side3D {
     pub fn draw(&mut self, document: &Document, chosen: Option<usize>, area: Rect, card: Option<&Card>, frame: &mut horizon::Frame) {
         if self.scene.read(document) {
             self.give_presets(document);
+            self.give_materials(document);
         }
         self.library.provide(&mut self.scene.world);
         let marked = Some((chosen, document.revision()));
