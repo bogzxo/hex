@@ -126,7 +126,7 @@ impl Talk for Lines<'_> {
     fn say(&mut self, event: Event<'_>) {
         let _ = match event {
             // A script has no use for every byte.
-            Event::Loaded { .. } => Ok(()),
+            Event::Loaded { .. } | Event::BundleDownload(_) => Ok(()),
             Event::Waits { seconds, why } => writeln!(self.0, "no connection: {why}. Retrying in {seconds} s"),
             Event::InPlace(id) => writeln!(self.0, "{id} installed"),
             Event::Gone(id) => writeln!(self.0, "{id} removed"),

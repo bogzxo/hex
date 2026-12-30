@@ -6,17 +6,18 @@ use hexrs_setup::order::What;
 use hexrs_setup::overview::Installed;
 use hexrs_setup::state::Kind as Folder;
 use horizon::ui::controls::{ProgressBar, TextBox};
-use horizon::core::Rect;
+use horizon::core::{Color, Rect};
 use horizon::ui::Button;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::look::{height, tabs::WORDS};
+use horizon::ui::terminal_widget::TerminalPalette;
 use horizon::ui::theme::Tone;
 
 use crate::act::{Act, Kit, Tab};
 use crate::page::{Page, Slot, WIDE};
 use crate::row::{Kind, Mark, Row, Shares};
 use crate::texts::{HERE, Switch, commands_need_path};
-use crate::window::{HUES, Setup, View};
+use crate::window::{Setup, View};
 use crate::worker::Help;
 
 /// Where a page begins, and one that has tabs.
@@ -138,16 +139,17 @@ impl Setup {
     }
 
     /// All modules with their sizes. `there` are those that are installed.
-    fn modules(&self, page: &mut Page, there: Option<&Installed>) {
+    fn modules(&self, page: &mut Page, there: Option<&Installed>, colors: &[Color]) {
         page.put(Header, Rect::new(312.0, page.y, WIDE, 22.0));
         page.y += 24.0;
-        for module in &self.rows {
+        for (at, module) in self.rows.iter().enumerate() {
             let is_on = self.chosen.contains(&module.id);
             let is_there = there.is_some_and(|there| there.modules.contains(&module.id));
             let mark = if module.always { Mark::Fixed } else { Mark::Check(is_on) };
             let changes = there.is_some() && is_on != is_there;
             let load = if is_there { "Installed".to_owned() } else if there.is_none() && self.offline { "Included".to_owned() } else { size(module.load) };
             let mut row = Row::new(Kind::Module, mark, &module.name).right([load, size(module.disk)]).live(!module.always).lit(changes);
+            row.share_color = colors.get(at).copied();
             if module.always {
                 row = row.tag("Required");
             }
@@ -176,16 +178,30 @@ impl Setup {
         let mut page = Page::new(TOP);
         page.head("Choose Modules", "");
         page.space(4.0);
-        self.modules(&mut page, None);
-        page.space(10.0);
+        let mut colors = Vec::new();
+        if !self.offline {
+            let palette = TerminalPalette::from_theme(&self.ui.theme);
+            for index in [4, 5, 2, 3, 1, 6, 7, 13, 14, 11, 9, 12, 10, 8, 15].into_iter().chain(16..=255) {
+                if colors.len() == self.rows.len() {
+                    break;
+                }
+                let color = palette.indexed(index);
+                if !colors.contains(&color) {
+                    colors.push(color);
+                }
+            }
+        }
+        self.modules(&mut page, None, &colors);
+        page.space(6.0);
         if let Some(note) = self.bundle_note() {
             page.quiet(&note);
-            page.space(8.0);
         }
         let wanted = self.wanted();
-        let shares = self.rows.iter().enumerate().filter(|(_, row)| wanted.contains(&row.id));
-        let shares = shares.map(|(at, row)| (row.name.clone(), row.load, HUES[at % HUES.len()])).collect();
-        page.block(Shares(shares), Shares::HEIGHT);
+        if !self.offline {
+            let shares = self.rows.iter().zip(colors).filter(|(row, _)| wanted.contains(&row.id));
+            let shares = shares.map(|(row, color)| (row.name.clone(), row.load, color)).collect();
+            page.block(Shares(shares), Shares::HEIGHT).slot(Slot::Shares);
+        }
         let [load, disk] = self.sizes(&wanted);
         let total = if self.offline { format!("{} on disk", size(disk)) } else { format!("{} download, {} on disk", size(load), size(disk)) };
         page.foot(&total, Tone::Neutral);
@@ -298,7 +314,7 @@ impl Setup {
         let Some(installed) = self.overview.as_ref().and_then(|overview| overview.installed.as_ref()) else { return page };
         match tab {
             Tab::Modules => {
-                self.modules(&mut page, Some(installed));
+                self.modules(&mut page, Some(installed), &[]);
                 let [add, remove] = self.changes();
                 let [load, _] = self.sizes(&add);
                 let is_changed = !add.is_empty() || !remove.is_empty();
@@ -453,6 +469,10 @@ impl Setup {
             // The name of a download says nothing, that of its module does.
             (Some(_), Some((run, at))) => page.head(title, &format!("The download for {} doesn't match the signed list. It was deleted and not unpacked.", run.steps[at].name)),
             (Some(_), None) => page.head(title, "The download doesn't match the signed list. It was deleted and not unpacked."),
+            _ if trouble.help == Help::Connection => {
+                let note = run.and_then(|run| run.bundle_download_note());
+                page.head(title, note.as_deref().unwrap_or(&trouble.says));
+            }
             _ => page.head(title, &trouble.says),
         }
         page.space(16.0);

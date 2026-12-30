@@ -64,6 +64,8 @@ pub enum Event<'a> {
         /// What the system said.
         why: &'a str,
     },
+    /// The current download is for these modules and comes from outside the offline bundle.
+    BundleDownload(&'a [&'a str]),
     /// A module is checked and in its place.
     InPlace(&'a str),
     /// A module is gone.
@@ -159,13 +161,18 @@ impl Source {
 
     /// Modules whose files need at least one download missing from this offline bundle.
     pub fn missing_modules(&self, list: &List) -> Result<Vec<String>> {
-        let Self::Bundle(path) = self else { return Ok(Vec::new()) };
-        let rows: HashMap<_, _> = table(path).map_err(|error| disk::fault(path, error))?.into_iter().map(|row| (row.name, row.size)).collect();
+        let Some(rows) = self.bundle_packs()? else { return Ok(Vec::new()) };
         let files: HashSet<_> = list.packs.iter().filter(|pack| {
             pack.from.is_none() && rows.get(last(&pack.address)) == Some(&pack.size)
         }).flat_map(|pack| pack.files.iter().copied()).collect();
         Ok(list.modules.iter().filter(|module| module.files.iter().any(|entry| !files.contains(&entry.sha256)))
             .map(|module| module.id.clone()).collect())
+    }
+
+    pub(crate) fn bundle_packs(&self) -> Result<Option<HashMap<String, u64>>> {
+        let Self::Bundle(path) = self else { return Ok(None) };
+        let rows = table(path).map_err(|error| disk::fault(path, error))?;
+        Ok(Some(rows.into_iter().map(|row| (row.name, row.size)).collect()))
     }
 
     fn small(&self, address: &str) -> Result<Vec<u8>> {

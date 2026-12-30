@@ -11,7 +11,7 @@ use hexrs_setup::order::{self, Order, Outcome, What};
 use hexrs_setup::overview::{self, ModuleRow, Overview};
 use hexrs_setup::remove::Left;
 use hexrs_setup::state::{Kind as Folder, Options};
-use horizon::core::{Color, Rect};
+use horizon::core::Rect;
 use horizon::desktop::DesktopCommandQueue;
 use horizon::input::Key;
 use horizon::ui::controls::ProgressBar;
@@ -31,16 +31,6 @@ use crate::pages::UNDER_TABS;
 use crate::row::{Kind, Mark, Row};
 use crate::worker::{Checked, Help, Job, Say, Trouble, Worker};
 
-/// The colors of the modules, in the order of the list.
-pub const HUES: [Color; 7] = [
-    Color::rgb8(0x8f, 0xc3, 0xf2),
-    Color::rgb8(0xbd, 0xa2, 0xf5),
-    Color::rgb8(0x7f, 0xd6, 0xa4),
-    Color::rgb8(0xe9, 0xc4, 0x6a),
-    Color::rgb8(0xf0, 0xa5, 0x8a),
-    Color::rgb8(0x86, 0xd3, 0xc9),
-    Color::rgb8(0xd9, 0x9a, 0xc5),
-];
 /// Over how many seconds the speed of a download is measured.
 const SPEED_OVER: f32 = 4.0;
 /// How long the window waits for the thread when it is closed, in seconds.
@@ -91,6 +81,7 @@ pub struct Run {
     /// The bytes that were there when the last module was done.
     since: u64,
     pub waits: Option<(u64, String, Instant)>,
+    bundle_download: Vec<String>,
     speed: VecDeque<(Instant, u64)>,
     began: Instant,
     then: Then,
@@ -290,6 +281,7 @@ impl Setup {
             all: 0,
             since: 0,
             waits: None,
+            bundle_download: Vec::new(),
             speed: VecDeque::new(),
             began: Instant::now(),
             then: Then::default(),
@@ -599,6 +591,11 @@ impl Setup {
                     self.is_new = true;
                 }
             }
+            Say::BundleDownload(names) => {
+                if let Some(run) = &mut self.run {
+                    run.bundle_download = names;
+                }
+            }
             Say::InPlace(id) => {
                 if let Some(run) = &mut self.run {
                     run.since = run.done;
@@ -811,6 +808,9 @@ impl Run {
             return "Completed downloads are kept.".into();
         }
         if self.waits.is_some() {
+            if let Some(note) = self.bundle_download_note() {
+                return note;
+            }
             return format!("{} of {} loaded and kept. The download resumes when the server is reachable.", size(self.done), size(self.all));
         }
         let (Some((from, first)), Some((to, last))) = (self.speed.front(), self.speed.back()) else { return "Preparing".into() };
@@ -825,6 +825,14 @@ impl Run {
         let left = (self.all - self.done) as f32 / speed;
         let left = if left < 90.0 { format!("{:.0} s", left.max(1.0)) } else { format!("{:.0} min", left / 60.0) };
         format!("{}/s, about {left} left", size(speed as u64))
+    }
+
+    pub fn bundle_download_note(&self) -> Option<String> {
+        match self.bundle_download.as_slice() {
+            [] => None,
+            [name] => Some(format!("This offline installer needs to download {name} before it can continue.")),
+            [names @ .., last] => Some(format!("This offline installer needs to download {} and {last} before it can continue.", names.join(", "))),
+        }
     }
 
     /// The modules, each with how far it is.
