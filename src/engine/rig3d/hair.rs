@@ -1244,9 +1244,7 @@ impl PageModel for HairPage {
         let Some(over) = self.over else { return false };
         self.said = None;
         if let Some(open) = &mut self.open {
-            let name = look.strand.and_then(|hit| open.edit.strand_region(hit.at.number))
-                .map(|region| format!("{} {}", tool.name(), REGION_NAMES[region as usize]));
-            open.edit.begin_named_stroke(name.unwrap_or_else(|| tool.name().into()));
+            open.edit.begin_region_stroke(tool);
         }
         let Over { place: last, ahead, pose, root } = over;
         self.held = Some(Held { tool, reverse: held.control, last, ahead, pose, root });
