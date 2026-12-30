@@ -4,9 +4,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use horizon::assets3d::AssetPath;
+use horizon::assets3d::{AssetPath, CookService};
 use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Support3D};
+use horizon::render3d::nanite::mesh3d::rig::BodyZones;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Color;
 use horizon_ui::controls::Tool;
@@ -38,6 +41,7 @@ const FABRIC: &str = "fabric";
 const BONE: &str = "bone";
 const TINT: &str = "tint";
 const DENIER: &str = "denier";
+const COVERS: &str = "covers";
 
 const MATERIALS: &str = ".material.hor";
 const GARMENTS: &str = ".garment.hor";
@@ -54,6 +58,10 @@ struct State {
 #[derive(Default)]
 pub(super) struct Outfit {
     root: PathBuf,
+    /// What reads the models, and the one that wears the garments.
+    body: Option<(Arc<Mutex<CookService>>, AssetPath)>,
+    /// The garment that is compared with the body on a thread.
+    finds: Option<(AssetPath, Receiver<Result<BodyZones, String>>)>,
     looks: Option<Looks>,
     /// The material files of the project.
     materials: Vec<String>,
@@ -89,8 +97,38 @@ fn percent(share: f32) -> Holds {
 }
 
 impl Outfit {
-    pub fn new(root: PathBuf) -> Self {
-        Self { root, ..Self::default() }
+    pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
+        Self { root, body: Some((cooks, body)), ..Self::default() }
+    }
+
+    /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
+    fn find_covers(&mut self, garment: &AssetPath) {
+        let (Some((cooks, body)), Some(file), None) = (&self.body, self.now.files.get(garment), &self.finds) else { return };
+        let work = cooks.lock().unwrap_or_else(PoisonError::into_inner).covered_by(body, &file.model);
+        let (send, receive) = channel();
+        self.changed();
+        match std::thread::Builder::new().name("covers".into()).spawn(move || drop(send.send(work()))) {
+            Ok(_) => self.finds = Some((garment.clone(), receive)),
+            Err(error) => self.said = Some((format!("Can't start a thread: {error}"), true)),
+        }
+    }
+
+    fn take_covers(&mut self, garment: &AssetPath, found: Result<BodyZones, String>) {
+        self.changed();
+        let name = short(garment.as_str(), GARMENTS).to_owned();
+        self.said = Some(match found {
+            Err(why) => (format!("Can't detect what {name} covers: {why}"), true),
+            Ok(zones) => {
+                let Some(mut now) = self.now.files.get(garment).map(|file| (**file).clone()) else { return };
+                let before = now.covers;
+                now.set_covers(zones);
+                let words = now.covered().join(", ");
+                if now.covers != before {
+                    self.change(garment, COVERS, |file| *file = now);
+                }
+                (if words.is_empty() { format!("{name} covers no part of the body completely") } else { format!("{name} covers: {words}") }, false)
+            }
+        });
     }
 
     /// The garments that are changed here and not in their files.
@@ -229,9 +267,12 @@ impl Outfit {
         let bone = Holds::Text { text: file.bone.clone(), hint: "none".to_owned(), is_code: false, is_wrong: false };
         let tip = "The bone that a model without bones follows, for example head";
         blocks.push(Block::Row(PageRow::new(BONE, "Bone", bone).tipped(tip).changed(is_new(|file| file.bone.clone()))));
-        if !file.covers.is_empty() {
-            blocks.push(Block::Row(PageRow::value("Covers", file.covered().join(", "))));
-        }
+        let covers = if file.covers.is_empty() { "nothing".to_owned() } else { file.covered().join(", ") };
+        let tip = "Parts of the body that aren't drawn while the garment is worn";
+        blocks.push(Block::Row(PageRow::value("Covers", covers).tipped(tip).changed(is_new(|file| file.covered().join(", ")))));
+        let finds = if self.finds.is_some() { "Comparing the garment with the body" } else { "" };
+        let detect = Tool::new(COVERS, "Detect Covers").with_variant(Variant::Secondary).off_because(finds);
+        blocks.push(Block::Tools(vec![detect.with_tip("Finds the parts of the body that are completely hidden by the garment")]));
 
         blocks.push(Block::section("Fabric"));
         let mut names = vec!["From the model".to_owned()];
@@ -265,6 +306,7 @@ impl Outfit {
         let Some(garment) = self.chosen.clone() else { return };
         match of {
             DetailsEvent::Pressed(id) if id == WEAR => self.toggle(&garment),
+            DetailsEvent::Pressed(id) if id == COVERS => self.find_covers(&garment),
             DetailsEvent::Chose(id, at) if id == SLOT => {
                 if let Some(slot) = GarmentSlot::ALL.get(at).copied() {
                     self.change(&garment, SLOT, |file| file.slot = slot);
@@ -303,9 +345,10 @@ impl PageModel for Outfit {
         match (side, self.chosen.as_ref().and_then(|path| Some((path, self.now.files.get(path)?)))) {
             (Side::Left, _) => {
                 if let Some((wearer, there)) = self.wearer.as_ref().filter(|_| self.is_selected) {
-                    let apply = Tool::new(APPLY, format!("Apply to {}", wearer.name)).with_variant(Variant::Primary);
-                    let apply = Tool { is_off: *there == self.now.worn, tip: "Writes the Garment3D components of the entity".to_owned(), ..apply };
-                    parts.buttons(SCENE, vec![apply]);
+                    let is_there = *there == self.now.worn;
+                    let apply = Tool::new(APPLY, format!("Apply to {}", wearer.name)).with_tip("Writes the Garment3D components of the entity");
+                    let apply = apply.with_variant(if is_there { Variant::Secondary } else { Variant::Primary });
+                    parts.buttons(SCENE, vec![apply.off_because(if is_there { "The entity already wears this outfit" } else { "" })]);
                 } else {
                     parts.words(SCENE, "Select an entity with this model in the scene to apply the outfit to it.", Tone::Neutral);
                 }
@@ -320,6 +363,12 @@ impl PageModel for Outfit {
             }
             (Side::Right, None) => parts.words(HELP, "Select a garment to edit it.", Tone::Neutral),
         }
+    }
+
+    fn tip(&self, list: &'static str, line: usize) -> Option<String> {
+        let garment = self.lines().0.get(line).copied().flatten().filter(|_| list == LIST)?.clone();
+        let twice = if self.is_worn(&garment) { "take it off" } else { "wear it" };
+        Some(format!("{}\nClick to edit, double-click to {twice}", garment.as_str()))
     }
 
     fn heard(&mut self, _: Side, _: &'static str, said: Said) {
@@ -442,6 +491,16 @@ impl PageModel for Outfit {
         }
     }
 
+    fn poll(&mut self) -> bool {
+        let Some((garment, answer)) = self.finds.take() else { return false };
+        match answer.try_recv() {
+            Err(TryRecvError::Empty) => self.finds = Some((garment, answer)),
+            Ok(found) => self.take_covers(&garment, found),
+            Err(TryRecvError::Disconnected) => self.take_covers(&garment, Err("the comparison stopped unexpectedly".into())),
+        }
+        self.finds.is_some()
+    }
+
     fn status(&self) -> (String, bool) {
         if let Some(said) = &self.said {
             return said.clone();
@@ -536,6 +595,21 @@ mod tests {
 
     fn worn(own: &Outfit) -> Vec<&str> {
         own.now.worn.iter().map(|own| short(own.garment.as_str(), GARMENTS)).collect()
+    }
+
+    #[test]
+    fn what_a_garment_covers_is_a_step_of_its_own_and_only_if_it_is_new() {
+        let mut own = outfit(&[("shirt", "top")]);
+        let zones = |name| BodyZones::named(name).unwrap();
+        for _ in 0..2 {
+            own.take_covers(&path("shirt"), Ok(zones("belly") | zones("arms")));
+            assert_eq!(own.status(), ("shirt covers: arms, belly".to_owned(), false));
+        }
+        assert_eq!(own.back.len(), 1);
+        own.take_covers(&path("shirt"), Err("no bones".into()));
+        assert!(own.status().1 && own.is_changed());
+        own.history(false);
+        assert!(!own.is_changed());
     }
 
     #[test]

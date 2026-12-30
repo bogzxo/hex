@@ -907,6 +907,8 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     assert_ne!(views[0].layer, views[1].layer);
     let front = tab.editor.edit().unwrap().mapping().body.front(tab.editor.rig.as_ref().unwrap()).unwrap();
     assert!(tab.stage.camera.ahead().dot(front) < -0.5, "it is seen from behind");
+    let light = tab.world.world_matrix(tab.sun).unwrap().transform_vector3(Vec3::NEG_Z);
+    assert!(light.dot(front) < -0.4 && light.y < -0.4, "it is lit from behind");
 
     // A click on the head selects it, and one on the preview only stops the walk.
     let view = layout(WINDOW).view;
