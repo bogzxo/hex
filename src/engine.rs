@@ -2648,7 +2648,7 @@ impl Widget for EngineWorkspaceView {
         self.paint_bar(ctx, area, &mut hits);
         let in_front = self.editors.is_in_front();
         if in_front {
-            self.editors.paint(ctx, Self::room_in_front(&layout));
+            self.editors.paint(ctx, Self::room_in_front(&layout), &self.told.save);
         } else {
             self.paint_document(ctx, &layout, dragged, &mut hits);
         }

@@ -429,6 +429,9 @@ pub(super) trait FileEditor {
     fn path(&self) -> &Path;
     /// Whether it has changes that its file doesn't have.
     fn is_unsaved(&self) -> bool;
+    /// Whether the front editor already presents a Save action.
+    fn has_save_button(&self) -> bool { false }
+    fn set_save_shortcut(&mut self, _keys: &str) {}
     /// The files that they go to. One lies beside a model for its rig.
     fn files(&self) -> Vec<PathBuf> {
         vec![self.path().to_owned()]
@@ -585,6 +588,10 @@ impl FileEditors {
         self.front.borrow().as_ref().map(|front| front.path().to_owned())
     }
 
+    pub fn front_has_save_button(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.has_save_button())
+    }
+
     /// The files of all of them, and whether they have changes that aren't saved.
     pub fn open(&self) -> Vec<(PathBuf, bool)> {
         let front = self.front.borrow();
@@ -686,9 +693,10 @@ impl FileEditors {
         self.all().map(|editor| editor.window_in_front(yes)).count() > 0
     }
 
-    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
+    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect, save_keys: &str) {
         self.area.set(area);
         if let Some(front) = &mut *self.front.borrow_mut() {
+            front.set_save_shortcut(save_keys);
             front.paint(ctx, area);
         }
     }

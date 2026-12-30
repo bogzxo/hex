@@ -1135,6 +1135,10 @@ impl FileEditor for RigTab {
         self.editor.is_changed() || self.pages.iter().any(|(_, paged)| paged.page.borrow().is_changed())
     }
 
+    fn has_save_button(&self) -> bool { true }
+
+    fn set_save_shortcut(&mut self, keys: &str) { self.desk.set_save_shortcut(keys); }
+
     fn files(&self) -> Vec<PathBuf> {
         let pages = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow().unsaved());
         std::iter::once(self.editor.path()).chain(pages).collect()

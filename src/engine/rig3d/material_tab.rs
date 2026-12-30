@@ -613,6 +613,10 @@ impl FileEditor for MaterialTab {
         self.page.page.borrow().is_changed()
     }
 
+    fn has_save_button(&self) -> bool { true }
+
+    fn set_save_shortcut(&mut self, keys: &str) { self.desk.set_save_shortcut(keys); }
+
     fn files(&self) -> Vec<PathBuf> {
         // A variant that is only there since then has its changes here too.
         std::iter::once(self.path.clone()).chain(self.page.page.borrow().unsaved().into_iter().filter(|file| *file != self.path)).collect()

@@ -176,6 +176,7 @@ struct State {
     view: ViewNow,
     motion: MotionNow,
     wants: Vec<Want>,
+    save_keys: String,
 }
 
 /// One of the bars.
@@ -199,7 +200,7 @@ fn metres(distance: f32) -> String {
 }
 
 impl BarNow {
-    fn tools(&self) -> Vec<(Tool, Does)> {
+    fn tools(&self, save_keys: &str) -> Vec<(Tool, Does)> {
         let mut tools = vec![];
         if let Some(back) = self.back {
             let tool = Tool::new("", format!("Back to {back}")).with_variant(Variant::Secondary).with_keys("Escape");
@@ -231,7 +232,8 @@ impl BarNow {
             let compare = Tool::new("", "Compare").with_keys("C").chosen(compares);
             tools.push((compare.with_tip("Shows the last saved state. Hold C to compare briefly."), Does::Wants(Want::Compare)));
         }
-        let save = Tool::new("", "Save").with_variant(Variant::Primary).with_tip("Save the changed files (Ctrl+S)");
+        let tip = if save_keys.is_empty() { "Save the changed files".into() } else { format!("Save the changed files ({save_keys})") };
+        let save = Tool::new("", "Save").with_variant(Variant::Primary).with_tip(tip);
         tools.push((save.off_because(if self.is_changed { "" } else { "No changes" }), Does::Wants(Want::Save)));
         tools
     }
@@ -292,7 +294,7 @@ impl State {
     /// The buttons of a part with what they do. Their ids are their numbers.
     fn tools(&self, strip: Strip, part: &str) -> Vec<(Tool, Does)> {
         let mut tools = match (strip, part) {
-            (Strip::Bar, _) => self.bar.tools(),
+            (Strip::Bar, _) => self.bar.tools(&self.save_keys),
             (Strip::Sides, _) => self.view.sides(),
             (Strip::Looks, _) => self.view.looks(),
             (Strip::Motion, PLAYS) => self.motion.plays(),
@@ -425,6 +427,15 @@ fn put<T: PartialEq>(there: &mut T, new: T) -> bool {
 }
 
 impl Desk {
+    pub fn set_save_shortcut(&mut self, keys: &str) {
+        let mut state = self.state.borrow_mut();
+        if state.save_keys != keys {
+            state.save_keys = keys.to_owned();
+            drop(state);
+            self.bar.get_mut().touch();
+        }
+    }
+
     /// Shows how it stands now. Only a bar with something new is drawn again.
     pub fn tell(&mut self, bar: BarNow, view: ViewNow, motion: MotionNow) {
         let (is_bar, is_view, is_motion) = {
@@ -510,9 +521,9 @@ mod tests {
             assert_eq!(state.list(list).items().filter(|entry| entry.checked).count(), 1, "{list:?}");
         }
         let bar = BarNow { steps: [true, false], compares: Some(false), ..BarNow::default() };
-        let names: Vec<_> = bar.tools().into_iter().map(|(tool, _)| (tool.text, tool.is_off)).collect();
+        let names: Vec<_> = bar.tools("").into_iter().map(|(tool, _)| (tool.text, tool.is_off)).collect();
         let last = &names[names.len() - 4..];
         assert_eq!(last, [("Undo", false), ("Redo", true), ("Compare", false), ("Save", true)].map(|(name, is_off)| (name.to_owned(), is_off)));
-        assert!(BarNow::default().tools().iter().all(|(tool, _)| tool.text != "Compare"), "a page that can't compare has no button for it");
+        assert!(BarNow::default().tools("").iter().all(|(tool, _)| tool.text != "Compare"), "a page that can't compare has no button for it");
     }
 }
