@@ -265,6 +265,12 @@ impl HairPage {
     }
 }
 
+fn switch(world: &mut World, hair: ComponentId, animator: Option<ComponentId>, is_on: bool) {
+    for part in std::iter::once(hair).chain(animator) {
+        world.set_enabled(part, is_on);
+    }
+}
+
 fn write_to(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::editor::write_note(path, bytes).map_err(|error| format!("Can't write {}: {}", path.display(), std::io::Error::from(error)))
 }
@@ -352,7 +358,7 @@ impl PageModel for HairPage {
             self.over = None;
             world.resources.remove::<HairStyles3D>();
             if let Some((hair, animator)) = self.parts {
-                [Some(hair), animator].into_iter().flatten().for_each(|part| world.set_enabled(part, false));
+                switch(world, hair, animator, false);
             }
             return;
         }
@@ -362,7 +368,7 @@ impl PageModel for HairPage {
         let hair = Hair3D { groom: AssetPath::new(&self.file), ..self.look.clone() };
         match self.parts {
             Some((own, animator)) => {
-                [Some(own), animator].into_iter().flatten().for_each(|part| world.set_enabled(part, true));
+                switch(world, own, animator, true);
                 if let Some(there) = world.component_mut::<Hair3D>(own).filter(|there| **there != hair) {
                     *there = hair;
                 }
@@ -375,8 +381,8 @@ impl PageModel for HairPage {
         }
         match self.style() {
             Some(style) => world.resources.insert(HairStyles3D([(figure, style.clone())].into())),
-            None => drop(world.resources.remove::<HairStyles3D>()),
-        }
+            None => world.resources.remove::<HairStyles3D>(),
+        };
     }
 
     fn status(&self) -> (String, bool) {
