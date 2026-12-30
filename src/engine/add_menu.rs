@@ -206,6 +206,15 @@ mod tests {
         assert!(shown.view().entity_menu(None).iter().find(|entry| entry.id == "paste").is_some_and(|entry| entry.enabled));
     }
 
+    #[test]
+    fn the_add_component_menu_offers_regional_cuts_in_a_3d_scene() {
+        let mut shown = Shown::new("scene 3d\nentity Wall { PrototypeBlock3D block { size: (3, 2, 0.3) } }\n");
+        let menu = shown.view().options(&Popup::Components);
+        assert!(menu.iter().any(|(name, hit)| name == "Cut3D" && matches!(hit, Hit::Component(kind) if kind == "Cut3D")));
+        shown.view_mut().add_component("Cut3D");
+        assert!(shown.source().contains("Cut3D "));
+    }
+
     /// What the list with the search has is in the menus as well, each only once.
     #[test]
     fn both_menus_have_the_same_entries() {
