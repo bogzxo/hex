@@ -19,7 +19,8 @@ use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::overlay::Clicks;
 
-use super::clips::{rig_of_text, rig_text, write_beside};
+use super::clips::{rig_of_text, rig_text};
+use super::file_editor::{ProjectSave, project_file, save_project_copy, save_project_file};
 pub(super) use wearer::{Swap, Wearer};
 
 mod bones;
@@ -687,22 +688,41 @@ impl RigEditor {
         // News of other programs comes every second or two, and only while the engine is on show.
         let now = rig_text(&self.root.join(&self.model))?;
         if is_same(&now, &self.disk) {
-            return self.write();
+            return self.write(now);
         }
         self.ask(now).map(|()| vec![])
     }
 
-    fn write(&mut self) -> Result<Vec<PathBuf>, String> {
+    fn write(&mut self, expected: Option<String>) -> Result<Vec<PathBuf>, String> {
         let file = self.file();
         let Some(edit) = &mut self.edit else { return Ok(vec![]) };
-        let path = self.root.join(&file);
+        let relative = Path::new(&file);
+        let path = self.root.join(relative);
         let text = edit.text()?;
         match &text {
-            Some(text) => drop(write_beside(&self.root, &file, text)?),
-            None => match std::fs::remove_file(&path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete {file}: {error}")),
-                _ => {}
-            },
+            Some(text) => {
+                let before = expected.as_deref().map(str::as_bytes);
+                let written = save_project_file(&self.root, relative, text.as_bytes(), |disk| disk == before)?;
+                if let ProjectSave::Changed(disk) = written {
+                    let now = disk.map(String::from_utf8).transpose().map_err(|why| format!("Can't read {file}: {why}"))?;
+                    return self.ask(now).map(|()| vec![]);
+                }
+            }
+            None => {
+                let target = project_file(&self.root, relative)?;
+                let now = match std::fs::read_to_string(&target) {
+                    Ok(text) => Some(text),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(format!("Can't read {file}: {error}")),
+                };
+                if now != expected {
+                    return self.ask(now).map(|()| vec![]);
+                }
+                match std::fs::remove_file(&target) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete {file}: {error}")),
+                    _ => {}
+                }
+            }
         }
         edit.was_saved();
         self.cooked.clone_from(&edit.file().bones);
@@ -737,7 +757,7 @@ impl RigEditor {
         self.let_go();
         let now = rig_text(&self.root.join(&self.model))?;
         if self.other.as_ref().is_some_and(|other| is_same(other, &now)) || is_same(&now, &self.disk) {
-            return self.write();
+            return self.write(now);
         }
         self.ask(now).map(|()| vec![])
     }
@@ -763,8 +783,7 @@ impl RigEditor {
     pub fn save_as(&mut self, target: &Path) -> Result<(), String> {
         self.let_go();
         let Some(edit) = &self.edit else { return Ok(()) };
-        let folder = target.parent().unwrap_or(Path::new(""));
-        write_beside(folder, &target.file_name().unwrap_or_default().to_string_lossy(), &edit.file().write()?)?;
+        save_project_copy(&self.root, target, edit.file().write()?.as_bytes())?;
         self.take_other()
     }
 

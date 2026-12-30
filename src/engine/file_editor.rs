@@ -3,7 +3,8 @@
 //! to go on, to take an event, to save, to undo, and whether something isn't saved.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -18,6 +19,117 @@ use super::library3d::Library3D;
 use super::project_names::Index;
 use super::rig3d::{Swap, Wearer};
 use super::{EngineWorkspaceView, Regions};
+
+/// What happened while saving a project file.
+pub(super) enum ProjectSave {
+    Written,
+    /// The bytes another program left, or None if it removed the file.
+    Changed(Option<Vec<u8>>),
+}
+
+/// Resolves a project-relative file, checking existing directories and links as well as the file itself.
+pub(super) fn project_file(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let outside = || format!("{} is outside the project. Choose a file in the project.", relative.display());
+    if relative.as_os_str().is_empty() || relative.components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err(outside());
+    }
+    let root = root.canonicalize().map_err(|why| format!("Can't open project {}: {why}", root.display()))?;
+    let mut target = root.clone();
+    for part in relative.components() {
+        target.push(part.as_os_str());
+        match std::fs::symlink_metadata(&target) {
+            Ok(_) => {
+                target = target.canonicalize().map_err(|why| format!("Can't resolve {}: {why}", target.display()))?;
+                if !target.starts_with(&root) {
+                    return Err(outside());
+                }
+            }
+            Err(why) if why.kind() == ErrorKind::NotFound => {}
+            Err(why) => return Err(format!("Can't inspect {}: {why}", target.display())),
+        }
+    }
+    Ok(target)
+}
+
+/// Compares the on-disk file before the durable writer replaces it.
+pub(super) fn save_project_file(
+    root: &Path,
+    relative: &Path,
+    bytes: &[u8],
+    accepts_disk: impl FnOnce(Option<&[u8]>) -> bool,
+) -> Result<ProjectSave, String> {
+    let target = project_file(root, relative)?;
+    let mut on_disk = None;
+    let written = crate::editor::write_atomic_if(&target, bytes, |resolved| {
+        let checked = project_file(root, relative).map_err(std::io::Error::other)?;
+        if resolved != target || checked != target {
+            return Err(std::io::Error::other("The destination changed while saving"));
+        }
+        on_disk = match std::fs::read(resolved) {
+            Ok(bytes) => Some(bytes),
+            Err(why) if why.kind() == ErrorKind::NotFound => None,
+            Err(why) => return Err(why),
+        };
+        Ok(accepts_disk(on_disk.as_deref()))
+    }).map_err(|why| format!("Can't write {}: {}", relative.display(), std::io::Error::from(why)))?;
+    Ok(if written { ProjectSave::Written } else { ProjectSave::Changed(on_disk) })
+}
+
+/// Saves a copy into a new file inside the project.
+pub(super) fn save_project_copy(root: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let relative = if target.is_absolute() {
+        target.strip_prefix(root).map_err(|_| format!("{} is outside the project. Choose a file in the project.", target.display()))?
+    } else {
+        target
+    };
+    match save_project_file(root, relative, bytes, |on_disk| on_disk.is_none())? {
+        ProjectSave::Written => Ok(()),
+        ProjectSave::Changed(_) => Err(format!("{} already exists. Choose another name.", relative.display())),
+    }
+}
+
+#[cfg(test)]
+mod project_save_tests {
+    use super::*;
+
+    #[test]
+    fn copies_stay_in_the_project_and_preserve_an_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("outside.material.hor");
+        assert!(save_project_copy(root.path(), &outside_file, b"outside").is_err());
+        assert!(save_project_copy(root.path(), Path::new("../outside.material.hor"), b"outside").is_err());
+        assert!(!outside_file.exists());
+
+        let copy = root.path().join("materials/copy.material.hor");
+        save_project_copy(root.path(), &copy, b"copy").unwrap();
+        assert!(save_project_copy(root.path(), &copy, b"overwrite").is_err());
+        assert_eq!(std::fs::read(copy).unwrap(), b"copy");
+    }
+
+    #[test]
+    fn a_save_only_replaces_the_confirmed_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let relative = Path::new("coat.garment.hor");
+        let target = root.path().join(relative);
+        std::fs::write(&target, b"other").unwrap();
+        let clash = save_project_file(root.path(), relative, b"mine", |disk| disk == Some(&b"original"[..])).unwrap();
+        let ProjectSave::Changed(Some(seen)) = clash else { panic!("the external edit was lost") };
+        assert_eq!(seen, b"other");
+
+        std::fs::write(&target, b"third").unwrap();
+        let repeated = save_project_file(root.path(), relative, b"mine", |disk| disk == Some(seen.as_slice())).unwrap();
+        let ProjectSave::Changed(Some(seen)) = repeated else { panic!("a new external edit was lost") };
+        assert_eq!(seen, b"third");
+        let saved = save_project_file(root.path(), relative, b"mine", |disk| disk == Some(seen.as_slice())).unwrap();
+        assert!(matches!(saved, ProjectSave::Written));
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+
+        std::fs::remove_file(&target).unwrap();
+        let deleted = save_project_file(root.path(), relative, b"again", |disk| disk == Some(&b"mine"[..])).unwrap();
+        assert!(matches!(deleted, ProjectSave::Changed(None)) && !target.exists());
+    }
+}
 
 /// What such an editor has to know. It has the whole room between the toolbar and the assets.
 pub(super) trait FileEditor {

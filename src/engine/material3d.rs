@@ -23,6 +23,7 @@ use horizon_ui::look::parts::Variant;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Field, Parts, Rows, Said};
 
+use super::file_editor::{ProjectSave, project_file, save_project_file};
 use super::schema3d;
 use super::thumbs::Shot;
 use crate::words::counted;
@@ -97,6 +98,7 @@ pub(super) struct Bench {
     finds: Option<Receiver<Vec<String>>>,
     naming: Option<Naming>,
     asks: Vec<AssetPath>,
+    conflicts: BTreeMap<AssetPath, Option<Vec<u8>>>,
     /// The effect of the wear that is open, by its number in the file.
     effect: Option<usize>,
     lifts: Option<usize>,
@@ -261,24 +263,36 @@ impl Bench {
         now.keys().find(|path| self.root.join(path.as_str()) == file).cloned()
     }
 
-    fn write(&mut self, now: &Texts, material: &AssetPath) -> Result<(), String> {
-        super::clips::write_beside(&self.root, material.as_str(), &now[material])?;
+    fn write(&mut self, now: &Texts, material: &AssetPath, confirmed: bool) -> Result<bool, String> {
+        let relative = Path::new(material.as_str());
+        let original = self.saved.get(material).map(|text| text.as_bytes());
+        let other = self.conflicts.get(material).filter(|_| confirmed);
+        let saved = save_project_file(&self.root, relative, now[material].as_bytes(), |disk| {
+            disk == original || other.is_some_and(|version| disk == version.as_deref())
+        })?;
+        if let ProjectSave::Changed(disk) = saved {
+            self.conflicts.insert(material.clone(), disk);
+            if !self.asks.contains(material) {
+                self.asks.push(material.clone());
+            }
+            return Ok(false);
+        }
+        self.conflicts.remove(material);
+        self.asks.retain(|path| path != material);
         self.saved.insert(material.clone(), now[material].clone());
         self.read_saved = read(&self.saved).0;
-        Ok(())
+        Ok(true)
     }
 
-    /// Writes what is different, and says how many files that were. [`asks`](Self::asks) has those that another program changed too.
+    /// Writes changed files and queues a question for each external edit encountered.
     pub fn save(&mut self, now: &Texts) -> Result<usize, String> {
-        let on_disk = |path: &AssetPath| std::fs::read_to_string(self.root.join(path.as_str())).ok();
         let changes: Vec<_> = self.changes(now).cloned().collect();
-        let is_other = |path: &AssetPath| on_disk(path).as_deref() != self.saved.get(path).map(|text| &**text);
-        let (clash, changes): (Vec<_>, Vec<_>) = changes.into_iter().partition(is_other);
+        let mut count = 0;
+        self.asks.clear();
         for path in &changes {
-            self.write(now, path)?;
+            count += usize::from(self.write(now, path, false)?);
         }
-        self.asks = clash;
-        Ok(changes.len())
+        Ok(count)
     }
 
     pub fn asks(&mut self) -> Vec<PathBuf> {
@@ -286,16 +300,30 @@ impl Bench {
     }
 
     pub fn keep_mine(&mut self, now: &Texts, material: &AssetPath) -> Result<(), String> {
-        self.write(now, material)
+        self.write(now, material, true).map(drop)
     }
 
     pub fn take_other(&mut self, now: &mut Texts, material: &AssetPath) -> Result<(), String> {
-        let text = std::fs::read_to_string(self.root.join(material.as_str())).map_err(|why| format!("Can't read {}: {why}", material.as_str()))?;
-        self.saved.insert(material.clone(), Rc::from(&*text));
+        let file = project_file(&self.root, Path::new(material.as_str()))?;
+        match std::fs::read_to_string(&file) {
+            Ok(text) => {
+                let text: Rc<str> = text.into();
+                self.saved.insert(material.clone(), text.clone());
+                now.insert(material.clone(), text);
+            }
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+                self.saved.remove(material);
+                now.remove(material);
+            }
+            Err(why) => return Err(format!("Can't read {}: {why}", material.as_str())),
+        }
+        self.conflicts.remove(material);
+        self.asks.retain(|path| path != material);
         self.read_saved = read(&self.saved).0;
-        self.put(now, material.clone(), &text);
+        self.read_again(now);
         Ok(())
     }
+
 }
 
 /// The left panel: the family of the material, and who has it.
