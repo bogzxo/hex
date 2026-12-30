@@ -2218,6 +2218,7 @@ dependencies = [
  "horizon-core",
  "horizon-mesh3d",
  "meshopt",
+ "parry3d",
  "rustc-hash 2.1.5",
  "serde",
  "thiserror 2.0.21",
