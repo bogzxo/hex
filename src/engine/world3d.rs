@@ -428,13 +428,14 @@ impl DocumentWorld3D {
 
     /// Shows the landscape of the scene as the engine does, and goes on with one that is loading. Call it before the world is
     /// drawn. The answer is in how many seconds that has to be again.
-    pub fn show_landscape(&mut self, meshes: &Meshes3D) -> Option<f32> {
+    pub fn show_landscape(&mut self, meshes: &Meshes3D, document: &Document) -> Option<f32> {
         let now = Instant::now();
         if self.land_due.is_some_and(|due| due <= now) {
             self.land_due = None;
             let path = self.source.text.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
             let scope = SceneAssets::new(&self.assets, &path);
-            match landscape::start(&mut self.world, &self.registry, &scope) {
+            let edits = landscape::wanted(&self.world).and_then(|landscape| document.landscapes.get(landscape.edits.as_str()));
+            match landscape::start_with_edits(&mut self.world, &self.registry, &scope, edits) {
                 Ok(_) => self.light_landscape(),
                 Err(why) => self.problems.push(why),
             }

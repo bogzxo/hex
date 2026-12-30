@@ -26,6 +26,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod landscape_brush;
 mod hair3d;
 mod grounds3d;
 mod person;

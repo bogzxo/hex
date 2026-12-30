@@ -6,14 +6,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use glam::{Affine3, Vec2, Vec3};
+use glam::{Affine3, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{
     AssetPath, Collider3D, ColliderShape3D, Terrain3D, GroundPart3D, Mesh3D, PlantField3D, PlantKind3D, PlantPaint,
-    Plants3D,
+    Landscape3D, Plants3D,
 };
 use horizon::core::diagnostics::SlowRender;
 use horizon::physics3d::{Filter, Physics3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
+use horizon::scene3d::streaming::{Streaming3D, landscape};
 use horizon::terrain::{self, HeightMap, Reach};
 use horizon_core::Rect;
 use horizon_input::{InputEvent, Key};
@@ -23,6 +24,7 @@ use horizon_ui::overlay::{Form, Shape};
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
+use super::landscape_brush::{self, LANDSCAPE, Target};
 use super::nature_set::Offer;
 use super::sculpt3d::{self, Lies, Work};
 use super::world3d::DocumentWorld3D;
@@ -63,12 +65,13 @@ pub(super) enum Paints {
     Ramp,
     /// A landform in one go, by its place among [`FORMS`](sculpt3d::FORMS). The one after them is a height map.
     Stamp(usize),
+    Streamed(Target),
 }
 
 impl Paints {
     /// Whether it is about the ground itself, and not only about what stands on it.
     pub fn is_ground(self) -> bool {
-        matches!(self, Self::Layer(_) | Self::Land(_) | Self::Biome(_)) || self.is_placed()
+        matches!(self, Self::Layer(_) | Self::Land(_) | Self::Biome(_) | Self::Streamed(Target::Layer(_))) || self.is_placed()
     }
 
     /// Whether a press places one thing, and doesn't go on for as long as it is held.
@@ -80,8 +83,8 @@ impl Paints {
         match self {
             Self::Biome(_) => Mode::Biomes,
             Self::Land(_) | Self::Ramp | Self::Stamp(_) => Mode::Sculpt,
-            Self::Layer(_) => Mode::Paint,
-            Self::Everything | Self::Density | Self::Kind(_) | Self::Height => Mode::Foliage,
+            Self::Layer(_) | Self::Streamed(Target::Layer(_)) => Mode::Paint,
+            Self::Everything | Self::Density | Self::Kind(_) | Self::Height | Self::Streamed(_) => Mode::Foliage,
         }
     }
 }
@@ -205,6 +208,7 @@ enum On {
     Land(Box<sculpt3d::Stroke>),
     Placed(Box<sculpt3d::Placed>),
     Biome(Box<biomes3d::Stroke>),
+    Landscape(Box<landscape_brush::Stroke>),
 }
 
 /// What a stroke changes in one component.
@@ -311,8 +315,8 @@ impl Brush {
     pub fn active(&self, rows: &[Vec<Tab>]) -> Option<Paints> {
         let mode = self.mode(rows)?;
         let all = || rows.iter().flatten().map(|tab| tab.paints).filter(|paints| paints.mode() == mode);
-        let base = Paints::Layer(GroundPart3D::Base);
-        let first = || all().find(|paints| *paints != base).or_else(|| all().next()).filter(|_| mode != Mode::Biomes);
+        let base = |paints| matches!(paints, Paints::Layer(GroundPart3D::Base) | Paints::Streamed(Target::Layer(GroundPart3D::Base)));
+        let first = || all().find(|paints| !base(*paints)).or_else(|| all().next()).filter(|_| mode != Mode::Biomes);
         all().find(|paints| self.chosen[mode as usize] == Some(*paints)).or_else(first)
     }
 
@@ -330,8 +334,8 @@ impl Brush {
             (size, format!("Size  {radius:.1} m")),
             second,
             match paints {
-                Paints::Layer(_) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
-                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => {
+                Paints::Layer(_) | Paints::Streamed(Target::Layer(_)) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
+                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) | Paints::Streamed(_) => {
                     (self.density, format!("Density  {:.0} %", self.density * 100.0))
                 }
                 Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
@@ -359,8 +363,8 @@ impl Brush {
             1 => self.strength = share.max(0.05),
             _ => match paints {
                 Paints::Height => self.height = share,
-                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => self.density = share,
-                Paints::Layer(_) => self.amount = share,
+                Paints::Layer(_) | Paints::Streamed(Target::Layer(_)) => self.amount = share,
+                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) | Paints::Streamed(_) => self.density = share,
                 Paints::Stamp(_) => self.tall = TALL.0 * (TALL.1 / TALL.0).powf(share),
                 Paints::Ramp => self.higher = ((share * 2.0 - 1.0) * HIGHER * 2.0).round() * 0.5,
                 Paints::Land(terrain::Tool::Terrace) => self.step = STEP.0 * (STEP.1 / STEP.0).powf(share),
@@ -372,9 +376,9 @@ impl Brush {
     /// What Ctrl does with it.
     pub fn undoes(paints: Paints) -> &'static str {
         match paints {
-            Paints::Layer(_) => "restores the base layer",
-            Paints::Density => "removes grass",
-            Paints::Everything | Paints::Kind(_) => "removes plants",
+            Paints::Layer(_) | Paints::Streamed(Target::Layer(_)) => "restores the base layer",
+            Paints::Density | Paints::Streamed(Target::Grass) => "removes grass",
+            Paints::Everything | Paints::Kind(_) | Paints::Streamed(Target::Trees(_)) => "removes plants",
             Paints::Height => "restores the height",
             Paints::Land(tool) => sculpt3d::undoes(tool),
             Paints::Biome(_) => "clears the area",
@@ -391,6 +395,20 @@ pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -
     let has = |kind: &str| node.components.iter().any(|component| component.kind == kind);
     let tab = |paints, name: &str| Tab { paints, name: name.into(), says: "Paint target".into() };
     let mut rows = vec![];
+    if has(LANDSCAPE) && let Some(stream) = scene.world.resources.get::<Streaming3D>() {
+        let kind = |target, name| tab(Paints::Streamed(target), name);
+        rows.push(vec![kind(Target::Grass, "Grass")]);
+        let mut models: Vec<_> = stream.source.plant_groups().iter().flat_map(|group| group.members.iter().map(|member| member.template)).collect();
+        models.sort_unstable();
+        models.dedup();
+        for models in models.chunks(2) {
+            rows.push(models.iter().filter_map(|&model| Some(kind(Target::Trees(model), stream.names.get(model)?))).collect());
+        }
+        use GroundPart3D::{Base, Blue, Green, Red};
+        rows.push(vec![kind(Target::Layer(Base), "Base"), kind(Target::Layer(Red), "Red Layer")]);
+        rows.push(vec![kind(Target::Layer(Green), "Green Layer"), kind(Target::Layer(Blue), "Blue Layer")]);
+        return rows;
+    }
     let terrain = scene.id_of(index).and_then(|id| scene.world.get::<Terrain3D>(id));
     if has(GROUND) && terrain.is_some_and(|terrain| !terrain.heights.is_empty() && !terrain.vertex_colors) {
         rows.push(biomes3d::tabs());
@@ -567,14 +585,21 @@ pub(super) fn says_at(scene: &DocumentWorld3D, index: usize, brush: &Brush, pain
 /// ground, so that it is seen on it. `None` without any ground.
 pub(super) fn ring(theme: &Theme, ray: (Vec3, Vec3), scene: &DocumentWorld3D, brush: &Brush, paints: Paints) -> Option<(Vec3, Shape)> {
     let (layer, radius) = (paints.is_ground(), brush.radius(paints));
-    let middle = ground(scene, &brush.canvas, layer, ray)?;
+    let landscape = if matches!(paints, Paints::Streamed(_)) { scene.world.resources.get::<Streaming3D>() } else { None };
+    let middle = if let Some(stream) = landscape { landscape_brush::touch(stream, ray, FAR) } else { ground(scene, &brush.canvas, layer, ray) }?;
     let around = (0..48).map(|step| {
         let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
         middle + Vec3::new(cos, 0.0, sin) * radius
     });
     // It goes up and down with the land.
-    let mut places = match &brush.canvas.land {
-        Some(land) if layer => land.below(&scene.world, around),
+    let mut places = match (&brush.canvas.land, landscape) {
+        (_, Some(stream)) => around.map(|mut at| {
+            if let Some((height, _)) = stream.active.surface(at.xz()) {
+                at.y = height;
+            }
+            at
+        }).collect(),
+        (Some(land), _) if layer => land.below(&scene.world, around),
         _ => around
             .map(|from| {
                 let on = ground(scene, &brush.canvas, layer, (from + Vec3::Y * radius, Vec3::NEG_Y));
@@ -598,8 +623,35 @@ impl EngineWorkspaceView {
     pub(super) fn paintable(&self) -> Option<usize> {
         let (document, index) = (self.document.as_ref()?, self.selected()?);
         let node = &document.entities[index];
-        let paintable = node.components.iter().any(|component| component.kind == GRASS || component.kind == GROUND);
+        let paintable = node.components.iter().any(|component| matches!(component.kind.as_str(), GRASS | GROUND | LANDSCAPE));
         (paintable && !node.locked(&document.source)).then_some(index)
+    }
+
+    fn begin_landscape(&mut self, index: usize, target: Target, point: Vec2, area: Rect, erase: bool) -> bool {
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        let Some(component) = document.entities[index].components.iter().position(|part| part.kind == LANDSCAPE) else { return false };
+        let scene = &view.scene;
+        let world = &scene.world;
+        let Some(land) = scene.id_of(index).and_then(|id| world.get::<Landscape3D>(id)) else { return true };
+        if !landscape::wanted(world).is_some_and(|wanted| std::ptr::eq(wanted, land)) {
+            return true;
+        }
+        let Some(stream) = world.resources.get::<Streaming3D>() else { return true };
+        let ray = view.stage.camera.ray(point - area.min(), area.size());
+        if landscape_brush::touch(stream, ray, FAR).is_none() {
+            return true;
+        }
+        let before = document.source.clone();
+        match landscape_brush::Stroke::begin(document, &view.library.root, (index, component), land, stream, target) {
+            Ok(stroke) => {
+                let Brush { strength, density, amount, .. } = view.brush;
+                let wanted = if matches!(target, Target::Layer(_)) { amount } else { density };
+                view.brush.stroke = Some(Stroke { on: On::Landscape(Box::new(stroke)), erase, strength, wanted, last: None, before });
+                self.stroke(point, area);
+            }
+            Err(error) => self.push_console(error, true),
+        }
+        true
     }
 
     /// The chosen field of plants, while the brush is out.
@@ -781,6 +833,9 @@ impl EngineWorkspaceView {
         if let Paints::Biome(which) = paints {
             return self.begin_place(index, which, point, area, erase);
         }
+        if let Paints::Streamed(target) = paints {
+            return self.begin_landscape(index, target, point, area, erase);
+        }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let of = |kind: &str| {
             let all = document.entities[index].components.iter().enumerate();
@@ -792,7 +847,7 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Height => of(GRASS).into_iter().take(1).collect(),
             Paints::Kind(at) => of(KIND).into_iter().skip(at).take(1).collect(),
             Paints::Everything => [of(GRASS).into_iter().take(1).collect(), of(KIND)].concat(),
-            Paints::Biome(_) => vec![],
+            Paints::Biome(_) | Paints::Streamed(_) => vec![],
         };
         view.read_now(document);
         let (Some(component), Some(id)) = (components.first().copied(), view.scene.id_of(index)) else { return false };
@@ -849,7 +904,7 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Everything | Paints::Kind(_) => density,
             Paints::Height if erase => 1.0,
             Paints::Height => height,
-            Paints::Layer(_) | Paints::Land(_) | Paints::Biome(_) | Paints::Ramp | Paints::Stamp(_) => amount,
+            Paints::Layer(_) | Paints::Land(_) | Paints::Biome(_) | Paints::Ramp | Paints::Stamp(_) | Paints::Streamed(_) => amount,
         };
         view.brush.stroke = Some(Stroke { on, erase, strength, wanted, last: None, before });
         self.stroke(point, area);
@@ -898,7 +953,10 @@ impl EngineWorkspaceView {
             }
             return;
         }
-        let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
+        let stream = view.brush.stroke.as_ref().filter(|stroke| matches!(stroke.on, On::Landscape(_)))
+            .and_then(|_| view.scene.world.resources.get::<Streaming3D>());
+        let at = if let Some(stream) = stream { landscape_brush::touch(stream, ray, FAR) } else { ground(&view.scene, &view.brush.canvas, layer, ray) };
+        let Some(at) = at else { return };
         let Brush { stroke, canvas, radius, wide, .. } = &mut view.brush;
         let Some(stroke) = stroke else { return };
         let radius = if matches!(stroke.on, On::Biome(_)) { *wide } else { *radius };
@@ -906,6 +964,11 @@ impl EngineWorkspaceView {
         let (wanted, strength) = (stroke.wanted, stroke.strength);
         match &mut stroke.on {
             On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
+            On::Landscape(on) => {
+                if let Some(stream) = stream && let Err(error) = on.dab(stream, &places, radius, wanted, strength, stroke.erase) {
+                    self.push_console(error, true);
+                }
+            }
             On::Land(_) | On::Placed(_) => {}
             On::Biome(place) => {
                 place.dab(document, (&mut view.scene.world, canvas), &places, (radius, strength), stroke.erase);
@@ -940,6 +1003,7 @@ impl EngineWorkspaceView {
             On::Land(land) => land.end(document, stroke.before, keep),
             On::Placed(placed) => placed.end(document, stroke.before, keep),
             On::Biome(place) => result = place.end(document, &mut view.scene.world, stroke.before, keep),
+            On::Landscape(on) => result = on.finish(document, stroke.before, keep),
             On::Plants { index, painted, .. } if keep => {
                 let painted = painted.into_iter().map(|painted| (painted.paint, vec![painted.component])).collect();
                 result = write(document, &mut view.scene.world, index, painted);

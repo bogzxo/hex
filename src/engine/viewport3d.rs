@@ -1029,7 +1029,7 @@ impl Viewport3D {
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
         let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
         self.get_used_to_the_light(Instant::now());
-        if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
+        if let Some(again) = self.scene.show_landscape(&self.library.meshes, document) {
             wake(frame, again);
         }
         // Nothing ticks here, so somebody has to say when path models follow their paths and the ground.

@@ -15,7 +15,7 @@ use horizon::terrain::Heights;
 use super::EngineWorkspaceView;
 use super::asked::Lent;
 use super::assets_dock::Category;
-use super::document::{Document, FileChange, Parts, next_revision};
+use super::document::{self, Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
 use super::lands::{self, Land};
 use super::masks::Mask;
@@ -147,14 +147,18 @@ impl Saves {
     }
 
     /// Hands over what was painted and sculpted in `document`.
-    fn save_strokes(&mut self, document: &Document) {
+    fn save_strokes(&mut self, document: &Document) -> Result<(), String> {
+        for (_, landscape) in document.unsaved_landscapes() {
+            landscape.save().map_err(|why| format!("Can't save landscape edits: {why}"))?;
+        }
         document.unsaved_masks().for_each(|(_, mask)| self.masks.save(mask));
         document.unsaved_lands().for_each(|(_, land)| self.lands.save(land));
+        Ok(())
     }
 
     /// Writes a file that is gone once more, with what is open here.
     fn write_again(&mut self, document: &Document) -> Result<(), String> {
-        self.save_strokes(document);
+        self.save_strokes(document)?;
         let (path, text) = (document.path.clone(), document.source.clone());
         self.written.insert(path.clone(), text.clone());
         let save = Save { path: path.clone(), text: text.clone(), open: true, said: true };
@@ -164,7 +168,7 @@ impl Saves {
 
     /// Hands over `document` if its file won't have its text anyway.
     pub fn hand_over(&mut self, document: &Document, open: bool) -> Result<(), String> {
-        self.save_strokes(document);
+        self.save_strokes(document)?;
         let before: Vec<&Save> = self.waiting.iter().filter(|save| save.open && save.path == document.path).collect();
         if *before.last().map_or(document.saved(), |save| save.text.as_str()) == *document.source {
             return Ok(());
@@ -485,12 +489,12 @@ impl EngineWorkspaceView {
         }
         let mut document = self.kept(path).1.ok_or("Nothing to save")?.clone();
         let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
-        document.go_to_path(target.clone(), &root);
+        document.go_to_path(target.clone(), &root)?;
+        self.saves.save_strokes(&document)?;
         let text = document.source.clone();
         let save = Save { path: target.clone(), text: text.clone(), open: false, said: false };
         let handed_over = self.saves.waiting.hand_over(save, target.clone(), text.clone().into_bytes(), None);
         handed_over.map_err(|error| why_not_saved(&target, &error))?;
-        self.saves.save_strokes(&document);
         for written in self.saves.masks.ended(true) {
             written.result.as_ref().map_err(String::clone)?;
             document.masks.now_on_disk(&written);
@@ -649,6 +653,11 @@ impl EngineWorkspaceView {
     /// only the prefab names such a picture, the scene can't know any more that it isn't saved.
     fn save_strokes_of(&mut self, prefab: &str) -> Result<(), String> {
         let mut painted = vec![];
+        for (path, edits) in self.document.iter().flat_map(Document::unsaved_landscapes) {
+            if prefab.contains(&document::quoted(path)) {
+                edits.save().map_err(|why| format!("Can't save landscape edits: {why}"))?;
+            }
+        }
         for (path, land) in self.document.iter().flat_map(Document::unsaved_lands) {
             if prefab.contains(path) {
                 self.saves.lands.save(land);
