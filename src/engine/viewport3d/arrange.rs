@@ -3,8 +3,8 @@
 
 use glam::{Affine3A, Vec3};
 
-use super::super::document::{Document, Place3};
-use super::super::{EngineWorkspaceView, Hit, Popup};
+use super::super::document::{Document, Place3, Swapped, With};
+use super::super::{Category, Edit, EngineWorkspaceView, Hit, Popup};
 use super::selection;
 use horizon::scene_view::ViewCamera;
 use super::{Span, Viewport3D, join};
@@ -20,6 +20,10 @@ pub(in super::super) enum Arrange {
     /// The same gap between all of them.
     Spread(usize),
     SetDown,
+    Replace,
+    Drop,
+    Isolate,
+    SaveSelection,
     Group,
     Ungroup,
     /// What is chosen as its mirror image.
@@ -123,6 +127,11 @@ impl EngineWorkspaceView {
             entries.extend(SPREADS);
         }
         entries.push((Arrange::SetDown, "Snap to Ground"));
+        entries.push((Arrange::Replace, "Replace\u{2026}"));
+        entries.push((Arrange::Drop, "Drop"));
+        let isolated = self.view3d.borrow().as_ref().is_some_and(|view| view.scene.isolation_counts().is_some());
+        entries.push((Arrange::Isolate, if isolated { "Exit Isolate" } else { "Isolate" }));
+        entries.push((Arrange::SaveSelection, "Save Selection\u{2026}"));
         entries.push((Arrange::Array, "Array\u{2026}"));
         entries.extend(MIRRORS);
         entries.push((Arrange::Group, "Group"));
@@ -146,7 +155,7 @@ impl EngineWorkspaceView {
             return;
         }
         self.popup = None;
-        if !self.is_3d() || self.view3d.get_mut().as_ref().is_some_and(|view| view.dragged.is_some()) {
+        if !self.is_3d() || self.view3d.get_mut().as_ref().is_some_and(|view| view.drags()) {
             return;
         }
         match entry {
@@ -156,6 +165,10 @@ impl EngineWorkspaceView {
             Arrange::High(axis) => self.shift_all(axis, |spans| lined_up(spans, axis, 1.0)),
             Arrange::Spread(axis) => self.shift_all(axis, |spans| spread(spans, axis)),
             Arrange::SetDown => self.set_down_3d(),
+            Arrange::Replace => self.begin_replacing(),
+            Arrange::Drop => self.drop_chosen(),
+            Arrange::Isolate => self.toggle_isolate(),
+            Arrange::SaveSelection => self.begin_save_selection(),
             Arrange::Group => self.group_chosen(),
             Arrange::Ungroup => self.ungroup_chosen(),
             Arrange::Mirror(axis) => self.mirror_chosen(axis),
@@ -167,6 +180,58 @@ impl EngineWorkspaceView {
             Arrange::ToView => self.place_at_view(),
             Arrange::FromView => self.look_from_chosen(),
         }
+    }
+
+    fn begin_replacing(&mut self) {
+        if self.running || self.chosen().is_empty() {
+            return;
+        }
+        let files = self.models_and_prefabs();
+        if files.is_empty() {
+            self.push_console("Add a 3D model or prefab to the project to replace this selection.".to_owned(), false);
+            return;
+        }
+        self.popup = Some(Popup::Replace(files.into()));
+        self.begin_edit(Edit::File, String::new());
+    }
+
+    pub(in crate::engine) fn replace_chosen(&mut self, file: &str) {
+        (self.popup, self.edit) = (None, None);
+        if self.running {
+            return;
+        }
+        let chosen = self.chosen();
+        let Some(document) = &mut self.document else { return };
+        let with = match Category::path(std::path::Path::new(file)) {
+            Some(Category::Models) => With::Model(file),
+            Some(Category::Prefabs) => With::Prefab(file),
+            _ => return,
+        };
+        match document.swap_all(&chosen, with) {
+            Ok(Swapped { entities, lost }) => {
+                self.choose(entities);
+                if !lost.is_empty() {
+                    self.push_console(format!("Replace could not keep {}", lost.join(", ")), false);
+                }
+                self.result(Ok(()));
+            }
+            Err(why) => self.result(Err(why)),
+        }
+    }
+
+    pub(in crate::engine) fn toggle_isolate(&mut self) {
+        if self.running {
+            return;
+        }
+        let chosen = self.chosen();
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
+        if view.scene.clear_isolation().is_none() && !chosen.is_empty() {
+            view.read_now(document);
+            let numbered = super::super::pipeline::numbered_paths(document);
+            let paths = chosen.into_iter().filter_map(|index| numbered.get(index).cloned()).collect();
+            view.scene.isolate(document, paths);
+        }
+        view.ground_known = false;
     }
 
     /// Moves everything that is chosen along an axis of the world, by what `far` says for the boxes of all. One step of

@@ -961,6 +961,9 @@ impl UnsavedBackups {
                 entry.name.clone()
             });
             if let Some(tab) = editor.tab_by_id_mut(id) {
+                if entry.path.is_none() {
+                    tab.restore_numbered_language();
+                }
                 tab.document_mut().set_text(shown);
                 if let Some(caret) = entry.caret {
                     tab.document_mut().move_to(caret, false);

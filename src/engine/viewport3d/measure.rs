@@ -113,6 +113,13 @@ fn written(path: &PathBuf) -> Option<SystemTime> {
 }
 
 impl Measurer {
+    /// Lets the chosen things fall together and puts each one where it came to rest.
+    pub fn drop_all(&self, document: &mut Document, chosen: &[usize], goes_on: &dyn Fn() -> bool) -> Result<Vec<usize>, String> {
+        let rested = self.view.drop_all(document, chosen, goes_on)?;
+        document.set_places(&rested.places, false)?;
+        Ok(rested.lost)
+    }
+
     /// Reads a scene and waits for its models and terrains, as long as `goes_on` says so.
     pub fn new(library: Rc<Library3D>, document: &Document, goes_on: &dyn Fn() -> bool) -> Self {
         let mut view = Viewport3D::new(library, &document.path);

@@ -11,6 +11,7 @@ impl EngineWorkspaceView {
             Hit::Tag(tag, has) => self.press_tag(&tag, has),
             Hit::NewTag(tag) => self.make_tag(&tag),
             Hit::Scatter(offers, name) => self.take_offer(offers, &name),
+            Hit::Replace(file) => self.replace_chosen(&file),
             Hit::TakeTag(tag) => self.press_tag(&tag, tags::Has::All),
             Hit::ManageTags => {
                 (self.popup, self.edit) = (None, None);
@@ -454,7 +455,7 @@ impl EngineWorkspaceView {
             return Some((Category::Scenes, "a scene"));
         }
         match property.key.rsplit('.').next()? {
-            "clip" | "audio" => Some((Category::Audio, "an audio file")),
+            "clip" | "audio" | "sound" => Some((Category::Audio, "an audio file")),
             "prefab" => Some((Category::Prefabs, "a prefab")),
             _ => None,
         }

@@ -123,13 +123,15 @@ pub(super) fn blocks(value: &Value, fields: &[PropertyInfo]) -> Result<String, S
     }
     let block = |entry: &Value| {
         let Value::Object(given) = entry else { return Err(WHAT.to_owned()) };
-        let parts = given.iter().map(|(name, value)| {
-            let Some(field) = fields.iter().find(|field| field.name == name) else {
-                return Err(format!("{WHAT} with the fields {}", fields.iter().map(|field| field.name).collect::<Vec<_>>().join(", ")));
-            };
+        if given.keys().any(|name| fields.iter().all(|field| field.name != name)) {
+            return Err(format!("{WHAT} with the fields {}", fields.iter().map(|field| field.name).collect::<Vec<_>>().join(", ")));
+        }
+        let parts = fields.iter().filter_map(|field| {
+            let name = field.name;
+            let value = given.get(name)?;
             let usual = if field.kind == PropertyKind::Angle { "0deg" } else { "" };
-            let written = Takes::Engine(field.kind).written(value, usual).map_err(|what| format!("{WHAT} in which {name} is {what}"))?;
-            Ok(format!("{name}: {written}"))
+            let written = Takes::Engine(field.kind).written(value, usual).map_err(|what| format!("{WHAT} in which {name} is {what}"));
+            Some(written.map(|written| format!("{name}: {written}")))
         });
         Ok(format!("{{ {} }}", parts.collect::<Result<Vec<_>, String>>()?.join(", ")))
     };

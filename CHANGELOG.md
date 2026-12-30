@@ -35,6 +35,12 @@ Changes in Hex, by version.
 - **Replace with Art** fits a model or prefab to a block. **Restore Blocks** brings back the original geometry.
 - **Building Kit** places prefabs with matching connections. Press R to turn a piece by 90 degrees, or drag to place a row or area.
 
+### 3D scene editing
+
+- **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.
+- **Ruler** measures one segment or a chain in metres. The camera menu saves up to nine views per scene. **Selection Sets** recall groups of entities, and `uses:asset` searches the scene tree for authored references.
+- The viewport shows editable light and spatial sound ranges and can preview the navigation mesh or test a route. **Audio Area 3D** plays a sound within a box or ellipsoid with a configurable fade and reverb.
+
 ### Databases
 
 - **SQLite files** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) open as a list of tables and views with their rows. Hex only reads them here.

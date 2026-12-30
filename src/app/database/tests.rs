@@ -6,6 +6,7 @@ use horizon::ui::palette::CommandPalette;
 use horizon_input::Key;
 use horizon_ui::choices::SortDirection;
 use horizon_ui::commands::{KeyStroke, parse_chord};
+use horizon_ui::editor::CodeEditor;
 use horizon_ui::lists::{ResultView, TableView};
 
 use super::{browse, queries};
@@ -15,6 +16,7 @@ use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::database::statements::{self, Dialect};
 use crate::database::{Database, Part, Place, Server};
+use crate::editor::Editor;
 
 const SHOP: &str = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 1200) INSERT INTO items SELECT i, 'item ' || i FROM n;
@@ -100,6 +102,30 @@ fn a_named_unsaved_sql_tab_can_run_a_statement() {
     let rows = heads(&mut window, "1 row, ");
     assert_eq!(cells(app(&mut window), rows), [["42"]]);
     done(folder, window);
+}
+
+#[test]
+fn an_unsaved_query_is_sql_in_both_panes() {
+    let mut editor = Editor::default();
+    editor.new_file_named("Query.sql");
+    assert!(editor.split_with_itself());
+    let mut second = CodeEditor::new("");
+    assert!(editor.swap_twin_widget(&mut second));
+    assert_eq!(second.textmate_highlighter().map(|grammar| grammar.scope_name()), Some("source.sql"));
+}
+
+#[test]
+fn an_unsaved_query_is_recolored_when_its_file_association_changes() {
+    let mut editor = Editor::default();
+    let id = editor.new_file_named("Query.sql");
+    let scope = |editor: &Editor| {
+        editor.tab_by_id(id).expect("query tab").1.editor()
+            .textmate_highlighter().map(|grammar| grammar.scope_name().to_owned())
+    };
+    assert_eq!(scope(&editor).as_deref(), Some("source.sql"));
+    editor.set_file_associations(vec![("*.sql".into(), "json".into())]);
+    assert_eq!(scope(&editor).as_deref(), Some("source.json"));
+    assert_eq!(editor.active_language_id(), "json");
 }
 
 fn stroke(keys: &str) -> KeyStroke {

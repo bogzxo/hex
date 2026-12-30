@@ -51,6 +51,7 @@ pub(crate) enum Do {
     Replace,
     Kit,
     CutRegion,
+    Drop,
 }
 
 /// One change, as a call has it.
@@ -146,6 +147,8 @@ pub(crate) struct Edited {
     pub broken: Vec<(String, super::super::breaking::Order)>,
     /// Entities whose authored regions need to be baked.
     pub cut: Vec<String>,
+    /// One group per step, so that the things in each group fall together.
+    pub dropped: Vec<Vec<String>>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -188,10 +191,12 @@ impl Scene {
             match result {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::FloorPlan) {
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::FloorPlan | Do::Replace) {
                         edited.placed.extend(stands.iter().cloned());
                     }
-                    if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
+                    if step.what == Do::Drop {
+                        edited.dropped.push(stands);
+                    } else if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
                         edited.strews(group.clone(), !rest.is_empty());
                     } else if step.on_ground != Stands::AsItIs {
                         let on = if let Stands::On(names) = &step.on_ground { names.clone() } else { vec![] };
@@ -419,6 +424,13 @@ impl Scene {
             }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
             Do::CutRegion => return Err("A cut is a step of its own.".to_owned()),
+            Do::Drop => {
+                if !self.is_3d() {
+                    return Err("Only things in 3D scenes can be dropped.".to_owned());
+                }
+                let paths: Vec<_> = all(self)?.into_iter().map(|id| self.path_of(id)).collect();
+                (format!("drop: {}", paths.join(", ")), paths)
+            }
             Do::Environment => {
                 self.environment(step)?;
                 let path = environment3d::entity(&self.document).map(|id| self.path_of(id)).unwrap_or_default();
@@ -1066,6 +1078,23 @@ mod tests {
     }
 
     #[test]
+    fn replace_can_change_two_models_or_use_a_prefab_and_reports_lost_overrides() {
+        let source = "scene 3d\n\nentity Lamp: prefabs.lamp {\n    position: (2, 1, 0),\n    bulb.intensity: 400,\n}\n\nentity Stand {}\n";
+        let (folder, mut scene) = project(source);
+        std::fs::write(folder.path().join("post.obj"), "o Post\n").unwrap();
+        let edited = scene.change(&steps(json!([
+            { "do": "replace", "entities": ["Lamp", "Stand"], "fields": { "model": "post" } },
+            { "do": "replace", "entity": "Stand", "prefab": "lamp" },
+        ]))).unwrap();
+        assert_eq!(edited.placed, ["Lamp", "Stand", "Stand"]);
+        assert!(edited.done[0].contains("Lamp.bulb.intensity"), "{:?}", edited.done);
+        assert_eq!(scene.world_of(scene.at("Lamp").unwrap()), Vec3::new(2.0, 1.0, 0.0));
+        assert!(scene.text().contains("asset: \"post.obj\""));
+        assert!(scene.text().contains("entity Stand: prefabs.lamp"));
+        assert!(refused(json!([{ "do": "replace", "entity": "Ground", "prefab": "lamp", "fields": { "model": "post" } }])).contains("either prefab"));
+    }
+
+    #[test]
     fn a_named_tube_attachment_adds_its_path_once() {
         let (_, scene, _folder) = after(YARD, json!([
             {"do": "add", "name": "Bridge"},
@@ -1183,7 +1212,11 @@ mod tests {
         let wear = json!({ "wear": { "amount": 0.5, "effects": [{ "effect": "scratches", "preset": "old" }, { "effect": "dust", "amount": 0.3 }] } });
         scene.change(&steps(json!([{ "do": "material", "entity": "Ground", "fields": wear }]))).expect("worn");
         let text = scene.text();
-        assert!(text.contains("wear.amount: 0.5") && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"), "{text}");
+        assert!(
+            text.contains("wear: {") && text.contains("amount: 0.5,")
+                && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"),
+            "{text}"
+        );
         // What was set on a copy goes back to what the prefab says.
         scene.change(&steps(json!([{ "do": "set", "entity": "Lamps/Lamp", "fields": { "intensity": null } }]))).expect("taken away");
         assert_eq!(scene.text().matches("bulb.intensity: 500").count(), 1);

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
-use horizon::components3d::{Collider3D, EnvironmentVolume3D, FogShape3D, FogVolume3D};
+use horizon::components3d::{AudioArea3D, AudioAreaShape3D, Collider3D, EnvironmentVolume3D, FogShape3D, FogVolume3D};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
 use horizon::scene3d::Extractor3D;
@@ -50,15 +50,26 @@ pub(super) const COLORS: [(&str, u32); 8] = [
 /// What the engine's own components without a look get, in the order that counts when an entity has several.
 const OF_ENGINE: &[(&str, &str, u32)] = &[
     ("Camera3D", "camera", 0xC9C4DA),
-    ("DirectionalLight3D", "light", 0xE9D35B),
-    ("OmniLight3D", "light", 0xE9D35B),
-    ("SpotLight3D", "light", 0xE9D35B),
-    ("AudioSource3D", "sound", 0x5CCFCB),
-    ("AudioListener3D", "radio", 0x5CCFCB),
+    ("DirectionalLight3D", "light", LIGHT_INK),
+    ("OmniLight3D", "light", LIGHT_INK),
+    ("SpotLight3D", "light", LIGHT_INK),
+    ("AudioSource3D", "sound", SOUND_INK),
+    ("AudioArea3D", "sound", SOUND_INK),
+    ("AudioListener3D", "radio", SOUND_INK),
     (VOLUME, CLOUD, 0x5CCFCB),
     (FOG, CLOUD, 0xC9C4DA),
 ];
 
+const LIGHT_INK: u32 = 0xE9D35B;
+const SOUND_INK: u32 = 0x5CCFCB;
+
+pub(super) fn light_ink() -> Color {
+    color_of(LIGHT_INK)
+}
+
+pub(super) fn sound_ink() -> Color {
+    color_of(SOUND_INK)
+}
 /// The icon of a place with fog and colors of its own. No kind of marker can have it.
 const CLOUD: &str = "cloud";
 
@@ -200,7 +211,7 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
             let marker = &kind.kind.marker;
             (Some(kind.kind.name.clone()), Some(marker.icon), marker.color, marker.shape)
         } else if let Some((kind, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
-            (None, Some(*icon), *color, if [VOLUME, FOG].contains(kind) { Shape::Volume } else { Shape::Point })
+            (None, Some(*icon), *color, if [VOLUME, FOG, "AudioArea3D"].contains(kind) { Shape::Volume } else { Shape::Point })
         } else if is_own && node.kinds().next().is_none() && node.is_leaf() && document.entities[at].base.is_none() {
             (None, None, 0xC9C4DA, Shape::Point)
         } else {
@@ -288,7 +299,7 @@ impl Marks {
 
     /// Puts what is in sight over the scene: the icons, and what the kinds of the shown ones look like. `pointer` is where it is while
     /// it is over the scene.
-    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], pointer: Option<Vec2>, hides_lights: bool) {
+    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], (pointer, resized): (Option<Vec2>, Option<usize>), hides_lights: bool) {
         let Self { marks, places, keeps, behind, near, .. } = self;
         // Thousands that are chosen at once are as many as any others.
         let chosen: HashSet<usize> = chosen.iter().copied().take(MOST_CHOSEN).collect();
@@ -329,6 +340,9 @@ impl Marks {
                     volume(scene, mark, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
                     let fog = scene.world.get::<FogVolume3D>(mark.id).into_iter();
                     fog.flat_map(|fog| fog_shapes(fog, place, color, is_marked)).for_each(|shape| over.shapes.push(shape));
+                    if Some(mark.index) != resized && let Some(area) = scene.world.get::<AudioArea3D>(mark.id) {
+                        audio_area_shapes(area, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
+                    }
                 }
                 Shape::Figure => over.shapes.push(figure(place, color)),
                 Shape::Point => {}
@@ -393,6 +407,22 @@ fn fog_shapes(fog: &FogVolume3D, place: Affine3A, color: Color, is_marked: bool)
     [whole].into_iter().chain(inner)
 }
 
+pub(super) fn audio_area_shapes(area: &AudioArea3D, place: Affine3A, color: Color, is_marked: bool) -> impl Iterator<Item = overlay::Shape> + use<> {
+    let shapes = area.outline(place.into()).map(|(pose, half)| {
+        let place = Affine3A::from(pose);
+        let form = |half| match area.shape {
+            AudioAreaShape3D::Box => Form::Box { place, half },
+            AudioAreaShape3D::Sphere => Form::Ellipsoid { place, half },
+        };
+        let inner = overlay::Shape::new(form(half)).lined(if is_marked { 1.8 } else { 1.0 }, color);
+        let outer = (is_marked && area.fade.is_finite() && area.fade > 0.0).then(|| {
+            overlay::Shape::new(form(half + Vec3::splat(area.fade))).lined(1.0, color.with_alpha(color.a * 0.55))
+        });
+        [Some(inner), outer]
+    });
+    shapes.into_iter().flatten().flatten()
+}
+
 /// Half of the box around a collider.
 pub(super) fn half_of(collider: &Collider3D) -> Vec3 {
     use horizon::components3d::ColliderShape3D as Of;
@@ -405,11 +435,11 @@ pub(super) fn half_of(collider: &Collider3D) -> Vec3 {
 
 impl EngineWorkspaceView {
     /// Puts the marks over the scene, and what one sees while one of them is put down.
-    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>, hides_lights: bool) {
+    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>, resized: Option<usize>, hides_lights: bool) {
         let Some(document) = &self.document else { return };
         let mut marks = self.marks.borrow_mut();
         marks.follow(sight, document, &self.names);
-        marks.lay(over, camera, sight.scene, &self.chosen(), pointer, hides_lights);
+        marks.lay(over, camera, sight.scene, &self.chosen(), (pointer, resized), hides_lights);
         let placing = marks.placing.as_ref().and_then(|kind| self.names.index.kind(kind));
         let Some(kind) = placing else { return };
         let marker = &kind.kind.marker;
@@ -718,7 +748,7 @@ mod tests {
             let from = Instant::now();
             marks.follow(&sight, &document, &names);
             over.clear();
-            marks.lay(&mut over, &camera, &world, &[], None, false);
+            marks.lay(&mut over, &camera, &world, &[], (None, None), false);
             over.lay(&font, area);
             over.paint(&mut ctx, &camera, None);
             took = took.min(from.elapsed().as_secs_f64());
