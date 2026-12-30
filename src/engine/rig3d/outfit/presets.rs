@@ -10,6 +10,8 @@ use super::*;
 
 pub(super) const OUTFITS: &str = "outfits";
 pub(super) const SAVE_OUTFIT: &str = "save outfit";
+const MEASURE_COVERS: &str = "measure coverage";
+const CANCEL_COVERS: &str = "cancel coverage";
 pub(super) const IMPORT: &str = "import garment";
 pub(super) const IMPORT_SLOT: &str = "import slot";
 pub(super) const MAKE: &str = "make garment";
@@ -153,6 +155,19 @@ impl Outfit {
             ""
         };
         parts.actions(SAVE_OUTFIT, vec![Tool::new(SAVE_OUTFIT, "Save as Outfit…").with_variant(Variant::Secondary).off_because(why)]);
+        let unmeasured = if self.show_cover_warning { self.unmeasured_pairs() } else { 0 };
+        if let Some(check) = &self.finds {
+            parts.actions(CANCEL_COVERS, vec![
+                Tool::words(format!("Measuring coverage {} of {}", check.reported, check.total)),
+                Tool::new(CANCEL_COVERS, "Cancel").with_variant(Variant::Secondary),
+            ]);
+        } else if unmeasured > 0 {
+            let why = if self.body.is_none() { "Choose a body first" } else { "" };
+            parts.actions(MEASURE_COVERS, vec![
+                Tool::words(format!("{} unmeasured", counted(unmeasured, "garment pair"))),
+                Tool::new(MEASURE_COVERS, "Detect Covers").with_variant(Variant::Secondary).off_because(why),
+            ]);
+        }
     }
 
     pub(super) fn build_import(&self, parts: &mut Parts<'_>) {
@@ -212,7 +227,11 @@ impl Outfit {
             (OUTFITS, _) => {}
             (SAVE_OUTFIT, Said::Pressed(_)) if !self.wardrobe_task.is_pending() && !self.now.worn.is_empty() => {
                 self.wardrobe_dialog = Some(WardrobeDialog::Save(OutfitFile { garments: self.now.worn.clone() }));
+                self.show_cover_warning = self.unmeasured_pairs() > 0;
+                self.revision += 1;
             }
+            (MEASURE_COVERS, Said::Pressed(_)) => self.find_covers(None),
+            (CANCEL_COVERS, Said::Pressed(_)) => self.cancel_covers(),
             (IMPORT, Said::Pressed(_)) if !self.wardrobe_task.is_pending() => self.wardrobe_dialog = Some(WardrobeDialog::Import),
             (IMPORT_SLOT, Said::Pressed(slot)) => {
                 if let Some((draft, slot)) = self.import.as_mut().zip(GarmentSlot::of_name(slot)) {

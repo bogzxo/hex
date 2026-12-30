@@ -13,9 +13,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use horizon::assets3d::{AssetPath, CookService};
-use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D, OutfitFile};
-use horizon::render3d::nanite::mesh3d::rig::BodyZones;
+use horizon::assets3d::{AssetPath, CookService, CoverProgress, CoverRequest};
+use horizon::components3d::{Garment3D, GarmentCoverage, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D, OutfitFile};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Color;
 use horizon_input::{Key, Modifiers};
@@ -37,7 +36,6 @@ use super::super::thumbs::kept;
 use super::page::{PageModel, Side};
 use super::{Swap, Wearer};
 use crate::words::counted;
-use details::COVERS;
 pub(super) use presets::WardrobeDialog;
 use shelf::Shelf;
 
@@ -68,13 +66,38 @@ struct State {
     materials: Texts,
 }
 
+#[derive(PartialEq, Eq)]
+struct CoverModels {
+    path: AssetPath,
+    garment: AssetPath,
+    under: Vec<AssetPath>,
+    opaque_fabric: bool,
+}
+
+struct CoverCheck {
+    focus: Option<AssetPath>,
+    body: AssetPath,
+    models: Vec<CoverModels>,
+    progress: Arc<CoverProgress>,
+    total: usize,
+    reported: usize,
+    answer: Receiver<Result<Vec<Result<GarmentCoverage, String>>, String>>,
+}
+
+impl Drop for CoverCheck {
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Outfit {
     root: PathBuf,
     /// What reads the models, and the one that wears the garments.
     body: Option<(Arc<Mutex<CookService>>, AssetPath)>,
     /// The garment that is compared with the body on a thread.
-    finds: Option<(AssetPath, Receiver<Result<BodyZones, String>>)>,
+    finds: Option<CoverCheck>,
+    show_cover_warning: bool,
     looks: Option<Looks>,
     scenes: MaterialScenes,
     /// What edits the materials, and the garment that it was opened from while it is in front.
@@ -171,33 +194,93 @@ impl Outfit {
         Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
     }
 
+    fn cover_models(&self, focus: Option<&AssetPath>) -> Vec<CoverModels> {
+        let worn: Vec<_> = self.now.worn.iter().filter_map(|worn| {
+            self.now.files.get(&worn.garment).map(|file| (&worn.garment, file))
+        }).collect();
+        let extra = focus.filter(|focus| worn.iter().all(|(path, _)| *path != *focus))
+            .and_then(|path| self.now.files.get(path).map(|file| (path, file)));
+        worn.iter().copied().chain(extra).map(|(path, file)| CoverModels {
+            path: path.clone(),
+            garment: file.model.clone(),
+            under: worn.iter().filter(|(_, under)| under.slot.is_under(file.slot)).map(|(_, under)| under.model.clone()).collect(),
+            opaque_fabric: self.fabric(file).is_none_or(|fabric| fabric.can_hide_underlayers()),
+        }).collect()
+    }
+
+    fn unmeasured_pairs(&self) -> usize {
+        self.cover_models(None).into_iter().map(|models| {
+            let file = &self.now.files[&models.path];
+            models.under.iter().filter(|under| !file.covers_garments.contains_key(*under)).count()
+        }).sum()
+    }
+
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
-    fn find_covers(&mut self, garment: &AssetPath) {
-        let (Some((cooks, body)), Some(file), None) = (&self.body, self.now.files.get(garment), &self.finds) else { return };
-        let work = cooks.lock().unwrap_or_else(PoisonError::into_inner).covered_by(body, &file.model);
+    fn find_covers(&mut self, focus: Option<&AssetPath>) {
+        let (Some((cooks, body)), None) = (&self.body, &self.finds) else { return };
+        let body = body.clone();
+        let models = self.cover_models(focus);
+        if models.is_empty() {
+            return;
+        }
+        let total = models.iter().map(|one| 1 + one.under.len()).sum();
+        let requests = models.iter().map(|one| CoverRequest {
+            garment: one.garment.clone(), under: one.under.clone(), opaque_fabric: one.opaque_fabric,
+        }).collect();
+        let progress = Arc::new(CoverProgress::default());
+        let work = cooks.lock().unwrap_or_else(PoisonError::into_inner).outfit_coverage(&body, requests, progress.clone());
         let (send, receive) = channel();
         self.changed();
         match std::thread::Builder::new().name("covers".into()).spawn(move || drop(send.send(work()))) {
-            Ok(_) => self.finds = Some((garment.clone(), receive)),
+            Ok(_) => self.finds = Some(CoverCheck { focus: focus.cloned(), body, models, progress, total, reported: 0, answer: receive }),
             Err(error) => self.said = Some((format!("Can't start a thread: {error}"), true)),
         }
     }
 
-    fn take_covers(&mut self, garment: &AssetPath, found: Result<BodyZones, String>) {
+    fn cancel_covers(&mut self) {
+        if self.finds.take().is_some() {
+            self.changed();
+            self.said = Some(("Coverage detection canceled".into(), false));
+        }
+    }
+
+    fn take_covers(&mut self, models: &[CoverModels], found: Vec<Result<GarmentCoverage, String>>, focus: Option<&AssetPath>) {
         self.changed();
-        let name = short(garment.as_str(), GARMENTS).to_owned();
-        self.said = Some(match found {
-            Err(why) => (format!("Can't detect what {name} covers: {why}"), true),
-            Ok(zones) => {
-                let Some(mut now) = self.now.files.get(garment).map(|file| (**file).clone()) else { return };
-                let before = now.covers;
-                now.set_covers(zones);
-                let words = now.covered().join(", ");
-                if now.covers != before {
-                    self.change(garment, COVERS, |file| *file = now);
+        let mut updates = Vec::new();
+        let mut problem = None;
+        let mut selected = None;
+        for (one, found) in models.iter().zip(found) {
+            let name = short(one.path.as_str(), GARMENTS);
+            match found {
+                Ok(found) => {
+                    let Some(before) = self.now.files.get(&one.path) else { continue };
+                    let mut now = (**before).clone();
+                    now.set_covers(found.skin);
+                    now.covers_garments.extend(found.garments);
+                    if focus == Some(&one.path) {
+                        let words = now.covered().join(", ");
+                        selected = Some(if words.is_empty() {
+                            format!("{name} covers no part of the body completely")
+                        } else {
+                            format!("{name} covers: {words}")
+                        });
+                    }
+                    if now != **before {
+                        updates.push((one.path.clone(), Rc::new(now)));
+                    }
                 }
-                (if words.is_empty() { format!("{name} covers no part of the body completely") } else { format!("{name} covers: {words}") }, false)
+                Err(why) => {
+                    problem.get_or_insert_with(|| format!("Can't detect what {name} covers: {why}"));
+                }
             }
+        }
+        if !updates.is_empty() {
+            self.step(None);
+            self.now.files.extend(updates);
+        }
+        self.said = Some(match problem {
+            Some(why) => (why, true),
+            None => (selected.unwrap_or_else(|| "Measured outfit coverage".into()), false),
         });
     }
 
@@ -667,7 +750,7 @@ impl PageModel for Outfit {
         match entry {
             MENU_WEAR => self.toggle(&garment),
             MENU_HIDE => self.hide(&garment),
-            MENU_COVERS => self.find_covers(&garment),
+            MENU_COVERS => self.find_covers(Some(&garment)),
             _ => {
                 if let Some(saved) = self.saved.get(&garment).cloned() {
                     self.step(None);
@@ -963,11 +1046,30 @@ impl PageModel for Outfit {
         let (has_images, finds_images) = self.bench.poll();
         self.revision += u64::from(has_images);
         let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy()) || self.wardrobe_task.is_pending();
-        let Some((garment, answer)) = self.finds.take() else { return draws };
-        match answer.try_recv() {
-            Err(TryRecvError::Empty) => self.finds = Some((garment, answer)),
-            Ok(found) => self.take_covers(&garment, found),
-            Err(TryRecvError::Disconnected) => self.take_covers(&garment, Err("the comparison stopped unexpectedly".into())),
+        let Some(mut check) = self.finds.take() else { return draws };
+        let completed = check.progress.completed();
+        if completed != check.reported {
+            check.reported = completed;
+            self.revision += 1;
+        }
+        match check.answer.try_recv() {
+            Err(TryRecvError::Empty) => self.finds = Some(check),
+            Ok(Ok(found)) if self.body.as_ref().is_some_and(|(_, body)| *body == check.body)
+                && self.cover_models(check.focus.as_ref()) == check.models => {
+                self.take_covers(&check.models, found, check.focus.as_ref());
+            }
+            Ok(Ok(_)) => {
+                self.changed();
+                self.said = Some(("The outfit changed during detection. Run Detect Covers again.".into(), true));
+            }
+            Ok(Err(why)) => {
+                self.changed();
+                self.said = Some((why, true));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.changed();
+                self.said = Some(("Coverage detection stopped unexpectedly".into(), true));
+            }
         }
         draws || self.finds.is_some()
     }
@@ -1154,6 +1256,7 @@ mod tests {
     use super::super::wearer::Written3D;
     use super::*;
     use horizon_ui::details::DetailsEvent;
+    use horizon::render3d::nanite::mesh3d::rig::BodyZones;
 
     fn outfit(slots: &[(&str, &str)]) -> Outfit {
         let mut own = Outfit::default();
@@ -1427,15 +1530,64 @@ mod tests {
     fn what_a_garment_covers_is_a_step_of_its_own_and_only_if_it_is_new() {
         let mut own = outfit(&[("shirt", "top")]);
         let zones = |name| BodyZones::named(name).unwrap();
+        let shirt = path("shirt");
+        let models = own.cover_models(Some(&shirt));
         for _ in 0..2 {
-            own.take_covers(&path("shirt"), Ok(zones("belly") | zones("arms")));
+            let found = GarmentCoverage { skin: zones("belly") | zones("arms"), ..Default::default() };
+            own.take_covers(&models, vec![Ok(found)], Some(&shirt));
             assert_eq!(own.status(), ("shirt covers: arms, belly".to_owned(), false));
         }
         assert_eq!(own.back.len(), 1);
-        own.take_covers(&path("shirt"), Err("no bones".into()));
+        own.take_covers(&models, vec![Err("no bones".into())], Some(&shirt));
         assert!(own.status().1 && own.is_changed());
         own.history(false);
         assert!(!own.is_changed());
+    }
+
+    #[test]
+    fn saving_an_outfit_can_report_unmeasured_pairs() {
+        let mut own = outfit(&[("briefs", "under"), ("tights", "skin"), ("pants", "legs")]);
+        for name in ["briefs", "tights", "pants"] {
+            own.toggle(&path(name));
+        }
+        own.heard(Side::Left, presets::SAVE_OUTFIT, Said::Pressed(presets::SAVE_OUTFIT.into()));
+        assert!(own.show_cover_warning);
+        assert_eq!(own.unmeasured_pairs(), 3);
+        let models = own.cover_models(None);
+        assert_eq!(models.iter().map(|own| own.under.len()).collect::<Vec<_>>(), [0, 1, 2]);
+        let found = models.iter().map(|own| Ok(GarmentCoverage {
+            skin: BodyZones::NONE,
+            garments: own.under.iter().cloned().map(|under| (under, BodyZones::NONE)).collect(),
+        })).collect();
+        own.take_covers(&models, found, None);
+        assert_eq!(own.unmeasured_pairs(), 0);
+        own.history(false);
+        assert_eq!(own.unmeasured_pairs(), 3);
+    }
+
+    #[test]
+    fn detect_covers_from_details_can_be_canceled_without_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("shirt", "top")]);
+        let work = horizon::core::threading::WorkScheduler::new(1);
+        let cooks = Arc::new(Mutex::new(CookService::new(dir.path(), work)));
+        own.body = Some((cooks, AssetPath::new("body.glb")));
+        let shirt = path("shirt");
+        own.chosen = Some(shirt.clone());
+        let before = own.now.files.clone();
+        own.wants(DetailsEvent::Pressed("covers".into()));
+        let check = own.finds.as_ref().expect("the details button starts detection");
+        assert_eq!(check.models[0].path, shirt);
+        let progress = check.progress.clone();
+        own.heard(Side::Left, "cancel coverage", Said::Pressed("cancel coverage".into()));
+        assert!(progress.is_cancelled() && own.finds.is_none());
+        assert_eq!(own.now.files, before);
+        assert!(own.back.is_empty() && own.forth.is_empty());
+
+        own.wants(DetailsEvent::Pressed("covers".into()));
+        let progress = own.finds.as_ref().unwrap().progress.clone();
+        drop(own);
+        assert!(progress.is_cancelled());
     }
 
     #[test]

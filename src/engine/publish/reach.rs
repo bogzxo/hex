@@ -434,13 +434,19 @@ fn references<'a>(
     let mut found = Vec::new();
     // Whether each open brace belongs to a cooked component.
     let mut open = Vec::new();
+    let mut cover_map = None;
+    let is_garment = owner.to_ascii_lowercase().ends_with(".garment.hor");
     for (at, token) in tokens.iter().enumerate() {
         let before = |steps: usize| at.checked_sub(steps).map(|at| &tokens[at]);
+        let cover_key = cover_map == Some(open.len()) && matches!(tokens.get(at + 1), Some(Token::Mark(':')));
         match token {
             Token::Mark('{') => {
                 let mut is_cooked = false;
                 if let (Some(Token::Name(group)), Some(Token::Mark(':'))) = (before(2), before(1)) {
                     is_cooked = open.last() == Some(&true) && COOKED_GROUPS.contains(&&**group);
+                    if is_garment && open.len() == 1 && group == "covers_garments" {
+                        cover_map = Some(open.len() + 1);
+                    }
                 } else if let [Token::Name(word), Token::Name(_)] = &tokens[..tokens.len().min(2)]
                     && word == "material"
                     && open.is_empty()
@@ -463,7 +469,13 @@ fn references<'a>(
                 }
                 open.push(is_cooked);
             }
-            Token::Mark('}') => _ = open.pop(),
+            Token::Mark('}') => {
+                if cover_map == Some(open.len()) {
+                    cover_map = None;
+                }
+                open.pop();
+            }
+            Token::Name(_) | Token::Text(_) if cover_key => {}
             Token::Name(name) => found.extend(index.dotted(name).map(|file| (file, Way::Other))),
             Token::Text(text) => {
                 if in_3d
@@ -1229,7 +1241,7 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, Mesh3D mesh { asset: "m/swap
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
             ("Main.scene.hor", "scene 3d\nentity Ada { Garment3D top { garment: \"clothes/shirt.garment.hor\" }, Outfit3D outfit { } }\n"),
             ("Dresser.hor", "behaviour Dresser { on ready { me.outfit.wear(garments.coat); } }"),
-            ("clothes/shirt.garment.hor", "let garment = { slot: \"top\", model: \"clothes/shirt.glb\", fabric: \"materials/wool.material.hor\" };"),
+            ("clothes/shirt.garment.hor", r#"let garment = { slot: "top", model: "clothes/shirt.glb", fabric: "materials/wool.material.hor", covers_garments: { "clothes/hat.obj": [] } };"#),
             ("clothes/coat.garment.hor", "let garment = { slot: \"outer\", model: \"clothes/coat.obj\" };"),
             ("clothes/hat.garment.hor", "let garment = { slot: \"hat\", model: \"clothes/hat.obj\" };"),
             ("materials/wool.material.hor", "material Wool { }"),
