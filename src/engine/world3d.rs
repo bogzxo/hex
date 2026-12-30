@@ -349,7 +349,11 @@ impl DocumentWorld3D {
             self.assets.invalidate(&stale);
         }
         self.assets.invalidate(&path);
-        let entities = match self.assets.entities_there_are(&path) {
+        let resolved = {
+            let _slow = SlowRender::scope("scene assets and prefabs", "resolve");
+            self.assets.entities_there_are(&path)
+        };
+        let entities = match resolved {
             Ok((entities, mut without)) => {
                 // Inside of the project everybody knows where that is.
                 let root = format!("{}/", self.root.to_string_lossy().replace('\\', "/"));
@@ -400,7 +404,11 @@ impl DocumentWorld3D {
             report: SpawnReport::default(),
             touched: 0,
         };
-        edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        {
+            let _slow = SlowRender::scope("resolved scene entities", "apply to the world");
+            edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        }
+        let _slow = SlowRender::scope("scene parts, links and lighting", "refresh");
         let part = self.part.clone();
         cut_grounds(edit.world, &self.nodes, &part);
         #[cfg(test)]
@@ -499,9 +507,9 @@ impl DocumentWorld3D {
     }
 
     /// Shows what the running game has moved or taken away as the game has it, by the names from the root of the scene
-    /// down, and everything else as the document has it. `held` is an entity somebody is dragging, which follows the hand.
-    pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: Option<usize>) {
-        let held = held.and_then(|index| self.id_of(index));
+    /// down, and everything else as the document has it. The dragged entities in `held` follow the hand.
+    pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: &[usize]) {
+        let held: HashSet<_> = held.iter().filter_map(|index| self.id_of(*index)).collect();
         let before = std::mem::take(&mut self.followed);
         if game.is_empty() && before.is_empty() {
             return;
@@ -512,13 +520,13 @@ impl DocumentWorld3D {
             paths
         });
         for (path, shown) in game {
-            let Some(id) = paths.ids.get(path).copied().filter(|id| Some(*id) != held) else { continue };
+            let Some(id) = paths.ids.get(path).copied().filter(|id| !held.contains(id)) else { continue };
             let (pose, enabled) = paths.own[&id];
             self.followed.insert(id);
             self.show(id, shown.pose.map_or(pose, Spatial::D3), shown.enabled.unwrap_or(enabled));
         }
         for id in before {
-            if !self.followed.contains(&id)
+            if !held.contains(&id) && !self.followed.contains(&id)
                 && let Some((pose, enabled)) = paths.own.get(&id).copied()
             {
                 self.show(id, pose, enabled);
@@ -1152,16 +1160,16 @@ mod tests {
             // Of the game's own making.
             ("Hall/Spark".to_owned(), pose(40.0)),
         ]);
-        world.follow(&game, None);
+        world.follow(&game, &[]);
         assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [20.0, 30.0, 2.0]);
 
         // What somebody drags follows the hand, and an edit of something else takes nobody away from the game.
         document.write_field(2, None, "position", "(5, 0, 0)".into()).unwrap();
         world.read(&document);
-        world.follow(&game, Some(2));
+        world.follow(&game, &[2]);
         assert_eq!([at(&world, 1).x, at(&world, 2).x], [20.0, 5.0]);
 
-        world.follow(&BTreeMap::new(), None);
+        world.follow(&BTreeMap::new(), &[]);
         assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [0.0, 5.0, 2.0]);
     }
 

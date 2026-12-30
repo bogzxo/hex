@@ -271,6 +271,9 @@ impl EngineWorkspaceView {
     /// What a field has, or would have if nothing is written.
     pub(super) fn value_of(&self, id: usize, property: &Property, bases: &mut Bases) -> Option<String> {
         let doc = self.document.as_ref()?;
+        if let Some(value) = self.viewport_drag_value(doc, id, property.component, &property.key) {
+            return Some(value);
+        }
         let plain_size = (property.component.is_none() && &*property.key == "size")
             .then(|| self.viewport.plain_size(doc, id))
             .flatten();

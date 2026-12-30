@@ -1,7 +1,6 @@
 //! Viewport outlines and single-step edits for local lights and spatial sounds.
 
 use std::f32::consts::TAU;
-use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::{AudioArea3D, AudioSource3D, OmniLight3D, SpotLight3D};
@@ -11,8 +10,9 @@ use horizon_core::{Color, Rect};
 use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, SceneLabel, Shape, plane_meets, secondary_ink, stepped};
 use horizon_ui::Cursor;
 
-use super::{EngineWorkspaceView, Grasp, OverScene, SLOW_STEP, Viewport3D};
-use super::super::{document, markers3d};
+use super::drag_edit::{DragEdit, FieldPreview, FieldValue as Preview};
+use super::{Document, EngineWorkspaceView, Grasp, OverScene, Viewport3D};
+use super::super::markers3d;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine) struct Grip {
@@ -26,30 +26,6 @@ enum Value {
     Distance { least: f32, most: f32 },
     Angle { reach: f32, least: f32 },
     Size { size: Vec3, axis: usize, metres_per_unit: f32 },
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Preview {
-    Number(f32),
-    Angle(f32),
-    Size(Vec3),
-}
-
-impl Preview {
-    fn text(self) -> String {
-        match self {
-            Self::Number(value) => format!("{value:.2}"),
-            Self::Angle(value) => format!("{value:.2}deg"),
-            Self::Size(size) => document::triple(size),
-        }
-    }
-
-    fn number(self) -> Option<f32> {
-        match self {
-            Self::Number(value) | Self::Angle(value) => Some(value),
-            Self::Size(_) => None,
-        }
-    }
 }
 
 impl Value {
@@ -107,19 +83,24 @@ impl Range {
 pub(super) struct Drag {
     index: usize,
     range: Range,
-    revision: u64,
-    before: String,
+    edit: DragEdit,
     offset: f32,
     plane: Vec3,
     preview: Option<Preview>,
-    written: Option<Preview>,
-    large: bool,
     pub(super) says: String,
 }
 
 impl Drag {
     pub(super) fn grip(&self) -> Option<Grip> {
         self.range.grip
+    }
+
+    pub(super) fn preview(&self, document: &Document) -> Option<FieldPreview> {
+        if !self.edit.matches(document) {
+            return None;
+        }
+        let grip = self.grip()?;
+        Some(FieldPreview { entity: self.index, component: grip.component, field: grip.field, value: self.preview? })
     }
 }
 
@@ -144,7 +125,7 @@ fn cone(at: Vec3, ahead: Vec3, right: Vec3, up: Vec3, reach: f32, angle: f32, in
 impl EngineWorkspaceView {
     pub(super) fn resized_audio_area(&self, view: &Viewport3D) -> Option<usize> {
         let drag = view.range_drag.as_ref().filter(|drag| drag.preview.is_some())?;
-        let document = self.document.as_ref().filter(|document| document.revision() == drag.revision)?;
+        let document = self.document.as_ref().filter(|document| drag.edit.matches(document))?;
         let component = document.entities.get(drag.index)?.components.get(drag.grip()?.component)?;
         (component.kind == "AudioArea3D").then_some(drag.index)
     }
@@ -161,7 +142,7 @@ impl EngineWorkspaceView {
         let bulb = markers3d::light_ink();
         let sound = markers3d::sound_ink();
         let preview = |kind: &str, field| {
-            let drag = view.range_drag.as_ref().filter(|drag| drag.index == index && drag.revision == document.revision())?;
+            let drag = view.range_drag.as_ref().filter(|drag| drag.index == index && drag.edit.matches(document))?;
             let grip = drag.grip()?;
             (grip.field == field && node.components.get(grip.component)?.kind == kind).then_some(drag.preview).flatten()
         };
@@ -276,20 +257,19 @@ impl EngineWorkspaceView {
         let Some((range, ray)) = found else { return false };
         let Some(plane) = (ray.1 - range.along * ray.1.dot(range.along)).try_normalize() else { return false };
         let Some(start) = plane_meets(ray, range.end(), plane) else { return false };
-        let revision = document.revision();
-        let before = document.source.clone();
+        let edit = DragEdit::new(document, document.source.clone());
         let offset = (start - range.end()).dot(range.along);
         if let Some(view) = self.view3d.get_mut() {
-            view.range_drag = Some(Drag { index, range, revision, before, offset, plane, preview: None, written: None, large: false, says: String::new() });
+            view.range_drag = Some(Drag { index, range, edit, offset, plane, preview: None, says: String::new() });
         }
         true
     }
 
     pub(super) fn pull_range(&mut self, point: Vec2, area: Rect, free: bool) -> bool {
-        let Some((document, view)) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()) else { return false };
+        let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(drag) = &mut view.range_drag else { return false };
         let _slow = SlowRender::scope("a viewport range handle", "drag");
-        if document.revision() != drag.revision {
+        if !drag.edit.matches(document) {
             view.range_drag = None;
             return true;
         }
@@ -299,37 +279,19 @@ impl EngineWorkspaceView {
         let Some((value, says)) = range.edit.read(value, view.grid.filter(|_| !free)) else { return true };
         (drag.preview, drag.says) = (Some(value), says);
         self.hover = Some(point);
-        if !drag.large && drag.written != drag.preview && let Some(grip) = drag.grip() {
-            let began = Instant::now();
-            let result = document.preview_field(drag.index, Some(grip.component), grip.field, value.text());
-            drag.large = began.elapsed() > SLOW_STEP;
-            drag.revision = document.revision();
-            if result.is_ok() {
-                drag.written = Some(value);
-            }
-            self.result(result);
-        }
         true
     }
 
     pub(in crate::engine) fn end_range(&mut self, keep: bool) -> bool {
         let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.range_drag.take()) else { return false };
-        if let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision) {
-            if keep {
-                let result = if drag.written != drag.preview && let Some((grip, value)) = drag.grip().zip(drag.preview) {
+        if let Some(document) = self.document.as_mut() {
+            let value = drag.grip().zip(drag.preview);
+            let result = drag.edit.finish(document, keep, |document| {
+                value.map_or(Ok(()), |(grip, value)| {
                     document.preview_field(drag.index, Some(grip.component), grip.field, value.text())
-                } else {
-                    Ok(())
-                };
-                if result.is_ok() {
-                    document.finish_edit(drag.before);
-                } else {
-                    document.cancel_edit(drag.before);
-                }
-                self.result(result);
-            } else {
-                document.cancel_edit(drag.before);
-            }
+                })
+            });
+            self.result(result);
         }
         true
     }
@@ -338,6 +300,7 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::super::super::script_saved_tests::Shown;
+    use super::super::document;
     use super::*;
 
     fn drag_points(shown: &Shown, label: &str, change: impl FnOnce(Range) -> f32) -> (Vec2, Vec2) {
@@ -358,9 +321,13 @@ mod tests {
         shown.look();
         let area = Shown::BOUNDS;
         let (from, to) = drag_points(&shown, "Light Range", |_| 3.0);
+        let revision = shown.view().document.as_ref().unwrap().revision();
         assert!(shown.view_mut().grab_range(from, area));
         assert!(shown.view_mut().pull_range(to, area, true));
-        assert!(shown.source().contains("range: 11.00"), "the light changes while held");
+        let document = shown.view().document.as_ref().unwrap();
+        assert_eq!(document.revision(), revision, "the first movement does not reparse the document");
+        assert_eq!(shown.source(), source);
+        assert_eq!(shown.view().viewport_drag_value(document, 0, Some(0), "range").as_deref(), Some("11.00"));
         assert!(shown.view_mut().end_range(true));
         assert!(shown.source().contains("range: 11.00"), "{}", shown.source());
         shown.view_mut().document.as_mut().unwrap().undo();
@@ -368,25 +335,36 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_range_drag_defers_document_edits_and_escape_restores_the_original() {
+    fn a_range_drag_preserves_escape_save_and_a_change_from_outside() {
         let source = "scene 3d\nentity Lamp {\n    OmniLight3D lamp { range: 8 },\n}\n";
         let mut shown = Shown::new(source);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Light.scene.hor");
+        std::fs::write(&file, source).unwrap();
+        shown.view_mut().document = Some(Document::parse(file.clone(), source.into()).unwrap());
         shown.look();
         let area = Shown::BOUNDS;
         let (from, to) = drag_points(&shown, "Light Range", |_| 3.0);
         assert!(shown.view_mut().grab_range(from, area));
-        shown.view_mut().view3d.get_mut().as_mut().unwrap().range_drag.as_mut().unwrap().large = true;
         assert!(shown.view_mut().pull_range(to, area, true));
         assert_eq!(shown.source(), source);
-        assert!(shown.view_mut().end_range(true));
-        assert!(shown.source().contains("range: 11.00"));
-        shown.view_mut().document.as_mut().unwrap().undo();
-        assert_eq!(shown.source(), source);
-        shown.look();
-        assert!(shown.view_mut().grab_range(from, area));
-        assert!(shown.view_mut().pull_range(to, area, true));
         assert!(shown.view_mut().end_range(false));
         assert_eq!(shown.source(), source);
+        assert!(shown.view_mut().grab_range(from, area));
+        assert!(shown.view_mut().pull_range(to, area, true));
+        let external = format!("{source}entity Other {{}}\n");
+        std::fs::write(&file, &external).unwrap();
+        assert!(shown.view_mut().document.as_mut().unwrap().follow_file(external.clone()).unwrap());
+        assert!(shown.view_mut().end_range(true));
+        assert_eq!(shown.source(), external);
+        shown.look();
+
+        assert!(shown.view_mut().grab_range(from, area));
+        assert!(shown.view_mut().pull_range(to, area, true));
+        assert!(shown.view_mut().end_range(true));
+        assert!(shown.view_mut().save());
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("range: 11.00") && saved.contains("entity Other"));
     }
 
     #[test]

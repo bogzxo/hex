@@ -539,6 +539,7 @@ enum Popup {
     Cameras,
     ManageViews(viewport3d::ViewMenu),
     MoreTools,
+    MoreLooks,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
     Replace(Rc<[String]>),
@@ -598,6 +599,7 @@ impl Popup {
             Self::Lights => Some(Hit::View3D(viewport3d::Chip::Lights)),
             Self::Cameras | Self::ManageViews(_) => Some(Hit::View3D(viewport3d::Chip::Cameras)),
             Self::MoreTools => Some(Hit::View3D(viewport3d::Chip::MoreTools)),
+            Self::MoreLooks => Some(Hit::View3D(viewport3d::Chip::MoreLooks)),
             Self::Arrange | Self::Replace(_) => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::SelectionSets | Self::ManageSets(_) => Some(Hit::SelectionSets),
             Self::Create => Some(Hit::AddEntity),
@@ -1982,6 +1984,7 @@ impl EngineWorkspaceView {
             Popup::Cameras => self.camera_menu(),
             Popup::ManageViews(menu) => self.manage_views_menu(*menu),
             Popup::MoreTools => self.more_tools_3d(),
+            Popup::MoreLooks => self.more_looks_3d(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Replace(files) => {
                 let filter = self.edit.as_ref().map_or("", |edit| edit.text()).to_lowercase();
