@@ -72,6 +72,7 @@ mod ways;
 mod rig3d;
 pub(crate) mod runtime;
 mod saves;
+mod scene_change;
 mod schema3d;
 mod scene_tree;
 mod sculpt3d;

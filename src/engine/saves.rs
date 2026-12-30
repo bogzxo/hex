@@ -19,6 +19,7 @@ use super::document::{Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
 use super::lands::{self, Land};
 use super::masks::Mask;
+use super::scene_change::ShapeSave;
 use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay, write_atomic};
 
 /// The text of a document on its way to its file.
@@ -80,15 +81,6 @@ fn put(path: &Path, text: &str) -> Result<(), EditorError> {
         }
         _ => Ok(()),
     }
-}
-
-pub(super) struct ShapeSave {
-    pub(super) path: PathBuf,
-    pub(super) revision: u64,
-    pub(super) open: Option<Vec<String>>,
-    pub(super) task: super::file_editor::ProjectTask<Result<String, String>>,
-    pub(super) save_scene: bool,
-    pub(super) discarded: bool,
 }
 
 #[derive(Default)]

@@ -1,0 +1,118 @@
+//! A model edit on its way back to the scene that requested it.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use super::EngineWorkspaceView;
+use super::document::Document;
+use super::file_editor::ProjectTask;
+use super::viewport3d::Viewport3D;
+
+pub(super) enum SceneChange {
+    Shape(Option<Vec<String>>),
+}
+
+impl SceneChange {
+    fn finished(self, view: &mut Viewport3D, result: &Result<(), String>) {
+        match self {
+            Self::Shape(open) => view.shape_write_finished(open, result),
+        }
+    }
+
+    fn discarded(&self, view: &mut Viewport3D) {
+        match self {
+            Self::Shape(_) => view.shape_write_discarded(),
+        }
+    }
+}
+
+/// A worker can leave behind a file that is only needed if its edit is accepted.
+#[derive(Default)]
+pub(super) struct SceneFiles {
+    pub(super) keep: Option<Box<dyn FnOnce() + Send>>,
+    pub(super) note: Option<String>,
+}
+
+pub(super) struct ShapeSave {
+    pub(super) path: PathBuf,
+    revision: u64,
+    change: SceneChange,
+    task: ProjectTask<Result<(String, SceneFiles), String>>,
+    pub(super) save_scene: bool,
+    discarded: bool,
+}
+
+impl EngineWorkspaceView {
+    pub(super) fn start_scene_change(
+        &mut self,
+        change: SceneChange,
+        work: impl FnOnce(&Path, &mut Document) -> Result<SceneFiles, String> + Send + 'static,
+    ) -> bool {
+        let (Some(root), Some(document)) = (&self.project, &self.document) else { return false };
+        if self.saves.shape_save.is_some() {
+            self.result(Err("A shape change is still being saved.".into()));
+            return false;
+        }
+        let path = document.path.clone();
+        let revision = document.revision();
+        let snapshot = (root.clone(), path.clone(), document.source.clone());
+        let mut task = ProjectTask::default();
+        match task.start_with(snapshot, move |(root, path, source)| {
+            let mut draft = Document::parse(path, source)?;
+            let files = work(&root, &mut draft)?;
+            Ok((draft.source, files))
+        }) {
+            Ok(()) => {
+                self.saves.shape_failure.take_if(|(file, _)| *file == path);
+                self.saves.shape_save = Some(ShapeSave { path, revision, change, task, save_scene: false, discarded: false });
+                true
+            }
+            Err((_, why)) => {
+                self.result(Err(why));
+                false
+            }
+        }
+    }
+
+    pub(super) fn shape_saving_path(&self) -> Option<PathBuf> {
+        self.saves.shape_save.as_ref().filter(|save| !save.discarded).map(|save| save.path.clone())
+    }
+
+    pub(super) fn take_shape_change(&mut self, until: Option<Instant>) -> Option<(PathBuf, bool, Result<(), String>)> {
+        let result = self.saves.shape_save.as_mut()?.task.finish(until)?;
+        let save = self.saves.shape_save.take().unwrap();
+        if save.discarded {
+            return None;
+        }
+        let shown = self.document.as_ref().is_some_and(|doc| doc.path == save.path);
+        let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&save.path) };
+        let mut note = None;
+        let result = result.and_then(|written| written).and_then(|(source, files)| {
+            let document = document.filter(|doc| (!shown || !self.running) && doc.revision() == save.revision)
+                .ok_or("The scene changed while the shape was saving. Apply the edit again.")?;
+            document.change_text(source)?;
+            if let Some(keep) = files.keep {
+                keep();
+            }
+            note = files.note;
+            Ok(())
+        });
+        if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == save.path) {
+            save.change.finished(view, &result);
+        }
+        if let Some(note) = note {
+            self.push_console(note, false);
+        }
+        Some((save.path, save.save_scene, result))
+    }
+
+    pub(super) fn discard_shape_change(&mut self, path: &Path) {
+        if let Some(save) = self.saves.shape_save.as_mut().filter(|save| save.path == path) {
+            save.discarded = true;
+            save.save_scene = false;
+            if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == path) {
+                save.change.discarded(view);
+            }
+        }
+    }
+}

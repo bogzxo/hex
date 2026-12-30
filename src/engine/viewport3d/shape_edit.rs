@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+#[cfg(test)]
 use std::time::Instant;
 
 use glam::{Affine3, Quat, Vec2, Vec3};
@@ -17,9 +18,8 @@ use horizon_ui::{
 
 use super::super::block_mesh::{self, Operation};
 use super::super::document::Document;
-use super::super::file_editor::ProjectTask;
 use super::super::world3d::DocumentWorld3D;
-use super::super::saves::ShapeSave;
+use super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::floor_plan::{self, component};
 use super::super::{Category, EngineWorkspaceView, gizmos3d, pipeline};
 use super::scattering::Offers;
@@ -213,82 +213,14 @@ impl EngineWorkspaceView {
         open: Option<Vec<String>>,
         work: impl FnOnce(&Path, &mut Document) -> Result<(), String> + Send + 'static,
     ) {
-        let (Some(root), Some(document), Some(view)) =
-            (&self.project, &self.document, self.view3d.get_mut())
-        else {
-            return;
-        };
-        if self.saves.shape_save.is_some() {
-            self.result(Err("A shape change is still being saved.".into()));
+        if self.view3d.get_mut().is_none() {
             return;
         }
-        let path = document.path.clone();
-        let snapshot = (root.clone(), path.clone(), document.source.clone());
-        let mut task = ProjectTask::default();
-        match task.start_with(snapshot, move |(root, path, source)| {
-            Document::parse(path, source).and_then(|mut draft| {
-                work(&root, &mut draft)?;
-                Ok(draft.source)
-            })
-        }) {
-            Ok(()) => {
-                view.shape_writing = true;
-                self.saves.shape_failure.take_if(|(file, _)| *file == path);
-                self.saves.shape_save = Some(ShapeSave { path, revision: document.revision(), open, task, save_scene: false, discarded: false });
-            }
-            Err((_, why)) => self.result(Err(why)),
-        }
-    }
-
-    pub(in crate::engine) fn shape_saving_path(&self) -> Option<PathBuf> {
-        self.saves.shape_save.as_ref().filter(|save| !save.discarded).map(|save| save.path.clone())
-    }
-
-    pub(in crate::engine) fn take_shape_change(&mut self, until: Option<Instant>) -> Option<(PathBuf, bool, Result<(), String>)> {
-        let result = self.saves.shape_save.as_mut()?.task.finish(until)?;
-        let save = self.saves.shape_save.take().unwrap();
-        let shown = self.document.as_ref().is_some_and(|doc| doc.path == save.path);
-        let view = self.view3d.get_mut().as_mut().filter(|view| view.path == save.path);
-        let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&save.path) };
-        if save.discarded {
-            return None;
-        }
-        let result = result.and_then(|written| written).and_then(|source| {
-            let document = document.filter(|doc| (!shown || !self.running) && doc.revision() == save.revision)
-                .ok_or("The scene changed while the shape was saving. Apply the edit again.")?;
-            document.change_text(source)
-        });
-        if let Some(view) = view {
-            view.shape_writing = false;
-            components3d::end_building_preview(&mut view.scene.world);
-            if let Some((draft, _)) = view.shape_draft.take()
-                && result.is_ok()
-                && let Some(edit) = view.shape_edit.as_mut()
-            {
-                edit.mesh = draft;
-                edit.selection = edit.selection.filter(|part| edit.mesh.selection(*part).is_ok());
-            }
-            if result.is_ok() && let Some(of) = save.open {
-                view.shape_target = Some(ShapeTarget::new(of));
-            }
-            if let Some(edit) = &mut view.shape_edit {
-                edit.fault = result.as_ref().err().cloned();
-            }
-        }
-        Some((save.path, save.save_scene, result))
-    }
-
-    pub(in crate::engine) fn discard_shape_change(&mut self, path: &Path) {
-        if let Some(save) = self.saves.shape_save.as_mut().filter(|save| save.path == path) {
-            save.discarded = true;
-            save.save_scene = false;
-            if let Some(view) = self.view3d.get_mut().as_mut()
-                && view.path == path
-            {
-                view.shape_writing = false;
-                view.clear_shape_tools();
-                components3d::end_building_preview(&mut view.scene.world);
-            }
+        if self.start_scene_change(SceneChange::Shape(open), move |root, draft| {
+            work(root, draft)?;
+            Ok(SceneFiles::default())
+        }) && let Some(view) = self.view3d.get_mut().as_mut() {
+            view.shape_writing = true;
         }
     }
 
@@ -737,6 +669,30 @@ impl Drag {
 }
 
 impl Viewport3D {
+    pub(in crate::engine) fn shape_write_finished(&mut self, open: Option<Vec<String>>, result: &Result<(), String>) {
+        self.shape_writing = false;
+        components3d::end_building_preview(&mut self.scene.world);
+        if let Some((draft, _)) = self.shape_draft.take()
+            && result.is_ok()
+            && let Some(edit) = self.shape_edit.as_mut()
+        {
+            edit.mesh = draft;
+            edit.selection = edit.selection.filter(|part| edit.mesh.selection(*part).is_ok());
+        }
+        if result.is_ok() && let Some(of) = open {
+            self.shape_target = Some(ShapeTarget::new(of));
+        }
+        if let Some(edit) = &mut self.shape_edit {
+            edit.fault = result.as_ref().err().cloned();
+        }
+    }
+
+    pub(in crate::engine) fn shape_write_discarded(&mut self) {
+        self.shape_writing = false;
+        self.clear_shape_tools();
+        components3d::end_building_preview(&mut self.scene.world);
+    }
+
     pub(super) fn shape_busy(&self) -> bool {
         self.shape_writing || self.shape_target.as_ref().is_some_and(|target| target.reading.is_some())
     }

@@ -742,6 +742,10 @@ pub(super) struct Viewport3D {
 const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
+    pub(super) fn scene_path(&self) -> &Path {
+        &self.path
+    }
+
     pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
         Self {
             path: path.to_owned(),
