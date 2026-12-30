@@ -1,6 +1,6 @@
 //! Values that an agent gives in JSON, as a scene has them in its text.
 
-use horizon::assets2d::PropertyKind;
+use horizon::assets2d::{PropertyInfo, PropertyKind};
 use serde_json::{Map, Value};
 
 use super::super::document::{SchemaField, measure, quoted, vector, vector3, vector4};
@@ -111,6 +111,30 @@ fn list(value: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A list whose entries are blocks, as `[{ "effect": "rust", "amount": 0.4 }]`.
+pub(super) fn blocks(value: &Value, fields: &[PropertyInfo]) -> Result<String, String> {
+    const WHAT: &str = "a list of blocks";
+    if let Value::String(text) = value
+        && text.trim_start().starts_with('[')
+    {
+        return Ok(text.trim().to_owned());
+    }
+    let block = |entry: &Value| {
+        let Value::Object(given) = entry else { return Err(WHAT.to_owned()) };
+        let parts = given.iter().map(|(name, value)| {
+            let Some(field) = fields.iter().find(|field| field.name == name) else {
+                return Err(format!("{WHAT} with the fields {}", fields.iter().map(|field| field.name).collect::<Vec<_>>().join(", ")));
+            };
+            let usual = if field.kind == PropertyKind::Angle { "0deg" } else { "" };
+            let written = Takes::Engine(field.kind).written(value, usual).map_err(|what| format!("{WHAT} in which {name} is {what}"))?;
+            Ok(format!("{name}: {written}"))
+        });
+        Ok(format!("{{ {} }}", parts.collect::<Result<Vec<_>, String>>()?.join(", ")))
+    };
+    let entries = value.as_array().ok_or(WHAT)?.iter().map(block).collect::<Result<Vec<_>, _>>()?;
+    Ok(format!("[{}]", entries.join(", ")))
 }
 
 fn bool_of(value: &Value) -> Option<String> {
@@ -235,6 +259,17 @@ mod tests {
         assert_eq!(engine(PropertyKind::Choice(&["box", "wedge"]), json!("Wedge"), ""), ok("wedge"));
         assert_eq!(engine(PropertyKind::Choice(&["box", "wedge"]), json!("wege"), ""), Err("one of box, wedge, perhaps wedge".into()));
         assert_eq!(Takes::Words.written(&json!(["street", "very late"]), ""), ok("[street, \"very late\"]"));
+    }
+
+    #[test]
+    fn a_list_of_blocks_is_written_field_by_field() {
+        let written = |value: Value| blocks(&value, &horizon::components3d::WearEffect3D::FIELDS);
+        let two = json!([{ "effect": "Rust", "place": "low" }, { "effect": "scratches", "direction": 20, "color": "#ff8800" }]);
+        assert_eq!(written(two), Ok("[{ effect: rust, place: low }, { effect: scratches, direction: 20deg, color: 0xff8800 }]".to_owned()));
+        assert_eq!(written(json!([])), Ok("[]".to_owned()));
+        assert!(written(json!([{ "effect": "rusty" }])).unwrap_err().contains("perhaps rust"));
+        assert!(written(json!([{ "kind": "rust" }])).unwrap_err().contains("effect, preset"));
+        assert_eq!(written(json!("rust")), Err("a list of blocks".to_owned()));
     }
 
     #[test]
