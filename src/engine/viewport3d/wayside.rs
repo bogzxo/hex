@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use horizon::components3d::{Fence3D, FenceSide3D, Road3D, TerrainHeights3D};
+use horizon::components3d::{PathMesh3D, PathSide3D, Road3D, TerrainHeights3D};
 use horizon_ui::look::parts;
 
 use super::super::document::{Document, Write, stem_of};
@@ -36,7 +36,7 @@ pub(super) struct Wayside {
     seen: (u64, u64),
     width: f32,
     road: Option<Road3D>,
-    fence: Option<Fence3D>,
+    fence: Option<PathMesh3D>,
     has_terrain: bool,
     layers: Vec<String>,
     waters: Vec<String>,
@@ -74,10 +74,10 @@ impl Wayside {
             let name = if model.is_empty() { UNPAINTED } else { stem_of(model) };
             lines.push(Line::Menu(MODEL, "Model", name.to_owned(), "Model of one section or post"));
             let side = match fence.side {
-                FenceSide3D::Center => 0,
-                FenceSide3D::Left => 1,
-                FenceSide3D::Right => 2,
-                FenceSide3D::Both => 3,
+                PathSide3D::Center => 0,
+                PathSide3D::Left => 1,
+                PathSide3D::Right => 2,
+                PathSide3D::Both => 3,
             };
             lines.push(Line::Pick(SIDE, &SIDES, side, "Position, in the direction of the points"));
             if model.is_empty() {
@@ -120,7 +120,7 @@ impl EngineWorkspaceView {
         let world = &view.scene.world;
         let id = view.scene.id_of(index);
         let road = id.and_then(|id| world.get::<Road3D>(id)).cloned();
-        let fence = id.and_then(|id| world.get::<Fence3D>(id)).cloned();
+        let fence = id.and_then(|id| world.get::<PathMesh3D>(id)).cloned();
         let line = path.line().filter(|_| road.is_some());
         let below = line.as_ref().map_or(vec![], |line| ways::below(&view.scene, line));
         let mut layers: Vec<String> = vec![];

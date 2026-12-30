@@ -710,7 +710,7 @@ mod tests {
         std::fs::write(folder.path().join("models/wood_fence.glb"), "").expect("a model");
         let said = doing(folder.path(), &mut lent, asked).expect("a fence");
         assert_eq!(said, "Added the fence Fence of models/wood_fence.glb. It stands on the ground by itself.");
-        assert!(lent.text().contains("Fence3D") && lent.text().contains("spacing: 4"), "{}", lent.text());
+        assert!(lent.text().contains("PathMesh3D") && lent.text().contains("spacing: 4"), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
     }

@@ -11,7 +11,7 @@ const GROUPS: [(&str, &[&str]); 9] = [
     ("Models", &["PrototypeBlock3D", "Mesh3D", "Material3D", "ParticleEmitter3D", "Breakable3D"]),
     ("Lights", &["OmniLight3D", "SpotLight3D", "DirectionalLight3D", "LightProbeVolume3D", "ReflectionProbe3D"]),
     ("Terrain and Plants", &["Terrain3D", "TerrainLayer3D", "TerrainHole3D", "PlantField3D", "PlantKind3D", "GroundCover3D", "TreeStand3D", "Landscape3D", "Scatter3D", "Streaming3D"]),
-    ("Paths and Water", &["Path3D", "River3D", "Water3D", "Road3D", "Fence3D"]),
+    ("Paths and Water", &["Path3D", "River3D", "Water3D", "Road3D", "PathMesh3D"]),
     ("Environment Settings", &["Environment3D", "EnvironmentVolume3D"]),
     ("Physics", &["Collider3D", "RigidBody3D", "Area3D", "Joint3D", "Ray3D", "Ragdoll3D"]),
     (

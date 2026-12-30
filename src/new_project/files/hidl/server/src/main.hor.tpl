@@ -13,8 +13,8 @@ func serve(address: text): HttpServer => http.serve(address, new {
 });
 
 func main() {
-    serve("127.0.0.1:8080");
-    println("Listening on http://127.0.0.1:8080");
+    let server = serve("127.0.0.1:8080");
+    println($"Listening on {server.url}");
 }
 
 // Sends each line to everyone who is connected. The connection closes when this returns.

@@ -13,7 +13,7 @@ use super::ground3d::{self, GROUND, Kept, free_path};
 use super::world3d::DocumentWorld3D;
 
 pub(super) const ROAD: &str = "Road3D";
-pub(super) const FENCE: &str = "Fence3D";
+pub(super) const FENCE: &str = "PathMesh3D";
 pub(super) const LAYER: &str = "TerrainLayer3D";
 
 /// The layer that a terrain gets for a road when it has none that would do, and its color.

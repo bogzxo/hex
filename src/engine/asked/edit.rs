@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use glam::{Affine3A, Vec2, Vec3};
+use hidl_compiler::gameplay::schema;
 use hidl_compiler::markers::{self, Shape};
 use horizon::assets2d::Loading;
 use horizon::components3d::WearEffect3D;
@@ -580,8 +581,11 @@ impl Scene {
             let twin = if schema3d::all_fields(&twin).is_some() { format!(" {twin} is the one for {other}.") } else { String::new() };
             return Err(format!("{kind} is for {wrong}, and this is {other}.{twin}"));
         }
-        if is_engine || self.project().scripts.iter().any(|script| script.name == last_word(kind)) {
+        if self.project().scripts.iter().any(|script| script.name == last_word(kind)) {
             return Ok(());
+        }
+        if is_engine {
+            return schema::not_yet(kind).map_or(Ok(()), Err);
         }
         let own = self.project().scripts.iter().map(|script| script.name.as_str());
         let solid = schema3d::components();
@@ -1124,6 +1128,9 @@ mod tests {
         assert!(with(json!({ "do": "add", "prefab": "lapm" })).contains("Near it: lamp."));
         assert!(with(json!({ "do": "add", "component": "OmniLight2D" })).contains("There is no component OmniLight2D"));
         assert!(with(json!({ "do": "add", "component": "Collider2D" })).contains("Collider3D is the one for 3D."));
+        for &kind in schema::NOT_YET {
+            assert!(with(json!({ "do": "add", "component": kind })).contains(&format!("`{kind}` isn't supported by the engine yet.")));
+        }
         assert!(with(json!({ "do": "detach", "entity": "Lamps/Lamp", "component": "OmniLight3D" })).contains("comes from the prefab"));
         assert!(with(json!({ "do": "rename", "entity": "Lamps/Lamp", "name": "Lamp" })).contains("already"));
         assert!(with(json!({ "do": "add", "component": "Door", "fields": { "speed": "fast" } })).contains("speed of Door takes a number"));

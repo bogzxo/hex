@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use hidl_compiler::gameplay::schema;
 use horizon::assets2d::{PropertyKind, Registry, SpawnContext, SpawnReport};
 use horizon::hidl::Value;
 use horizon::scene::{Spatial, Transform2D, Transform3D, World};
@@ -26,13 +27,30 @@ thread_local! {
     static KNOWN: RefCell<HashMap<String, Fields>> = RefCell::default();
     static KINDS: Rc<[String]> = REGISTRY.with(|registry| {
         let names = registry.components().into_iter().map(|component| component.short_name);
-        let mut names: Vec<_> = names.filter(|name| is_solid(name)).collect();
+        let mut names: Vec<_> = names.filter(|name| is_solid(name) && schema::not_yet(name).is_none()).collect();
         // What a scene is mostly made of comes first.
         let first = ["PrototypeBlock3D", "Mesh3D", "Material3D", "OmniLight3D", "SpotLight3D", "DirectionalLight3D"];
         names.sort_by_key(|name| (first.iter().position(|kind| kind == name).unwrap_or(first.len()), name.clone()));
         names.dedup();
         names.into()
     });
+}
+
+#[cfg(test)]
+#[test]
+fn unfinished_components_are_hidden_until_the_5_2_release() {
+    use hidl_compiler::gameplay::schema::NOT_YET;
+
+    let available = components();
+    for &name in NOT_YET {
+        assert!(all_fields(name).is_some(), "{name} must have an engine registration");
+        assert!(!available.iter().any(|kind| kind == name), "{name} is visible in the Add menu");
+    }
+
+    let mut version = env!("CARGO_PKG_VERSION").split('.').take(2).map(|part| part.parse::<u32>().unwrap());
+    if (version.next().unwrap(), version.next().unwrap()) >= (5, 2) {
+        assert!(NOT_YET.is_empty(), "Complete and expose the registered components before Hex 5.2 ships: {NOT_YET:?}");
+    }
 }
 
 /// Whether `component` is one of a 3D document.
