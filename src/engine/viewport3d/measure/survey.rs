@@ -1,7 +1,7 @@
 //! What a scene has as a whole: its land, its waters, the ways through it, and what stands where. Entities of prefabs and of areas count,
 //! whether their cell is loaded or not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use glam::Vec2;
@@ -29,6 +29,8 @@ pub(in crate::engine) struct Thing {
     pub triangles: u64,
     /// The solid entities that it is made of.
     pub parts: Vec<EntityId>,
+    /// The authored pivot and scale of a still-unedited scatter placement.
+    pub scatter_pivot: Option<(Vec3, f32)>,
 }
 
 impl Thing {
@@ -161,6 +163,10 @@ impl Measurer {
     pub fn things(&self, document: &Document) -> Vec<Thing> {
         let world = self.world();
         let models = self.view.library.models.borrow();
+        let scene = &self.view.scene;
+        let scattered: HashSet<_> = world.query::<Scatter3D>().filter_map(|(id, recipe)| {
+            Some(document.placed_by(scene.index_of(id)?, recipe))
+        }).flatten().filter_map(|index| scene.id_of(index)).collect();
         let mut things: BTreeMap<EntityId, Thing> = BTreeMap::new();
         for solid in &self.solids {
             let whole = self.whole_of(solid.id);
@@ -181,7 +187,11 @@ impl Measurer {
             };
             let name = self.path_of(whole);
             let within = name.rsplit_once('/').map_or(String::new(), |(within, _)| within.to_owned());
-            things.insert(whole, Thing { name, within, what, span: solid.span, triangles, parts: vec![solid.id] });
+            let scatter_pivot = scattered.contains(&whole).then(|| world.world_matrix(whole)).flatten().map(|place| {
+                let (scale, _, pivot) = place.to_scale_rotation_translation();
+                (pivot, scale.abs().element_product().cbrt())
+            });
+            things.insert(whole, Thing { name, within, what, span: solid.span, triangles, parts: vec![solid.id], scatter_pivot });
         }
         things.into_values().collect()
     }
