@@ -3492,12 +3492,67 @@ mod tests {
         let (from, to) = (on(&mut view, 0.5), on(&mut view, 1.0));
         assert!(view.grab_3d(from, area, false));
         view.pull_3d(to, area, false, false);
+        {
+            let document = view.document.as_ref().unwrap();
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            let id = viewport.scene.id_of(0).unwrap();
+            let preview = viewport.field_preview(document).unwrap().take(viewport, document).unwrap();
+            let opening = viewport.scene.world.get::<PrototypeBlock3D>(id).unwrap().opening;
+            assert!(opening.distance(glam::Vec4::new(0.25, 1.0, 1.5, 1.0)) < 0.001, "{opening}");
+            preview.restore(&mut viewport.scene.world);
+            assert_eq!(viewport.scene.world.get::<PrototypeBlock3D>(id).unwrap().opening, glam::Vec4::new(0.0, 1.0, 1.0, 1.0));
+        }
         view.release_3d(true);
         let document = view.document.as_mut().unwrap();
         assert!(document.source.contains("opening: (0.25, 1, 1.5, 1)"), "{}", document.source);
         assert!(document.source.contains("size: (4, 3, 0.2)"));
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        viewport.read_now(document);
+        let id = viewport.scene.id_of(0).unwrap();
+        assert_eq!(viewport.scene.world.get::<PrototypeBlock3D>(id).unwrap().opening, glam::Vec4::new(0.25, 1.0, 1.5, 1.0));
         document.undo();
         assert_eq!(document.source, source);
+    }
+
+    #[test]
+    fn block_and_water_faces_reach_the_renderer_on_the_first_drag_step() {
+        for (kind, height) in [(BLOCK, 0.0), (WATER, -1.0)] {
+            let mut view = view();
+            let source = format!("scene 3d\nentity Pool {{ position: (0, 0, -5), {kind} shape {{ size: (4, 2, 4) }} }}");
+            view.document.as_mut().unwrap().change_text(source.clone()).unwrap();
+            view.select(Some(0));
+            view.viewport.tool = Tool::Rect;
+            let area = view.layout(BOUNDS).view;
+            let rendered = |view: &mut EngineWorkspaceView| {
+                let document = view.document.as_ref().unwrap();
+                let viewport = view.view3d.get_mut().as_mut().unwrap();
+                let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+                viewport.draw(document, None, vec![0], false, None, area, None, &mut frame);
+                let world = frame.world3d.unwrap();
+                if kind == WATER { world.waters.first().map(|water| water.size.x) }
+                else { world.instances.first().filter(|instance| instance.flags != 0).map(|instance| instance.world[0][0]) }
+            };
+            let started = Instant::now();
+            loop {
+                if let Some(width) = rendered(&mut view) {
+                    assert!((width - 4.0).abs() < 0.001, "{kind}: {width}");
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(10), "{kind} did not reach the renderer");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
+            let on = |x| area.min() + eye.on_screen(Vec3::new(x, height, -5.0), area.size()).unwrap();
+            let (from, to) = (on(2.0), on(3.0));
+            assert!(view.grab_3d(from, area, false), "{kind}");
+            view.pull_3d(to, area, true, false);
+            assert_eq!(view.document.as_ref().unwrap().source, source);
+            let held = rendered(&mut view).expect("the preview reached the renderer");
+            assert!((held - 5.0).abs() < 0.001, "{kind}: {held}");
+            view.release_3d(true);
+            let released = rendered(&mut view).expect("the committed size reached the renderer");
+            assert!((released - held).abs() < 0.001, "{kind}: {held} became {released}");
+        }
     }
 
     /// The text of a scene with thousands of things takes long to write and to read, so a drag in it writes only where it
@@ -3571,9 +3626,20 @@ mod tests {
         let (from, to) = (on(0.8), on(2.8));
         assert!(view.grab_3d(from, area, false));
         view.pull_3d(to, area, false, false);
-        let edits = view.live_edits();
-        assert!(edits.iter().any(|edit| matches!(edit, horizon::bridge::BridgeMessage::SetComponent { entity, component, fields }
-            if entity.iter().map(String::as_str).eq(["Box"]) && component == "Transform3D" && fields == "position: (2, 0, -5)")), "{edits:?}");
+        let receives = |view: &mut EngineWorkspaceView, x: i32| {
+            let edits = view.live_edits();
+            let wanted = format!("position: ({x}, 0, -5)");
+            assert!(edits.iter().any(|edit| matches!(edit, horizon::bridge::BridgeMessage::SetComponent { entity, component, fields }
+                if entity.iter().map(String::as_str).eq(["Box"]) && component == "Transform3D" && fields == &wanted)), "{edits:?}");
+        };
+        receives(&mut view, 2);
+        send(&mut view, InputEvent::key(Key::Escape, true), to);
+        receives(&mut view, 0);
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+
+        assert!(view.grab_3d(from, area, false));
+        view.pull_3d(to, area, false, false);
+        receives(&mut view, 2);
         view.release_3d(true);
         assert!(view.live_edits().is_empty(), "release does not send the position twice");
         view.document.as_mut().unwrap().undo();
@@ -4039,8 +4105,8 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        // Of the weathers only the first is made, a scene has one. The last that came was the brook.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 33);
+        // All weather presets share an environment. Each tube preset starts a new path here.
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 33 + super::super::ways::TubePreset::ALL.len());
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.
