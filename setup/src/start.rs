@@ -157,8 +157,14 @@ pub fn root_of(program: &Path) -> Option<&Path> {
 /// The folder of the installation that a starter belongs to. On macOS the one in the app lies among the other apps, and there the usual folder
 /// is the only one.
 fn root_of_starter(own: &Path) -> Option<PathBuf> {
-    let is_app = || cfg!(target_os = "macos") && own.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS"));
-    root_of(own).map(Path::to_path_buf).or_else(|| system::usual_root().filter(|_| is_app()))
+    let find = |program: &Path| {
+        root_of(program).map(Path::to_path_buf).or_else(|| {
+            let is_app = cfg!(target_os = "macos") && program.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS"));
+            if is_app { system::usual_root() } else { None }
+        })
+    };
+    // macOS can report the link under ~/.local/bin as the executable's path.
+    find(own).or_else(|| find(&own.canonicalize().ok()?))
 }
 
 /// All that a starter does. It gives back the exit code of the program.
@@ -231,4 +237,28 @@ fn run(mut command: Command, program: &Path, wait: bool) -> Result<i32> {
         return Ok(0);
     }
     child.wait().map(|status| status.code().unwrap_or(1)).map_err(|error| disk::fault(program, error))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_starter_link_outside_the_installation_finds_its_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("HexRS Versions");
+        let commands = folder.path().join(".local/bin");
+        fs::create_dir_all(root.join("versions")).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&commands).unwrap();
+        for name in ["hex", "hidl"] {
+            let installed = root.join("bin").join(name);
+            let command = commands.join(name);
+            fs::write(&installed, "").unwrap();
+            symlink(&installed, &command).unwrap();
+            assert_eq!(root_of_starter(&command), Some(root.canonicalize().unwrap()));
+        }
+    }
 }

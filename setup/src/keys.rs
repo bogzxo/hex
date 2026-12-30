@@ -250,8 +250,14 @@ fn only_for_me(folder: &Path) -> io::Result<()> {
     if !me.starts_with("S-1-") {
         return Err(io::Error::other("Windows doesn't say which account this is"));
     }
-    let done = tool("icacls.exe").arg(folder).args(["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F")]).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-    if done.success() { Ok(()) } else { Err(io::Error::other("Windows didn't close the folder of the keys to others")) }
+    let me = format!("*{me}");
+    let rights = |change: &[&str]| -> io::Result<()> {
+        let done = tool("icacls.exe").arg(folder).args(change).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        if done.success() { Ok(()) } else { Err(io::Error::other("Windows didn't close the folder of the keys to others")) }
+    };
+    // A new folder whose parent hands nothing down has rights of its own for the system, the administrators and this account.
+    rights(&["/inheritance:r", "/remove:g", "*S-1-5-18", "*S-1-5-32-544", &me])?;
+    rights(&["/grant:r", &format!("{me}:(OI)(CI)F")])
 }
 
 /// Encrypts something so that only this account of Windows can read it.
@@ -295,7 +301,8 @@ mod tests {
         // One account and nobody else, also for the files in it.
         for path in [to.clone(), to.join("main.key"), copy.join("spare.password")] {
             let rights = Command::new("icacls.exe").arg(&path).output().unwrap();
-            assert_eq!(String::from_utf8_lossy(&rights.stdout).matches(":(").count(), 1, "{}", path.display());
+            let rights = String::from_utf8_lossy(&rights.stdout);
+            assert_eq!(rights.matches(":(").count(), 1, "{rights}");
         }
         let password = unprotect(&fs::read(to.join("main.password")).unwrap()).unwrap();
         assert_eq!(password.len(), 64);

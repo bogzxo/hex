@@ -314,6 +314,30 @@ fn uninstalling_leaves_nothing_but_the_settings_and_foreign_files() {
     assert!(!person.settings().exists());
 }
 
+#[test]
+fn uninstalling_removes_empty_folders_of_the_starter_app() {
+    let mut world = World::new();
+    world.release_with("5.0.0", |list| {
+        let files = &mut list.modules.iter_mut().find(|module| module.id == "hexrs").unwrap().files;
+        let mut bundle_starter = files.iter().find(|entry| entry.top && entry.name.as_str() == format!("HexRS{EXE}")).unwrap().clone();
+        bundle_starter.name = name("HexRS.app/Contents/MacOS/HexRS");
+        files.push(bundle_starter);
+    });
+    let person = Person::new(&world);
+    person.setup("").well();
+    let app = person.root.join("HexRS.app");
+    assert!(app.join("Contents/MacOS/HexRS").is_file());
+    person.setup("--uninstall").well();
+    assert!(!app.exists());
+    person.setup("").well();
+
+    let note = app.join("Contents/MacOS/user.txt");
+    fs::write(&note, "a note").unwrap();
+    person.setup("--uninstall").well();
+    assert_eq!(fs::read_to_string(&note).unwrap(), "a note");
+    assert!(!app.join("Contents/MacOS/HexRS").exists());
+}
+
 /// The shortcut on the desktop didn't come back.
 #[test]
 fn installing_again_starts_with_what_was_chosen_before() {
