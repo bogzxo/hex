@@ -433,6 +433,31 @@ fn text_without_a_file_survives_and_comes_back_once() {
     assert_eq!(copies(&folder.backups()).len(), 1);
 }
 
+#[test]
+fn two_unsaved_sql_queries_keep_their_language_after_restart() {
+    let folder = Folder::new("untitled-sql");
+    let mut first = hex(&folder.0);
+    app(&mut first).with_editor(|editor| {
+        for sql in ["SELECT 1", "SELECT 2"] {
+            let id = editor.new_file_named("Query.sql");
+            editor.tab_by_id_mut(id).expect("query tab").document_mut().set_text(sql);
+        }
+    });
+    until_copied(&mut first, &folder, 2);
+    app(&mut first).session_shutdown();
+    drop(first);
+
+    let mut restored = hex(&folder.0);
+    app(&mut restored).with_editor(|editor| {
+        let mut tabs: Vec<_> = editor.tabs().iter().map(|tab| (tab.name(), tab.language_id(), tab.document().text())).collect();
+        tabs.sort_by_key(|(name, _, _)| *name);
+        assert_eq!(tabs, [
+            ("Query.sql", "sql".to_owned(), "SELECT 1".to_owned()),
+            ("Query.sql 2", "sql".to_owned(), "SELECT 2".to_owned()),
+        ]);
+    });
+}
+
 fn unsaved(window: &mut Window) -> Vec<(PathBuf, String)> {
     let id = app(window).engine_mount();
     let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
