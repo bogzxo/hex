@@ -337,7 +337,7 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
         Place::Project => {
             return match name {
                 "typing" => Some(Value::String("checked".to_owned())),
-                "loading_screen" => Some(Value::Bool(true)),
+                "loading_screen" | "soft_motion" => Some(Value::Bool(true)),
                 "simulate_ahead" | "fullscreen" => Some(Value::Bool(false)),
                 "fixed_update_budget_share" => Some(Value::Number(0.5)),
                 _ => None,
@@ -401,6 +401,7 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
         .only_if(is_game)
         .more(),
         Row::new(Place::Project, "fullscreen", "Full Screen", Kind::Switch, "Starts the game in full screen. Ignored while Hex debugs it.").only_if(is_game),
+        Row::new(Place::Project, "soft_motion", "Soft Motion", Kind::Switch, "Enables spring motion on animated characters in 3D games.").only_if(is_game),
         Row::new(
             Place::Project,
             "keep",
@@ -659,7 +660,7 @@ mod tests {
     fn only_a_game_is_asked_about_what_only_a_game_has() {
         let shown = |makes| rows(makes).iter().filter(|row| row.is_shown()).map(Row::key).collect::<Vec<_>>();
         let (game, program, code) = (shown(Makes::Game), shown(Makes::Program), shown(Makes::Code));
-        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.simulate_ahead", "project.fixed_update_budget_share", "project.fullscreen", "project.keep"] {
+        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.simulate_ahead", "project.fixed_update_budget_share", "project.fullscreen", "project.soft_motion", "project.keep"] {
             assert!(game.iter().any(|one| one == key), "{key}");
             assert!(!program.iter().chain(&code).any(|one| one == key), "{key}");
         }
