@@ -1,6 +1,5 @@
-//! The Hair page: brushes over the hair of the model. What a brush does to the hair is in [`HairEdit`], and here is which one is out,
-//! what the pointer and the keys do, and the file. The page needs no window, so whoever paints it asks for the values and hands over
-//! rays and clicks.
+//! The page Hair of the Character Editor: brushes over the hair of the model. What a brush does to the hair is in [`HairEdit`], and
+//! here is which one is out, what the pointer and the keys do, and the file.
 
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
@@ -8,59 +7,46 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::{Affine3A, Vec3};
+use horizon::assets3d::AssetPath;
+use horizon::components3d::{Animator3D, Hair3D};
 use horizon::hair3d::{HairEdit, HairTool};
 use horizon::render3d::hair::{Brush, HairStyle};
-use horizon::scene::{EntityId, World};
+use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::Theme;
+use horizon_ui::controls::Tool;
+use horizon_ui::details::{Block, DetailsEvent, Holds, PageRow};
+use horizon_ui::look::parts::Variant;
 use horizon_ui::overlay::{Form, Shape, plane_meets};
+use horizon_ui::theme::Tone;
+use horizon_ui::units::Unit;
+use horizon_ui::view::{Parts, Said};
 
+use super::super::document::{number, unquote};
+use super::super::prefabs::parse_tint;
+use super::Wearer;
+use super::page::{Look, PageModel, Side};
+
+const TOOL: &str = "tool";
+const TIP: &str = "tip";
+const PAGE: &str = "brush";
+
+const RADIUS: &str = "radius";
+const STRENGTH: &str = "strength";
+const FALLOFF: &str = "falloff";
+const MIRROR: &str = "mirror";
+/// The least and the most of each. The radius is in meters, the others are shares.
+const RADII: [f64; 2] = [0.005, 0.1];
+const STRENGTHS: [f64; 2] = [0.05, 1.0];
+const FALLOFFS: [f64; 2] = [0.0, 1.0];
 /// How much one press of a bracket changes the radius.
 const LARGER: f32 = 1.2;
 
-/// A value of the brush that is dragged. The radius is in centimeters, the others in percent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Slider {
-    Radius,
-    Strength,
-    Falloff,
-}
-
-impl Slider {
-    pub const ALL: [Self; 3] = [Self::Radius, Self::Strength, Self::Falloff];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Radius => "Radius",
-            Self::Strength => "Strength",
-            Self::Falloff => "Falloff",
-        }
-    }
-
-    pub fn range(self) -> [f32; 2] {
-        match self {
-            Self::Radius => [0.5, 10.0],
-            Self::Strength => [5.0, 100.0],
-            Self::Falloff => [0.0, 100.0],
-        }
-    }
-}
-
-/// What a click in a panel does.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Press {
-    Tool(HairTool),
-    /// The other side of the head gets the same strokes.
-    Mirror,
-    Undo,
-    Redo,
-}
-
-pub(super) const TOOLS: [(HairTool, &str, &str); 3] = [
-    (HairTool::Comb, "Comb", "Turn hair in the direction of the drag. Its length and its roots stay."),
-    (HairTool::Smooth, "Smooth", "Take bends out of hair. Hold Shift to smooth with any brush."),
-    (HairTool::Cut, "Cut", "Cut hair where the brush crosses it"),
+const TOOLS: [(HairTool, &str, &str); 3] = [
+    (HairTool::Comb, "Comb", "Turns hair in the direction of the drag. Length and roots stay."),
+    (HairTool::Smooth, "Smooth", "Takes bends out of hair. Hold Shift to smooth with any brush."),
+    (HairTool::Cut, "Cut", "Cuts hair where the brush crosses it."),
 ];
 
 /// A stroke that is being made, on the plane that goes through its first place and faces the camera. Places are those of the model.
@@ -73,13 +59,33 @@ struct Held {
 /// What a thread reads: the hair, and the fingerprint of its file.
 type Read = Result<(HairEdit, Option<u64>), String>;
 
+/// Hair that can be edited.
+struct Open {
+    edit: HairEdit,
+    /// The file has something else than this hair had when it was read or saved last.
+    is_apart: bool,
+}
+
+impl Open {
+    fn is_changed(&self) -> bool {
+        self.is_apart || self.edit.is_changed()
+    }
+}
+
+#[derive(Default)]
 pub(super) struct HairPage {
     root: PathBuf,
     /// The paths of the model and of its `.groom` file in the project.
     model: String,
     file: String,
+    /// Whether the file was asked for. That is when the page comes in front for the first time.
+    is_read: bool,
     reads: Option<Receiver<Read>>,
-    edit: Option<HairEdit>,
+    open: Option<Open>,
+    /// The hair with the changes that were made here before the file of another program was read, or that file after a step back. The
+    /// last is told by `is_back`.
+    aside: Option<Open>,
+    is_back: bool,
     /// The fingerprint of the file as it was read or written here last. `None` if it isn't there.
     disk: Option<u64>,
     /// What another program left there since then, while there are changes here that it doesn't have.
@@ -91,12 +97,15 @@ pub(super) struct HairPage {
     held: Option<Held>,
     /// Where the pointer is on the hair, and the way the camera looks there.
     over: Option<(Vec3, Vec3)>,
-    /// The hair that the world shows.
-    shown: Option<Arc<HairStyle>>,
+    /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
+    look: Hair3D,
+    /// What the page puts on the figure.
+    parts: Option<(ComponentId, Option<ComponentId>)>,
     /// What the last step did, and whether that is bad news.
     said: Option<(String, bool)>,
     /// Why nothing can be edited.
     wrong: Option<String>,
+    revision: u64,
 }
 
 /// Tells one state of a file from another. `None` if there is none.
@@ -112,224 +121,111 @@ fn of_bytes(bytes: &[u8]) -> u64 {
 }
 
 impl HairPage {
-    /// Reads the hair and the model it is for on a thread. [`poll`](Self::poll) takes it over.
-    pub fn new(root: &Path, model: &str, file: &str) -> Self {
+    pub fn new(root: PathBuf, model: &str) -> Self {
+        let mut own = Self { root, model: model.to_owned(), ..Self::default() };
+        own.file = own.usual();
+        own
+    }
+
+    /// The file for a model that nobody wears in the scene.
+    fn usual(&self) -> String {
+        Path::new(&self.model).with_extension("groom").to_string_lossy().replace('\\', "/")
+    }
+
+    /// Reads the hair and the model it is for on a thread. [`poll`](PageModel::poll) takes it over.
+    fn read(&mut self) {
         let (send, receive) = channel();
-        let (folder, of, groom, failed) = (root.to_owned(), model.to_owned(), file.to_owned(), send.clone());
+        let (folder, model, file, failed) = (self.root.clone(), self.model.clone(), self.file.clone(), send.clone());
         let read = move || {
-            let read = fingerprint(&folder.join(&groom)).and_then(|disk| Ok((HairEdit::open(&folder, &of, &groom)?, disk)));
+            let read = fingerprint(&folder.join(&file)).and_then(|disk| match disk {
+                Some(_) => Ok((HairEdit::open(&folder, &model, &file)?, disk)),
+                None => Err(format!("{file} doesn't exist. This page edits the .groom file that a Hair3D names.")),
+            });
             drop(send.send(read));
         };
         if let Err(error) = std::thread::Builder::new().name("hair".into()).spawn(read) {
-            let _ = failed.send(Err(format!("Can't start a thread to read {file}: {error}")));
+            drop(failed.send(Err(format!("Can't start a thread to read {}: {error}", self.file))));
         }
-        Self {
-            root: root.to_owned(),
-            model: model.to_owned(),
-            file: file.to_owned(),
-            reads: Some(receive),
-            edit: None,
-            disk: None,
-            other: None,
-            asks: false,
-            tool: HairTool::default(),
-            brush: Brush::default(),
-            held: None,
-            over: None,
-            shown: None,
-            said: None,
-            wrong: None,
-        }
+        (self.reads, self.is_read) = (Some(receive), true);
+        (self.open, self.held, self.over, self.other, self.wrong) = (None, None, None, None, None);
+        self.asks = false;
+        self.revision += 1;
     }
 
-    /// Takes what is finished. Whether it still waits for something, so that the page is painted again soon.
-    pub fn poll(&mut self) -> bool {
-        if let Some(reads) = &self.reads {
-            match reads.try_recv() {
-                Ok(Ok((edit, disk))) => (self.edit, self.disk, self.reads) = (Some(edit), disk, None),
-                Ok(Err(why)) => (self.wrong, self.reads) = (Some(why), None),
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => (self.wrong, self.reads) = (Some(format!("Can't read {}", self.file)), None),
-            }
-        }
-        if let Some(edit) = &mut self.edit {
-            edit.poll();
-        }
-        self.reads.is_some() || self.edit.as_ref().is_some_and(HairEdit::is_shading)
-    }
-
-    /// Shows the hair on a figure of the world. Whether it is another one than before.
-    pub fn show(&mut self, world: &mut World, figure: EntityId) -> bool {
-        let Some(style) = self.edit.as_ref().map(HairEdit::style) else { return false };
-        if self.shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, style)) {
-            return false;
-        }
-        self.shown = Some(style.clone());
-        world.resources.insert(HairStyles3D([(figure, style.clone())].into()));
-        true
-    }
-
-    // ---- What there is
-
-    pub fn path(&self) -> PathBuf {
+    fn path(&self) -> PathBuf {
         self.root.join(&self.file)
     }
 
-    pub fn wrong(&self) -> Option<&str> {
-        self.wrong.as_deref()
+    fn style(&self) -> Option<&Arc<HairStyle>> {
+        self.open.as_ref().map(|open| open.edit.style())
     }
 
-    pub fn tool(&self) -> HairTool {
-        self.tool
-    }
-
-    pub fn is_mirrored(&self) -> bool {
-        self.brush.is_mirrored
-    }
-
-    pub fn can(&self, press: Press) -> bool {
-        match (press, &self.edit) {
-            (_, None) => false,
-            (Press::Undo, Some(edit)) => edit.can_undo(),
-            (Press::Redo, Some(edit)) => edit.can_redo(),
-            _ => true,
-        }
-    }
-
-    pub fn value(&self, slider: Slider) -> f32 {
-        match slider {
-            Slider::Radius => self.brush.radius * 100.0,
-            Slider::Strength => self.brush.strength * 100.0,
-            Slider::Falloff => self.brush.falloff * 100.0,
-        }
-    }
-
-    pub fn is_changed(&self) -> bool {
-        self.edit.as_ref().is_some_and(HairEdit::is_changed)
-    }
-
-    /// The line at the foot: what the last step did, or what can be done now.
-    pub fn status(&self) -> (String, bool) {
-        if let Some(said) = &self.said {
-            return said.clone();
-        }
-        let says = match (&self.wrong, &self.edit, self.tool) {
-            (Some(why), ..) => return (why.clone(), true),
-            (_, None, _) => "Loading the hair…",
-            (.., HairTool::Comb) => "Drag over the hair to comb it. Shift smooths, [ and ] change the radius.",
-            (.., HairTool::Smooth) => "Drag over the hair to smooth it. [ and ] change the radius.",
-            (.., HairTool::Cut) => "Drag across the hair to cut it. [ and ] change the radius.",
-        };
-        (says.into(), false)
+    fn has_changes(&self) -> bool {
+        self.open.as_ref().is_some_and(Open::is_changed)
     }
 
     fn say(&mut self, says: impl Into<String>, is_bad: bool) {
         self.said = Some((says.into(), is_bad));
+        self.revision += 1;
     }
 
-    // ---- What somebody does
+    fn page(&self) -> horizon_ui::details::Page {
+        let usual = Brush::default();
+        let row = |id: &str, name: &str, now: f32, usual: f32, range, step, unit| {
+            let holds = Holds::Number { value: f64::from(now), range, step, unit, has_slider: true, is_whole: false };
+            Block::Row(PageRow::new(id, name, holds).changed(now != usual))
+        };
+        let mirror = PageRow::new(MIRROR, "Mirror", Holds::Switch(self.brush.is_mirrored)).tipped("The other side of the head gets the same strokes");
+        let mut blocks = vec![
+            Block::section("Brush"),
+            row(RADIUS, "Radius", self.brush.radius, usual.radius, RADII, 0.005, Unit::CENTIMETRES),
+            row(STRENGTH, "Strength", self.brush.strength, usual.strength, STRENGTHS, 0.05, Unit::PERCENT),
+            row(FALLOFF, "Falloff", self.brush.falloff, usual.falloff, FALLOFFS, 0.05, Unit::PERCENT),
+            Block::Row(mirror.changed(self.brush.is_mirrored != usual.is_mirrored)),
+        ];
+        if let Some(open) = &self.open {
+            let groom = open.edit.groom();
+            blocks.push(Block::section("Hair"));
+            blocks.push(Block::Row(PageRow::value("Strands", groom.strands().to_string())));
+            blocks.push(Block::Row(PageRow::value("Guides", open.edit.style().marks.len().to_string())));
+            blocks.push(Block::Row(PageRow::value("Material", groom.slot.as_str())));
+        }
+        horizon_ui::details::Page { blocks, is_small: true, ..horizon_ui::details::Page::new(self.file.as_str(), self.title(), self.file.as_str()) }
+    }
 
-    pub fn press(&mut self, press: Press) {
-        self.said = None;
-        match press {
-            Press::Tool(tool) => self.tool = tool,
-            Press::Mirror => self.brush.is_mirrored = !self.brush.is_mirrored,
-            Press::Undo | Press::Redo => {
-                self.held = None;
-                let is_undo = press == Press::Undo;
-                let is_done = self.edit.as_mut().is_some_and(|edit| if is_undo { edit.undo() } else { edit.redo() });
-                if is_done {
-                    self.say(if is_undo { "Undo" } else { "Redo" }, false);
-                }
-            }
+    fn set(&mut self, id: &str, value: f64) {
+        let (own, [low, high]) = match id {
+            RADIUS => (&mut self.brush.radius, RADII),
+            STRENGTH => (&mut self.brush.strength, STRENGTHS),
+            FALLOFF => (&mut self.brush.falloff, FALLOFFS),
+            _ => return,
+        };
+        if !value.is_nan() {
+            *own = value.clamp(low, high) as f32;
+            self.revision += 1;
         }
     }
 
-    pub fn set(&mut self, slider: Slider, value: f32) {
-        let [low, high] = slider.range();
-        if value.is_nan() {
-            return;
-        }
-        let share = value.clamp(low, high) / 100.0;
-        match slider {
-            Slider::Radius => self.brush.radius = share,
-            Slider::Strength => self.brush.strength = share,
-            Slider::Falloff => self.brush.falloff = share,
-        }
-    }
+    // ---- Strokes
 
-    pub fn key(&mut self, key: Key, held: Modifiers) -> bool {
-        match key {
-            Key::Z if held.primary() => self.press(if held.shift { Press::Redo } else { Press::Undo }),
-            Key::Y if held.primary() => self.press(Press::Redo),
-            _ if held.primary() || held.alt => return false,
-            Key::LeftBracket => self.set(Slider::Radius, self.value(Slider::Radius) / LARGER),
-            Key::RightBracket => self.set(Slider::Radius, self.value(Slider::Radius) * LARGER),
-            Key::Escape if self.held.is_some() => self.cancel(),
-            _ => return false,
-        }
-        true
-    }
-
-    /// The pointer looks along `ray` with no button held. `model` is where the model stands and `ahead` the way the camera looks. Whether
-    /// the ring of the brush is somewhere else now.
-    pub fn hover(&mut self, ray: Option<(Vec3, Vec3)>, ahead: Vec3, model: &Affine3A) -> bool {
-        let back = model.inverse();
-        let picked = ray.zip(self.edit.as_ref()).and_then(|((from, way), edit)| edit.pick(back.transform_point3(from), back.transform_vector3(way)));
-        let over = picked.map(|picked| (picked.place, back.transform_vector3(ahead).normalize_or(Vec3::NEG_Z)));
-        std::mem::replace(&mut self.over, over) != over
-    }
-
-    /// The left button goes down. Whether there is hair, or the click is for the camera.
-    pub fn down(&mut self, ray: (Vec3, Vec3), ahead: Vec3, model: &Affine3A, smooths: bool) -> bool {
-        self.hover(Some(ray), ahead, model);
-        let Some((last, ahead)) = self.over else { return false };
-        self.said = None;
-        self.held = Some(Held { tool: if smooths { HairTool::Smooth } else { self.tool }, last, ahead });
-        // Combing needs a way to go, and the others begin at once.
-        self.go_to(last);
-        true
-    }
-
-    /// The pointer moves while the button is held.
-    pub fn drag(&mut self, (from, way): (Vec3, Vec3), model: &Affine3A) {
-        let Some(held) = &self.held else { return };
-        let back = model.inverse();
-        let ray = (back.transform_point3(from), back.transform_vector3(way));
-        let Some(place) = plane_meets(ray, held.last, held.ahead) else { return };
-        // The head is round, so the brush goes nearer or further away with the hair. Half of the way is enough for that, and evens out
-        // that the next strand can lie behind the last one.
-        let picked = self.edit.as_ref().and_then(|edit| edit.pick(ray.0, ray.1));
-        let near = picked.filter(|picked| picked.place.distance(place) < self.brush.radius * 2.0);
-        self.go_to(near.map_or(place, |picked| place.lerp(picked.place, 0.5)));
+    fn see(&mut self, look: Option<&Look>) {
+        self.over = look.zip(self.open.as_ref()).and_then(|(look, open)| {
+            let back = look.model.inverse();
+            let picked = open.edit.pick(back.transform_point3(look.ray.0), back.transform_vector3(look.ray.1))?;
+            Some((picked.place, back.transform_vector3(look.ahead).normalize_or(Vec3::NEG_Z)))
+        });
     }
 
     fn go_to(&mut self, place: Vec3) {
-        let (Some(held), Some(edit)) = (&mut self.held, &mut self.edit) else { return };
-        edit.stroke(held.tool, &self.brush, held.last, place);
+        let (Some(held), Some(open)) = (&mut self.held, &mut self.open) else { return };
+        open.edit.stroke(held.tool, &self.brush, held.last, place);
         held.last = place;
         self.over = Some((place, held.ahead));
-    }
-
-    /// The button is let go. The stroke is one step of Undo.
-    pub fn up(&mut self) {
-        if let (Some(_), Some(edit)) = (self.held.take(), &mut self.edit) {
-            edit.end_stroke();
-        }
-    }
-
-    pub fn cancel(&mut self) {
-        if let (Some(_), Some(edit)) = (self.held.take(), &mut self.edit) {
-            edit.cancel_stroke();
-        }
-    }
-
-    pub fn is_held(&self) -> bool {
-        self.held.is_some()
+        self.revision += 1;
     }
 
     /// The ring of the brush in the world, facing the camera.
-    pub fn ring(&self, theme: &Theme, model: &Affine3A) -> Option<Shape> {
+    fn ring(&self, theme: &Theme, model: &Affine3A) -> Option<Shape> {
         let (middle, ahead) = self.over?;
         let (x, y) = ahead.any_orthonormal_pair();
         let places = (0..48).map(|step| {
@@ -342,27 +238,16 @@ impl HairPage {
 
     // ---- The file
 
-    /// Writes the `.groom` file. It keeps the hair as it was made next to the changes. If another program changed the file meanwhile,
-    /// nothing is written, and it [`asks`](Self::asks).
-    pub fn save(&mut self) -> Result<(), String> {
-        self.up();
-        if !self.is_changed() {
-            return Ok(());
-        }
-        let now = fingerprint(&self.path())?;
-        if now == self.disk {
-            return self.write();
-        }
-        self.ask(now);
-        Ok(())
-    }
-
     fn write(&mut self) -> Result<(), String> {
         let path = self.path();
-        let Some(edit) = &mut self.edit else { return Ok(()) };
-        let bytes = edit.file();
-        crate::editor::write_note(&path, &bytes).map_err(|error| format!("Can't write {}: {}", self.file, std::io::Error::from(error)))?;
-        edit.was_saved();
+        let Some(open) = &mut self.open else { return Ok(()) };
+        let bytes = open.edit.file();
+        write_to(&path, &bytes)?;
+        open.edit.was_saved();
+        open.is_apart = false;
+        if let Some(aside) = &mut self.aside {
+            aside.is_apart = true;
+        }
         (self.disk, self.other, self.asks) = (Some(of_bytes(&bytes)), None, false);
         self.say(format!("Saved {}", self.file), false);
         Ok(())
@@ -374,14 +259,187 @@ impl HairPage {
         (self.other, self.asks) = (Some(now), true);
     }
 
-    /// Whether somebody has to be asked now which file counts. It is said once, and again by each try to save.
-    pub fn asks(&mut self) -> bool {
-        std::mem::take(&mut self.asks)
+    fn reload(&mut self) {
+        self.read();
+        self.say(format!("Reloaded {}, changed by another program", self.file), false);
+    }
+}
+
+fn write_to(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    crate::editor::write_note(path, bytes).map_err(|error| format!("Can't write {}: {}", path.display(), std::io::Error::from(error)))
+}
+
+/// How the hair of an entity looks. Its length and density stay as in the file, or a brush would not meet what it changes.
+fn look_of(wearer: &Wearer) -> Option<Hair3D> {
+    let own = wearer.parts.iter().find(|part| part.kind == "Hair3D")?;
+    let field = |name: &str| own.fields.iter().find(|(field, _)| field == name).map(|(_, value)| value.trim());
+    let color = |name: &str, usual| field(name).and_then(parse_tint).unwrap_or(usual);
+    let value = |name: &str, usual| field(name).and_then(number).unwrap_or(usual);
+    let usual = Hair3D::default();
+    Some(Hair3D {
+        groom: AssetPath::new(&unquote(field("groom")?)),
+        color: color("color", usual.color),
+        tip_color: color("tip_color", usual.tip_color),
+        root_darkness: value("root_darkness", usual.root_darkness),
+        variation: value("variation", usual.variation),
+        gloss: value("gloss", usual.gloss),
+        thickness: value("thickness", usual.thickness),
+        tip_thickness: value("tip_thickness", usual.tip_thickness),
+        ..usual
+    })
+}
+
+impl PageModel for HairPage {
+    fn build(&self, side: Side, parts: &mut Parts<'_>) {
+        if let Some(why) = &self.wrong {
+            if side == Side::Left {
+                parts.words(TIP, why.as_str(), Tone::Warning);
+            }
+            return;
+        }
+        match side {
+            Side::Left => {
+                let tools = TOOLS.map(|(tool, name, tip)| {
+                    let button = Tool::new(name, name).with_variant(Variant::Secondary);
+                    Tool { is_chosen: tool == self.tool, is_off: self.open.is_none(), tip: tip.to_owned(), ..button }
+                });
+                parts.buttons(TOOL, tools.to_vec());
+                if let Some((_, _, tip)) = TOOLS.iter().find(|(tool, ..)| *tool == self.tool) {
+                    parts.words(TIP, *tip, Tone::Neutral);
+                }
+            }
+            Side::Right => parts.details(PAGE, self.page()),
+        }
     }
 
-    /// Writes the hair of this page over what another program left.
-    pub fn keep_mine(&mut self) -> Result<(), String> {
-        self.up();
+    fn heard(&mut self, _: Side, _: &'static str, said: Said) {
+        match said {
+            Said::Pressed(id) => {
+                if let Some((tool, ..)) = TOOLS.iter().find(|(_, name, _)| id == *name) {
+                    (self.tool, self.said) = (*tool, None);
+                    self.revision += 1;
+                }
+            }
+            Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
+            Said::Details(DetailsEvent::Switched(id, is_on)) if id == MIRROR => {
+                self.brush.is_mirrored = is_on;
+                self.revision += 1;
+            }
+            _ => {}
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn stands_for(&mut self, wearer: Option<&Wearer>) {
+        // The last one stays while something else is selected.
+        let Some(look) = wearer.and_then(look_of).filter(|look| *look != self.look) else { return };
+        let file = look.groom.as_str().to_owned();
+        self.look = look;
+        self.revision += 1;
+        if !file.is_empty() && file != self.file && !self.has_changes() {
+            (self.file, self.aside, self.said) = (file, None, None);
+            if self.is_read {
+                self.read();
+            }
+        }
+    }
+
+    fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool) {
+        if !is_in_front {
+            self.over = None;
+            world.resources.remove::<HairStyles3D>();
+            if let Some((hair, animator)) = self.parts {
+                [Some(hair), animator].into_iter().flatten().for_each(|part| world.set_enabled(part, false));
+            }
+            return;
+        }
+        if !self.is_read {
+            self.read();
+        }
+        let hair = Hair3D { groom: AssetPath::new(&self.file), ..self.look.clone() };
+        match self.parts {
+            Some((own, animator)) => {
+                [Some(own), animator].into_iter().flatten().for_each(|part| world.set_enabled(part, true));
+                if let Some(there) = world.component_mut::<Hair3D>(own).filter(|there| **there != hair) {
+                    *there = hair;
+                }
+            }
+            None => {
+                // Strands follow the bones of a pose, and a model without an animator has none.
+                let animator = if world.get::<Animator3D>(figure).is_none() { world.add(figure, Animator3D::default()) } else { None };
+                self.parts = world.add(figure, hair).map(|own| (own, animator));
+            }
+        }
+        match self.style() {
+            Some(style) => world.resources.insert(HairStyles3D([(figure, style.clone())].into())),
+            None => drop(world.resources.remove::<HairStyles3D>()),
+        }
+    }
+
+    fn status(&self) -> (String, bool) {
+        if let Some(said) = &self.said {
+            return said.clone();
+        }
+        let says = match (&self.wrong, &self.open, self.tool) {
+            (Some(why), ..) => return (why.clone(), true),
+            (_, None, _) => "Loading hair\u{2026}",
+            (.., HairTool::Comb) => "Drag over the hair to comb it. Shift smooths, [ and ] change the radius.",
+            (.., HairTool::Smooth) => "Drag over the hair to smooth it. [ and ] change the radius.",
+            (.., HairTool::Cut) => "Drag across the hair to cut it. [ and ] change the radius.",
+        };
+        (says.into(), false)
+    }
+
+    fn title(&self) -> String {
+        self.file.rsplit('/').next().unwrap_or_default().to_owned()
+    }
+
+    fn unsaved(&self) -> Vec<PathBuf> {
+        if self.has_changes() { vec![self.path()] } else { vec![] }
+    }
+
+    fn steps(&self) -> [bool; 2] {
+        let own = self.open.as_ref().map_or([false; 2], |open| [open.edit.can_undo(), open.edit.can_redo()]);
+        let aside = self.aside.is_some();
+        [own[0] || aside && !self.is_back, own[1] || aside && self.is_back]
+    }
+
+    fn history(&mut self, redo: bool) {
+        self.let_go(false);
+        let is_done = self.open.as_mut().is_some_and(|open| if redo { open.edit.redo() } else { open.edit.undo() });
+        if !is_done {
+            if self.aside.is_none() || self.is_back != redo {
+                return;
+            }
+            // The step that read the file of another program.
+            std::mem::swap(&mut self.open, &mut self.aside);
+            (self.is_back, self.reads, self.wrong, self.over) = (!redo && self.aside.is_some(), None, None, None);
+        }
+        self.say(if redo { "Redo" } else { "Undo" }, false);
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        self.let_go(true);
+        if !self.has_changes() {
+            return Ok(());
+        }
+        let now = fingerprint(&self.path())?;
+        if now == self.disk {
+            return self.write();
+        }
+        self.ask(now);
+        Ok(())
+    }
+
+    fn asks(&mut self) -> Vec<PathBuf> {
+        if std::mem::take(&mut self.asks) { vec![self.path()] } else { vec![] }
+    }
+
+    fn keep_mine(&mut self, _: &Path) -> Result<(), String> {
+        self.let_go(true);
         let now = fingerprint(&self.path())?;
         if self.other == Some(now) || now == self.disk {
             return self.write();
@@ -390,28 +448,117 @@ impl HairPage {
         Ok(())
     }
 
-    /// Reads the file again. The changes made here are gone.
-    pub fn take_other(&mut self) {
-        let (tool, brush) = (self.tool, self.brush);
-        *self = Self { tool, brush, ..Self::new(&self.root, &self.model, &self.file) };
-        self.say(format!("Reloaded {}, changed by another program", self.file), false);
+    fn take_other(&mut self, _: &Path) -> Result<(), String> {
+        self.let_go(true);
+        let mine = self.open.take();
+        self.reload();
+        (self.aside, self.is_back) = (mine.map(|open| Open { is_apart: true, ..open }), false);
+        Ok(())
     }
 
-    /// Files of the project were written, came or went, or any of them if there are none.
-    pub fn changed(&mut self, files: &[PathBuf]) {
+    fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
+        self.let_go(true);
+        if let Some(open) = &mut self.open {
+            write_to(target, &open.edit.file())?;
+        }
+        self.take_other(file)
+    }
+
+    fn files_changed(&mut self, files: &[PathBuf]) {
         let is_own = files.is_empty() || files.contains(&self.path());
         // What is still being read is new enough, unless it couldn't be read.
-        if !is_own || self.edit.is_none() && self.wrong.is_none() {
+        if !is_own || !self.is_read || self.open.is_none() && self.wrong.is_none() {
             return;
         }
         match fingerprint(&self.path()) {
-            Ok(now) if self.edit.is_some() && now == self.disk => (self.other, self.asks) = (None, false),
-            Ok(_) if !self.is_changed() => self.take_other(),
+            Ok(now) if self.open.is_some() && now == self.disk => (self.other, self.asks) = (None, false),
+            // A file that is still missing says nothing new.
+            Ok(None) if self.wrong.is_some() => {}
+            Ok(_) if !self.has_changes() => self.reload(),
             // Once is enough for the same file.
             Ok(now) if self.other == Some(now) => {}
             Ok(now) => self.ask(now),
             Err(why) => self.say(why, true),
         }
+    }
+
+    fn poll(&mut self) -> bool {
+        let read = self.reads.as_ref().map(Receiver::try_recv);
+        match read {
+            Some(Err(TryRecvError::Empty)) | None => {}
+            Some(read) => {
+                match read.unwrap_or_else(|_| Err(format!("Can't read {}", self.file))) {
+                    Ok((edit, disk)) => (self.open, self.disk) = (Some(Open { edit, is_apart: false }), disk),
+                    Err(why) => (self.wrong, self.said) = (Some(why), None),
+                }
+                self.reads = None;
+                self.revision += 1;
+            }
+        }
+        if let Some(open) = &mut self.open {
+            let before = open.edit.style().clone();
+            open.edit.poll();
+            if !Arc::ptr_eq(&before, open.edit.style()) {
+                self.revision += 1;
+            }
+        }
+        self.reads.is_some() || self.open.as_ref().is_some_and(|open| open.edit.is_shading())
+    }
+
+    fn hover(&mut self, look: Option<&Look>) {
+        self.see(look);
+    }
+
+    fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
+        self.see(Some(look));
+        let Some((last, ahead)) = self.over else { return false };
+        self.said = None;
+        self.held = Some(Held { tool: if held.shift { HairTool::Smooth } else { self.tool }, last, ahead });
+        // Combing needs a way to go, and the others begin at once.
+        self.go_to(last);
+        true
+    }
+
+    fn drag(&mut self, look: &Look) {
+        let Some(held) = &self.held else { return };
+        let back = look.model.inverse();
+        let ray = (back.transform_point3(look.ray.0), back.transform_vector3(look.ray.1));
+        let Some(place) = plane_meets(ray, held.last, held.ahead) else { return };
+        // The head is round, so the brush goes nearer or further away with the hair. Half of the way is enough for that, and evens out
+        // that the next strand can lie behind the last one.
+        let picked = self.open.as_ref().and_then(|open| open.edit.pick(ray.0, ray.1));
+        let near = picked.filter(|picked| picked.place.distance(place) < self.brush.radius * 2.0);
+        self.go_to(near.map_or(place, |picked| place.lerp(picked.place, 0.5)));
+    }
+
+    /// The stroke is one step of Undo.
+    fn let_go(&mut self, keeps: bool) {
+        let (Some(_), Some(open)) = (self.held.take(), &mut self.open) else { return };
+        if keeps {
+            open.edit.end_stroke();
+            // There is another way to go now.
+            if self.is_back && !open.edit.can_redo() {
+                (self.aside, self.is_back) = (None, false);
+            }
+        } else {
+            open.edit.cancel_stroke();
+        }
+        self.revision += 1;
+    }
+
+    fn key(&mut self, key: Key, held: Modifiers) -> bool {
+        let radius = match key {
+            _ if held.primary() || held.alt => return false,
+            Key::LeftBracket => self.brush.radius / LARGER,
+            Key::RightBracket => self.brush.radius * LARGER,
+            _ => return false,
+        };
+        self.set(RADIUS, f64::from(radius));
+        true
+    }
+
+    fn shapes(&self, theme: &Theme, model: &Affine3A) -> Vec<Shape> {
+        self.ring(theme, model).into_iter().collect()
     }
 }
 
@@ -422,6 +569,7 @@ mod tests {
     use horizon::render3d::hair::Groom;
 
     use super::super::super::character::{BESIDE, FIGURE, FIGURE_PLACE};
+    use super::super::wearer::Written3D;
     use super::*;
 
     struct Folder(PathBuf);
@@ -434,19 +582,23 @@ mod tests {
 
     const GROOM: &str = "models/figure.groom";
 
-    /// The page for the character that a new project has.
-    fn page(name: &str) -> (Folder, HairPage) {
+    /// The page for the character that a new project has, in front.
+    fn page(name: &str) -> (Folder, HairPage, World, EntityId) {
         let folder = Folder(std::env::temp_dir().join(format!("hex-hair-{name}-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&folder.0);
         std::fs::create_dir_all(folder.0.join("models")).unwrap();
         std::fs::write(folder.0.join(FIGURE_PLACE), FIGURE).unwrap();
         let (_, groom) = BESIDE.iter().find(|(place, _)| *place == GROOM).unwrap();
         std::fs::write(folder.0.join(GROOM), groom).unwrap();
-        let mut page = HairPage::new(&folder.0, FIGURE_PLACE, GROOM);
-        assert_eq!(page.status().0, "Loading the hair…");
+        let mut page = HairPage::new(folder.0.clone(), FIGURE_PLACE);
+        assert_eq!((page.file.as_str(), page.title().as_str()), (GROOM, "figure.groom"));
+        let mut world = World::new();
+        let figure = world.spawn("Model");
+        page.show(&mut world, figure, true);
+        assert!(page.status().0.starts_with("Loading"));
         settle(&mut page);
-        assert_eq!(page.wrong(), None);
-        (folder, page)
+        assert_eq!(page.wrong, None);
+        (folder, page, world, figure)
     }
 
     fn settle(page: &mut HairPage) {
@@ -457,47 +609,59 @@ mod tests {
         }
     }
 
-    /// A ray from behind the figure to a place in the hair on the back of its head. It looks along -Z, so its back is at +Z.
-    fn ray(x: f32, y: f32) -> (Vec3, Vec3) {
-        (Vec3::new(x, y, 2.0), Vec3::NEG_Z)
+    /// From behind the figure to a place in the hair on the back of its head. It looks along -Z, so its back is at +Z.
+    fn look(x: f32, y: f32) -> Look {
+        Look { ray: (Vec3::new(x + 3.0, y, 2.0), Vec3::NEG_Z), ahead: Vec3::NEG_Z, model: Affine3A::from_translation(Vec3::X * 3.0) }
+    }
+
+    fn comb(page: &mut HairPage, y: f32) {
+        assert!(page.grab(&look(0.03, y), Modifiers::default()));
+        page.drag(&look(0.06, y));
+        page.let_go(true);
+        assert!(page.is_changed() && page.steps() == [true, false]);
     }
 
     #[test]
     fn hair_is_combed_cut_undone_and_saved() {
-        let (folder, mut page) = page("strokes");
+        let (folder, mut page, mut world, figure) = page("strokes");
         let before = std::fs::read(folder.0.join(GROOM)).unwrap();
-        let place = Affine3A::from_translation(Vec3::X * 3.0);
-        let at = |x: f32, y: f32| (ray(x, y).0 + Vec3::X * 3.0, Vec3::NEG_Z);
         let groom = Groom::read(&before).unwrap();
         let high = groom.high.y - 0.08;
         // The camera gets the click where there is no hair.
-        assert!(!page.down(at(0.9, high), Vec3::NEG_Z, &place, false) && page.ring(&Theme::default(), &place).is_none());
+        assert!(!page.grab(&look(0.9, high), Modifiers::default()) && page.shapes(&Theme::default(), &Affine3A::IDENTITY).is_empty());
         let began = Instant::now();
-        assert!(page.down(at(0.03, high), Vec3::NEG_Z, &place, false) && page.is_held());
+        assert!(page.grab(&look(0.03, high), Modifiers::default()));
         for step in 0..10 {
-            page.drag(at(0.03 + step as f32 * 0.004, high), &place);
+            page.drag(&look(0.03 + step as f32 * 0.004, high));
         }
         println!("11 moves of a brush take {:.1} ms", began.elapsed().as_secs_f32() * 1000.0);
-        assert!(page.ring(&Theme::default(), &place).is_some());
-        page.up();
-        assert!(page.is_changed() && page.can(Press::Undo) && !page.can(Press::Redo));
-        let combed = page.edit.as_ref().unwrap().style().clone();
-        let began = Instant::now();
+        assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 1);
+        page.let_go(true);
+        assert!(page.is_changed() && page.steps() == [true, false]);
+        let combed = page.style().unwrap().clone();
+        page.show(&mut world, figure, true);
+        let shown = |world: &World| world.resources.get::<HairStyles3D>().map(|styles| styles.0[&figure].clone());
+        assert!(shown(&world).is_some_and(|style| Arc::ptr_eq(&style, &combed)));
+        assert!(world.get::<Hair3D>(figure).is_some() && world.get::<Animator3D>(figure).is_some());
+        page.show(&mut world, figure, false);
+        assert!(shown(&world).is_none() && world.get::<Hair3D>(figure).is_some_and(|_| world.entity(figure).unwrap().enabled_components::<Hair3D>().next().is_none()));
+        let (began, revision) = (Instant::now(), page.revision());
         settle(&mut page);
-        println!("normals and light take {:.0} ms", began.elapsed().as_secs_f32() * 1000.0);
+        println!("normals and openness take {:.0} ms", began.elapsed().as_secs_f32() * 1000.0);
+        assert!(page.revision() > revision, "nobody shows the new light");
         // Escape takes back a stroke that isn't finished.
-        page.press(Press::Tool(HairTool::Cut));
-        assert!(page.down(at(0.0, high), Vec3::NEG_Z, &place, false));
-        page.drag(at(0.05, high), &place);
-        assert!(page.key(Key::Escape, Modifiers::default()) && !page.is_held());
-        assert_eq!(page.edit.as_ref().unwrap().style().places, combed.places);
-        assert_eq!(page.edit.as_ref().unwrap().style().marks, combed.marks);
+        page.heard(Side::Left, TOOL, Said::Pressed("Cut".into()));
+        assert!(page.grab(&look(0.0, high), Modifiers::default()));
+        page.drag(&look(0.05, high));
+        page.let_go(false);
+        let now = page.style().unwrap();
+        assert!(now.places == combed.places && now.marks == combed.marks);
 
         page.save().unwrap();
         assert!(!page.is_changed() && page.status().0.starts_with("Saved"));
         let saved = Groom::read(&std::fs::read(folder.0.join(GROOM)).unwrap()).unwrap();
         assert!(saved.places == groom.places && saved.style.is_some_and(|style| style.places == combed.places && style.shade.is_some()));
-        page.press(Press::Undo);
+        page.history(false);
         assert!(page.is_changed());
         page.save().unwrap();
         assert!(Groom::read(&std::fs::read(folder.0.join(GROOM)).unwrap()).unwrap() == groom, "Undo and Save don't give the hair of the start");
@@ -505,59 +669,86 @@ mod tests {
 
     #[test]
     fn another_program_changes_the_file() {
-        let (folder, mut page) = page("other");
+        let (folder, mut page, ..) = page("other");
         let file = folder.0.join(GROOM);
         let mut other = Groom::read(&std::fs::read(&file).unwrap()).unwrap();
         other.slot = "strands".into();
         let other = other.write();
+        let slot = |page: &HairPage| page.open.as_ref().unwrap().edit.groom().slot.clone();
         // Without changes here the other file counts.
         std::fs::write(&file, &other).unwrap();
-        page.changed(&[]);
+        page.files_changed(&[]);
         settle(&mut page);
-        assert_eq!(page.edit.as_ref().unwrap().groom().slot, "strands");
-        let high = page.edit.as_ref().unwrap().groom().high.y - 0.08;
-        let mut comb = |page: &mut HairPage| {
-            assert!(page.down(ray(0.03, high), Vec3::NEG_Z, &Affine3A::IDENTITY, false));
-            page.drag(ray(0.06, high), &Affine3A::IDENTITY);
-            page.up();
-            assert!(page.is_changed());
-        };
-        comb(&mut page);
+        assert_eq!(slot(&page), "strands");
+        let high = page.open.as_ref().unwrap().edit.groom().high.y - 0.08;
+        comb(&mut page, high);
         std::fs::write(&file, b"something else").unwrap();
-        page.changed(&[file.clone()]);
-        assert!(page.asks() && !page.asks());
+        page.files_changed(&[file.clone()]);
+        assert_eq!((page.asks(), page.asks()), (vec![file.clone()], vec![]));
         page.save().unwrap();
-        assert!(page.asks() && std::fs::read(&file).unwrap() == b"something else", "it wrote over the file of somebody else");
-        page.keep_mine().unwrap();
+        assert!(page.asks().len() == 1 && std::fs::read(&file).unwrap() == b"something else", "it wrote over the file of somebody else");
+        page.keep_mine(&file).unwrap();
         assert!(!page.is_changed() && Groom::read(&std::fs::read(&file).unwrap()).unwrap().style.is_some());
         // A file that is none says why, and hair can't be changed until there is another one.
         std::fs::write(&file, b"something else").unwrap();
-        page.changed(&[]);
+        page.files_changed(&[]);
         settle(&mut page);
-        assert!(page.wrong().is_some_and(|why| why.contains(GROOM)) && page.status().1 && !page.can(Press::Undo));
-        assert!(!page.down(ray(0.03, high), Vec3::NEG_Z, &Affine3A::IDENTITY, false));
+        assert!(page.wrong.as_ref().is_some_and(|why| why.contains(GROOM)) && page.status().1 && page.steps() == [false; 2]);
+        assert!(!page.grab(&look(0.03, high), Modifiers::default()));
         std::fs::write(&file, &other).unwrap();
-        page.changed(&[]);
+        page.files_changed(&[]);
         settle(&mut page);
-        assert_eq!(page.wrong(), None);
-        comb(&mut page);
+        assert_eq!(page.wrong, None);
+        comb(&mut page, high);
     }
 
     #[test]
-    fn the_brush_keeps_its_range() {
-        let folder = Folder(std::env::temp_dir().join("hex-hair-nowhere"));
-        let mut page = HairPage::new(&folder.0, "a.glb", "a.groom");
+    fn a_step_back_brings_the_changes_again_after_the_other_file_was_taken() {
+        let (folder, mut page, ..) = page("aside");
+        let file = folder.0.join(GROOM);
+        let mut other = Groom::read(&std::fs::read(&file).unwrap()).unwrap();
+        let high = other.high.y - 0.08;
+        comb(&mut page, high);
+        settle(&mut page);
+        let mine = page.style().unwrap().places.clone();
+        other.slot = "strands".into();
+        std::fs::write(&file, other.write()).unwrap();
+        // Somebody wants both: their own in another file, and the other one here.
+        let copy = folder.0.join("models/mine.groom");
+        page.save_as(&file, &copy).unwrap();
+        settle(&mut page);
+        assert!(Groom::read(&std::fs::read(&copy).unwrap()).unwrap().style.is_some_and(|style| style.places == mine));
+        assert!(!page.is_changed() && page.steps() == [true, false] && page.style().unwrap().places != mine);
+        page.history(false);
+        assert!(page.is_changed() && page.steps() == [true, true] && page.style().unwrap().places == mine);
+        page.history(true);
+        assert!(!page.is_changed() && page.steps() == [true, false]);
+        page.history(false);
+        page.save().unwrap();
+        assert!(!page.is_changed() && Groom::read(&std::fs::read(&file).unwrap()).unwrap().style.is_some_and(|style| style.places == mine));
+        // Another stroke leaves no way to the file of the other program.
+        comb(&mut page, high);
+    }
+
+    #[test]
+    fn the_brush_keeps_its_range_and_the_entity_says_which_file() {
+        let mut page = HairPage::new(std::env::temp_dir().join("hex-hair-nowhere"), "a.glb");
         for _ in 0..40 {
             page.key(Key::RightBracket, Modifiers::default());
         }
-        assert_eq!(page.value(Slider::Radius), 10.0);
-        page.set(Slider::Strength, -4.0);
-        page.set(Slider::Falloff, f32::NAN);
-        assert_eq!((page.value(Slider::Strength).round(), page.value(Slider::Falloff).round()), (5.0, 60.0));
-        assert!(Slider::ALL.iter().all(|slider| !slider.name().is_empty() && slider.range()[0] < slider.range()[1]));
-        page.press(Press::Mirror);
-        assert!(!page.is_mirrored() && page.tool() == HairTool::Comb && TOOLS.len() == 3);
+        page.set(STRENGTH, -4.0);
+        page.set(FALLOFF, f64::NAN);
+        let usual = Brush::default();
+        assert_eq!((page.brush.radius, page.brush.strength, page.brush.falloff), (0.1, 0.05, usual.falloff));
+        page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Switched(MIRROR.into(), !usual.is_mirrored)));
+        assert!(page.brush.is_mirrored != usual.is_mirrored);
+        let fields = [("groom", "\"models/b.groom\""), ("gloss", "0.8"), ("length", "0.3")].map(|(name, value)| (name.to_owned(), value.to_owned()));
+        let part = Written3D { kind: "Hair3D".into(), name: "hair".into(), fields: fields.to_vec() };
+        page.stands_for(Some(&Wearer { name: "Ada".into(), parts: vec![part] }));
+        page.stands_for(None);
+        assert_eq!((page.file.as_str(), page.look.gloss, page.look.length), ("models/b.groom", 0.8, 1.0));
+        page.read();
         settle(&mut page);
-        assert!(page.wrong().is_some() && page.save().is_ok());
+        assert!(page.wrong.as_ref().is_some_and(|why| why.contains("models/b.groom doesn't exist")) && page.save().is_ok());
     }
 }

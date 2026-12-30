@@ -23,15 +23,17 @@ use super::{Swap, Wearer};
 pub(in super::super) enum Page {
     #[default]
     Rig,
+    Hair,
     Outfit,
 }
 
 impl Page {
-    pub const ALL: [Self; 2] = [Self::Rig, Self::Outfit];
+    pub const ALL: [Self; 3] = [Self::Rig, Self::Hair, Self::Outfit];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Rig => "Rig",
+            Self::Hair => "Hair",
             Self::Outfit => "Outfit",
         }
     }
@@ -39,6 +41,7 @@ impl Page {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Rig => "Bones and ragdoll",
+            Self::Hair => "Brushes that comb and cut",
             Self::Outfit => "Garments and how they are worn",
         }
     }

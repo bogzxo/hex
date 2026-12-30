@@ -23,6 +23,7 @@ use super::super::library3d::Library3D;
 use super::super::ROW;
 use super::super::EngineWorkspaceView;
 use super::super::project_names::Index;
+use super::hair::HairPage;
 use super::outfit::Outfit;
 use super::page::{Look, Page, PageModel, Paged};
 use super::panel::{layout, paint_page};
@@ -96,7 +97,10 @@ impl RigTab {
             path: path.to_owned(),
             editor: RigEditor::new(&library.root, &model),
             page: Page::default(),
-            pages: vec![(Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone())))))],
+            pages: vec![
+                (Page::Hair, Paged::new(Rc::new(RefCell::new(HairPage::new(library.root.clone(), &model))))),
+                (Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone()))))),
+            ],
             drags: false,
             is_captured: false,
             area: Rect::default(),
