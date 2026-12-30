@@ -53,6 +53,7 @@ impl Written3D {
             garment: AssetPath::new(&unquote(self.field("garment")?)),
             tint: self.field("tint").and_then(parse_tint).unwrap_or(usual.tint),
             denier: self.field("denier").and_then(super::super::document::number).unwrap_or(usual.denier),
+            wear: self.field("wear").and_then(super::super::document::number).unwrap_or(usual.wear),
         })
     }
 }
@@ -97,6 +98,9 @@ impl Wearer {
             }
             if own.denier != usual.denier {
                 fields.push(("denier", own.denier.to_string()));
+            }
+            if own.wear != usual.wear {
+                fields.push(("wear", own.wear.to_string()));
             }
             let is_free = |name: &str| !taken.contains(&name);
             let name = (2..).map(|count| format!("{name}_{count}")).find(|other| is_free(other)).filter(|_| !is_free(name)).unwrap_or_else(|| name.to_owned());
@@ -149,7 +153,7 @@ mod tests {
         let same = ada.dress([(&garment("shirt"), "top"), (&jeans, "legs")]);
         assert_eq!(same, Swap { gone: vec![], parts: vec![] });
 
-        let darker = Garment3D { tint: as_written(horizon_core::Color::rgba(0.1, 0.1, 0.1, 1.0)), ..jeans };
+        let darker = Garment3D { tint: as_written(horizon_core::Color::rgba(0.1, 0.1, 0.1, 1.0)), wear: 0.35, ..jeans };
         let tights = Garment3D { denier: 40.0, ..garment("tights") };
         let wears = [(&darker, "legs"), (&tights, "skin"), (&garment("cap"), "hat")];
         let swap = ada.dress(wears);
