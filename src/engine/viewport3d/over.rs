@@ -448,7 +448,7 @@ impl EngineWorkspaceView {
         };
         if let Some(path) = path {
             if view.plan.is_none() {
-                over.shapes.extend(path.shapes(theme));
+                for shape in path.shapes(theme) { over.shapes.push(shape); }
             }
             path.handles(sight, theme, &mut over.handles, Grasp::Path);
             if view.wayside.is_some() {
