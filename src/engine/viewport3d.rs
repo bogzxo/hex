@@ -6,6 +6,7 @@ mod art;
 mod breaking;
 mod drop;
 mod ground;
+mod growing;
 pub(super) mod kit;
 pub(super) mod measure;
 mod navigation;
@@ -126,6 +127,7 @@ pub(super) enum Chip {
     Cameras,
     /// The tools that don't fit on the toolbar.
     MoreTools,
+    Growth,
     Ruler,
     Navigation,
     NavigationPath,
@@ -508,6 +510,7 @@ enum Hold {
     Kit,
     /// Paints grass.
     Brush,
+    Growth,
     /// A marker that is being put down, which turns to the pointer.
     Mark,
 }
@@ -682,6 +685,7 @@ pub(super) struct Viewport3D {
     art_catalogue: super::building_art::Catalogue<super::building_art::MeasuredArt>,
     kit_catalogue: super::building_art::Catalogue<horizon::components3d::KitPiece3D>,
     breaking: Option<breaking::Breaking>,
+    growing: Option<growing::Growing>,
     falling: Option<drop::Falling>,
     ruler: ruler::Ruler,
     navigation: navigation::Navigation,
@@ -839,6 +843,7 @@ impl Viewport3D {
             art_catalogue: Default::default(),
             kit_catalogue: Default::default(),
             breaking: None,
+            growing: None,
             falling: None,
             ruler: ruler::Ruler::default(),
             navigation: navigation::Navigation::default(),
@@ -982,6 +987,7 @@ impl Viewport3D {
         self.art = None;
         self.plan = None;
         horizon::components3d::end_building_preview(&mut self.scene.world);
+        self.discard_growth();
         self.forget_fall();
         self.scene.clear_isolation();
         self.more_tools.clear();
@@ -1077,9 +1083,11 @@ impl Viewport3D {
         horizon::components3d::show_buildings(&mut self.scene.world);
         let waits_for_path_models = show_path_meshes(&mut self.scene.world);
         // Hair and growth need assets before the scene is drawn.
-        if self.scene.world.resources.contains::<Growths3D>() || self.scene.world.query::<Hair3D>().next().is_some() {
+        if self.growing.is_some() || self.scene.world.resources.contains::<Growths3D>() || self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
         }
+        self.update_growth(document, &chosen, frame);
+        document.growth.show(&mut self.scene.world, self.growing.as_ref().and_then(growing::Growing::held));
         show_growth(&mut self.scene.world, frame);
         self.navigation.present(&mut self.scene.world, game.is_none());
         self.stage.draw(&self.scene.world, area, &[], card, frame);
@@ -1717,6 +1725,7 @@ impl EngineWorkspaceView {
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
+            Chip::Growth if !self.running => return self.open_growth(),
             Chip::ManageViews(menu) if !self.running => {
                 self.popup = Some(Popup::ManageViews(menu));
                 return;
@@ -1735,7 +1744,7 @@ impl EngineWorkspaceView {
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools | Chip::ManageViews(_) | Chip::RenameView(_) | Chip::DeleteView(_) => {}
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools | Chip::Growth | Chip::ManageViews(_) | Chip::RenameView(_) | Chip::DeleteView(_) => {}
             Chip::Ruler => {
                 view.ruler.active = !view.ruler.active;
                 view.ruler.clear();
@@ -2281,7 +2290,7 @@ impl EngineWorkspaceView {
 
     /// Whether a handle is held, or a brush is painting.
     pub(super) fn drags_3d(&self) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.drags() || view.brush.is_painting())
+        self.view3d.borrow().as_ref().is_some_and(|view| view.drags() || view.brush.is_painting() || matches!(view.hold, Some((Hold::Growth, _))))
     }
 
     /// What the menu for new entities offers in a 3D document: blocks, and starting points made of them.
@@ -2796,7 +2805,7 @@ impl EngineWorkspaceView {
         self.end_plan(keep);
         self.end_shape(keep);
         self.end_kit(keep);
-        if self.end_area() || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
+        if self.end_growth(keep) || self.end_area() || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2935,6 +2944,20 @@ impl EngineWorkspaceView {
                     ctx.focus();
                     ctx.consume();
                     ctx.redraw();
+                    return true;
+                }
+                if bare && free && !alt && !self.space && p.button == MouseButton::Left && !self.running
+                    && self.view3d.get_mut().as_ref().is_some_and(|view| view.growing.is_some())
+                {
+                    if self.begin_growth(p.position, area, event.modifiers.primary(), shift) {
+                        if let Some(view) = self.view3d.get_mut() {
+                            view.take_hold(Hold::Growth, p.position);
+                        }
+                        ctx.focus();
+                        ctx.capture();
+                        ctx.request_smooth();
+                    }
+                    ctx.consume();
                     return true;
                 }
                 if bare && free && !alt && !self.space && p.button == MouseButton::Left {
@@ -3107,6 +3130,7 @@ impl EngineWorkspaceView {
                     }
                     Hold::Brush if view.has_area() => self.draw_area(p.position, area),
                     Hold::Brush => self.stroke(p.position, area),
+                    Hold::Growth => self.paint_growth(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
                 }
                 ctx.request_smooth();
@@ -3230,6 +3254,13 @@ impl EngineWorkspaceView {
                 {
                     self.copy_again();
                     true
+                } else if *down && matches!(view.hold, Some((Hold::Growth, _)))
+                    && (*key == Key::Escape || *key == Key::Z && event.modifiers.primary())
+                {
+                    self.release_3d(false);
+                    ctx.release();
+                    ctx.redraw();
+                    true
                 } else if *key == Key::Escape && *down && (view.drags() || view.brush.is_painting()) {
                     self.release_3d(false);
                     ctx.release();
@@ -3293,6 +3324,9 @@ impl EngineWorkspaceView {
                 } else if *key == Key::F && *down && !open && !event.modifiers.primary() {
                     view.frame(selected.filter(|_| !event.modifiers.shift), area.size());
                     ctx.request_smooth();
+                    true
+                } else if *down && !open && !event.modifiers.primary() && self.growth_key(*key) {
+                    ctx.redraw();
                     true
                 } else if !open && (self.area_key(&event.event) || self.brush_key(&event.event)) {
                     true
@@ -4480,22 +4514,24 @@ mod tests {
     }
 
     #[test]
-    fn the_view_draws_growth_painted_on_an_imported_model() {
+    fn the_view_draws_and_paints_growth_on_an_imported_model() {
         use horizon::components3d::GrowthFile3D;
         use horizon::surface::{Brush as SurfaceBrush, Cells, Paint as SurfacePaint, Patch};
 
-        let root = std::env::temp_dir().join(format!("hex-growth-wall-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let points = [Vec3::new(-2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.0)];
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let side = |z| [Vec3::new(-2.0, 0.0, z), Vec3::new(2.0, 0.0, z), Vec3::new(0.0, 4.0, z)];
+        let [a, b] = [side(0.2), side(-0.2)];
+        let points = a.into_iter().chain(b.into_iter().rev()).collect::<Vec<_>>();
         let mesh: Vec<_> = points.iter().flat_map(|p| p.to_array()).flat_map(f32::to_le_bytes).collect();
         std::fs::write(root.join("wall.bin"), &mesh).unwrap();
         std::fs::write(root.join("wall.gltf"), r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
             "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
-            "buffers":[{"byteLength":36,"uri":"wall.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],
-            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-2,0,0],"max":[2,4,0]}]}"#).unwrap();
+            "buffers":[{"byteLength":72,"uri":"wall.bin"}],"bufferViews":[{"buffer":0,"byteLength":72}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-2,0,-0.2],"max":[2,4,0.2]}]}"#).unwrap();
 
-        let at = Vec3::new(0.05, 1.05, 0.0);
-        let cells = Cells::new(&points, &[[0, 1, 2]], 0.125);
+        let at = Vec3::new(0.05, 1.05, 0.2);
+        let cells = Cells::new(&points, &[[0, 1, 2], [3, 4, 5]], 0.125);
         let mut moss = SurfacePaint::default();
         let brush = SurfaceBrush { radius: 0.6, strength: 1.0, ..SurfaceBrush::default() };
         assert!(moss.dab(&cells.reach(at, Vec3::Z, brush.radius), &brush, &mut Patch::default()));
@@ -4509,26 +4545,72 @@ entity Wall {
 }
 "#;
         let mut view = view();
-        view.document = Some(Document::parse("Wall.scene.hor".into(), source.into()).unwrap());
-        open_3d(&mut view, &root);
+        let scene = root.join("Wall.scene.hor");
+        std::fs::write(&scene, source).unwrap();
+        view.document = Some(Document::parse(scene, source.into()).unwrap());
+        view.project = Some(root.to_owned());
+        open_3d(&mut view, root);
         view.view_area.set(BOUNDS);
-        let until = Instant::now() + Duration::from_secs(20);
-        loop {
+        let draw = |view: &EngineWorkspaceView| {
             let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
             view.draw_3d(None, &mut frame);
-            let picture = frame.world3d.expect("the edited scene is drawn");
-            let moss = picture.growths.iter().flat_map(|set| set.kinds.iter().map(move |kind| (set.size, kind)));
-            if moss.into_iter().any(|(size, kind)| kind.cover.at(at, size) > 0.9) {
+            frame
+        };
+        let cover = |frame: &Frame, at| {
+            let picture = frame.world3d.as_ref().expect("the edited scene is drawn");
+            picture.growths.iter().flat_map(|set| set.kinds.iter().map(move |kind| kind.cover.at(at, set.size))).fold(0.0, f32::max)
+        };
+        let wait_for = |view: &EngineWorkspaceView, at, there: bool| {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let frame = draw(view);
+                if (cover(&frame, at) > 0.3) == there {
+                    break;
+                }
+                assert!(frame.wake_after.is_some(), "growth still needs a frame");
+                assert!(Instant::now() < until, "the surface cover did not update");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for(&view, at, true);
+
+        let front = Vec3::new(-0.75, 1.0, 0.2);
+        let back = Vec3::new(front.x, front.y, -0.2);
+        view.select(Some(0));
+        view.press_3d(Chip::Growth);
+        let held = view.view3d.get_mut().as_mut().unwrap();
+        held.stage.camera = ViewCamera::towards(front + Vec3::Z * 4.0, front);
+        let point = BOUNDS.center();
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            draw(&view);
+            if view.begin_growth(point, BOUNDS, false, false) {
                 break;
             }
-            assert!(frame.wake_after.is_some(), "growth still needs a frame");
-            assert!(Instant::now() < until, "the painted growth never reached the editor picture");
+            assert!(Instant::now() < until, "the brush never came to the model");
             std::thread::sleep(Duration::from_millis(5));
         }
 
+        view.paint_growth(point + Vec2::X * 12.0, BOUNDS);
+        assert_eq!(view.document.as_ref().unwrap().steps(), [false, false]);
+        assert!(view.end_growth(true));
+        wait_for(&view, front, true);
+        assert_eq!(cover(&draw(&view), back), 0.0, "the back of the wall stays bare");
+        assert!(view.document.as_ref().unwrap().dirty());
+
+        let document = view.document.as_mut().unwrap();
+        document.undo();
+        assert_eq!(document.steps(), [false, true]);
+        wait_for(&view, front, false);
+        view.document.as_mut().unwrap().redo();
+        wait_for(&view, front, true);
+
+        assert!(view.save_unsaved_documents().is_ok());
+        assert!(!view.document.as_ref().unwrap().dirty());
+        let bytes = std::fs::read(root.join("wall.growth")).unwrap();
+        let reopened = GrowthFile3D::read(&bytes).unwrap();
+        assert_ne!(reopened, paint);
         assert_eq!(std::fs::read(root.join("wall.bin")).unwrap(), mesh);
-        drop(view);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A landscape has no collider until somebody gives it one. Things stand on it and snap to it all the same. Grass

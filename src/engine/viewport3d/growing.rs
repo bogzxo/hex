@@ -1,0 +1,524 @@
+//! The viewport brush for model growth. It picks the original triangles and paints along their surface in model space.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use glam::{Affine3A, Vec2, Vec3};
+use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, Growths3D, LookFiles3D, Mesh3D, MeshShapes3D, painted_parts};
+use horizon::physics3d::{MeshRay, Physics3D, ShapeKey};
+use horizon::scene::{ComponentId, EntityId, World};
+use horizon::surface::{Brush, Mode, Paint, Patch};
+use horizon_core::Rect;
+use horizon_input::Key;
+use horizon_ui::Theme;
+use horizon_ui::overlay::{Form, Shape};
+
+use super::super::document::{self, Document, Stroke as Step, next_revision};
+use super::super::file_editor::{project_file, save_project_file};
+use super::super::ground3d::{Kept, free_path};
+use super::super::growth_paint::{self, GrownStroke, GrowthPaints, painted_name};
+use super::super::EngineWorkspaceView;
+use super::tool_panel::{Line, Part, Tracks, grown, share_of};
+use super::{LOADING, Viewport3D, wake};
+
+const KIND: u8 = 100;
+const COAT: u8 = 101;
+const MODE: u8 = 102;
+const SIZE: u8 = 103;
+const STRENGTH: u8 = 104;
+const AMOUNT: u8 = 105;
+const HEIGHT: u8 = 106;
+const JOINTS: u8 = 107;
+const TOP: u8 = 108;
+const DAMP: u8 = 109;
+const SEED: u8 = 110;
+const CLEAR: u8 = 111;
+const GROW: u8 = 112;
+const RADIUS: (f32, f32) = (0.05, 4.0);
+const HIGHEST: f32 = 20.0;
+const SEEDS: (f32, f32) = (1.0, 1000.0);
+const NAMES: &[&str] = &["Moss", "Ivy", "Lichen", "Grass"];
+const KINDS: [&str; 4] = ["moss", "ivy", "lichen", "grass"];
+const COLORS: [&str; 4] = ["0x607049", "0x4c6135", "0xa6a072", "0x77884c"];
+const MODES: [Mode; 4] = [Mode::Add, Mode::Remove, Mode::Smooth, Mode::Restore];
+
+#[derive(Clone, Copy, PartialEq)]
+struct Recipe {
+    amount: f32,
+    height: f32,
+    joints: f32,
+    top: f32,
+    damp: f32,
+    seed: u32,
+}
+
+impl Recipe {
+    fn of(look: &Growth3D) -> Self {
+        Self { amount: look.amount, height: look.max_height, joints: look.joints, top: look.top_faces, damp: look.damp_side, seed: look.seed }
+    }
+
+    fn preset(kind: usize) -> Self {
+        let mut recipe = Self::of(&Growth3D::default());
+        (recipe.amount, recipe.height, recipe.joints, recipe.top, recipe.damp) = match kind {
+            1 => (0.65, 5.0, 0.45, 0.2, 0.2),
+            2 => (0.38, 0.0, 0.32, 0.45, 0.2),
+            3 => (0.62, 1.2, 0.15, 0.96, 0.1),
+            _ => (0.56, 1.5, 0.82, 0.48, 0.62),
+        };
+        recipe
+    }
+
+    fn fields(self) -> [(&'static str, String); 6] {
+        [
+            ("amount", format!("{:.4}", self.amount)),
+            ("max_height", format!("{:.4}", self.height)),
+            ("joints", format!("{:.4}", self.joints)),
+            ("top_faces", format!("{:.4}", self.top)),
+            ("damp_side", format!("{:.4}", self.damp)),
+            ("seed", self.seed.to_string()),
+        ]
+    }
+}
+
+struct Coat {
+    name: String,
+    index: usize,
+    id: ComponentId,
+    look: Growth3D,
+}
+
+pub(super) struct Growing {
+    of: Vec<String>,
+    selected: String,
+    coats: Vec<Coat>,
+    known: Option<(u64, EntityId)>,
+    recipe: Recipe,
+    saved_recipe: Option<Recipe>,
+    brush: Brush,
+    mesh: Option<(ShapeKey, MeshRay)>,
+    place: Affine3A,
+    stroke: Option<Stroke>,
+    pub(super) tracks: Tracks,
+    ready: bool,
+}
+
+impl Growing {
+    fn new(of: Vec<String>) -> Self {
+        Self {
+            of, selected: KINDS[0].into(), coats: vec![], known: None, recipe: Recipe::preset(0), saved_recipe: None,
+            brush: Brush::default(), mesh: None, place: Affine3A::IDENTITY, stroke: None, tracks: vec![], ready: false,
+        }
+    }
+
+    fn coat(&self) -> Option<&Coat> {
+        self.coats.iter().find(|coat| coat.name == self.selected)
+    }
+
+    fn preset(&self) -> Option<usize> {
+        KINDS.iter().position(|kind| *kind == self.selected)
+    }
+
+    fn select(&mut self, name: String) {
+        self.selected = name;
+        self.saved_recipe = self.coat().map(|coat| Recipe::of(&coat.look));
+        self.recipe = self.saved_recipe.unwrap_or_else(|| Recipe::preset(self.preset().unwrap_or(0)));
+    }
+
+    fn follow(&mut self, scene: &super::DocumentWorld3D, document: &Document, index: usize) {
+        let Some(id) = scene.id_of(index) else { return };
+        let world = &scene.world;
+        self.place = world.world_matrix(id).map_or(Affine3A::IDENTITY, Into::into);
+        let key = world.get::<Mesh3D>(id).and_then(|mesh| world.resources.get::<MeshShapes3D>()?.get(&mesh.asset));
+        if self.mesh.as_ref().map(|(known, _)| *known) != key {
+            self.mesh = key.and_then(|key| world.resources.get::<Physics3D>()?.shapes().mesh_ray(key).map(|mesh| (key, mesh)));
+            if let Some((_, mesh)) = &self.mesh
+                && !mesh.ready()
+            {
+                let mesh = mesh.clone();
+                std::thread::spawn(move || mesh.prepare());
+            }
+        }
+
+        let seen = (document.revision(), id);
+        if self.known != Some(seen) && scene.is_up_to_date(document) {
+            let ids = scene.components_of(document, index);
+            self.coats = document.entities[index].components.iter().zip(ids).enumerate().filter_map(|(index, (source, id))| {
+                let id = id?;
+                let look = world.component::<Growth3D>(id)?.clone();
+                Some(Coat { name: source.name.clone(), index, id, look })
+            }).collect();
+            if self.known.is_none() && self.coat().is_none() && let Some(coat) = self.coats.first() {
+                self.select(coat.name.clone());
+            }
+            let recipe = self.coat().map(|coat| Recipe::of(&coat.look));
+            if let Some(recipe) = recipe.filter(|recipe| Some(*recipe) != self.saved_recipe) {
+                self.recipe = recipe;
+            }
+            self.saved_recipe = recipe;
+            self.known = Some(seen);
+        }
+
+        self.ready = self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.ready())
+            && self.coat().is_some_and(|coat| world.resources.get::<Growths3D>().is_some_and(|growth| growth.cells(coat.id).is_some()));
+    }
+
+    pub(super) fn lines(&self) -> Vec<Line> {
+        let mut lines = vec![Line::Title("Growth"), Line::Pick(KIND, NAMES, self.preset().unwrap_or(NAMES.len()), "Choose the kind of growth")];
+        let own = self.coats.iter().enumerate().filter(|(_, coat)| !KINDS.contains(&coat.name.as_str())).map(|(index, coat)| {
+            Line::Choice(COAT, index, coat.name.clone(), coat.name == self.selected, "Paint this existing Growth3D")
+        });
+        lines.extend(own);
+        lines.extend([
+            Line::Pick(MODE, &["Paint", "Erase", "Smooth", "Restore"], MODES.iter().position(|mode| *mode == self.brush.mode).unwrap_or(0), "Choose what the brush does"),
+            Line::Slide(SIZE, format!("Size  {:.2} m", self.brush.radius * 2.0), share_of(RADIUS, self.brush.radius), "Change the brush size"),
+            Line::Slide(STRENGTH, format!("Strength  {:.0}%", self.brush.strength * 100.0), self.brush.strength, "Change the strength of a stroke"),
+            ratio(AMOUNT, "Amount", self.recipe.amount, "How much grows by itself"),
+            Line::Slide(HEIGHT, if self.recipe.height == 0.0 { "Up To  no limit".into() } else { format!("Up To  {:.1} m", self.recipe.height) }, (self.recipe.height / HIGHEST).clamp(0.0, 1.0), "How high it grows above the foot of the model"),
+            ratio(JOINTS, "In Joints", self.recipe.joints, "How much growth fills joints first"),
+            ratio(TOP, "Top Faces", self.recipe.top, "How much more grows on surfaces that face up"),
+            ratio(DAMP, "Damp Side", self.recipe.damp, "How much less grows on the sunny side"),
+            Line::Slide(SEED, format!("Seed  {}", self.recipe.seed), share_of(SEEDS, self.recipe.seed as f32), "Change where the patches grow"),
+            Line::Buttons(vec![(CLEAR, "Clear Paint".into(), "Take away the strokes of this kind"), (GROW, "Grow".into(), "Apply the recipe to the whole surface")]),
+        ]);
+        lines
+    }
+
+    pub(super) fn ring(&self, ray: (Vec3, Vec3), theme: &Theme) -> Option<Shape> {
+        if !self.ready {
+            return None;
+        }
+        let (point, facing) = self.touch(ray)?;
+        let at = self.place.transform_point3(point);
+        let facing = Vec3::from(self.place.matrix3.inverse().transpose() * glam::Vec3A::from(facing)).normalize_or_zero();
+        let (u, v) = facing.any_orthonormal_pair();
+        let places = (0..32).map(|i| {
+            let (sin, cos) = (i as f32 * std::f32::consts::TAU / 32.0).sin_cos();
+            at + (u * sin + v * cos) * self.brush.radius + facing * 0.002
+        }).collect();
+        Some(Shape::new(Form::Line { places, is_closed: true }).lined(1.5, theme.accent))
+    }
+
+    pub(super) fn hint(&self) -> &'static str {
+        if self.ready { "[ and ] change size. Ctrl erases." }
+        else if self.coat().is_some() { "Waiting for the model surface." }
+        else { "Choose a kind and press Grow to prepare it for painting." }
+    }
+
+    fn touch(&self, (from, along): (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
+        let back = self.place.inverse();
+        let ray = (back.transform_point3(from), back.transform_vector3(along.try_normalize()?));
+        (ray.0.is_finite() && ray.1.is_finite()).then_some(())?;
+        self.mesh.as_ref()?.1.cast(ray.0, ray.1, 2000.0)
+    }
+
+    pub(super) fn held(&self) -> Option<&str> {
+        self.stroke.as_ref().map(|stroke| stroke.name.as_str())
+    }
+}
+
+fn ratio(id: u8, name: &str, share: f32, tip: &'static str) -> Line {
+    Line::Slide(id, format!("{name}  {:.0}%", share * 100.0), share, tip)
+}
+
+struct Stroke {
+    index: usize,
+    component: usize,
+    id: ComponentId,
+    revision: u64,
+    original: String,
+    name: String,
+    file: PathBuf,
+    base: Arc<GrowthFile3D>,
+    paint: Arc<Paint>,
+    patch: Patch,
+    brush: Brush,
+    last: Vec2,
+}
+
+fn source_paint(root: &Path, document: &Document, world: &World, name: &str, size: f32) -> Result<(PathBuf, Arc<GrowthFile3D>), String> {
+    let file = growth_paint::paint_file(root, name)?;
+    if let Some(paint) = document.growth.get(name) {
+        return Ok((file, paint.clone()));
+    }
+    let path = AssetPath::new(name);
+    let paint = world.resources.get::<LookFiles3D>().and_then(|files| files.growth(&path)).cloned();
+    if paint.is_none() && file.exists() {
+        return Err(format!("Can't paint until {name} is read."));
+    }
+    Ok((file, paint.unwrap_or_else(|| growth_paint::empty(size))))
+}
+
+impl Viewport3D {
+    pub(super) fn update_growth(&mut self, document: &Document, chosen: &[usize], frame: &mut horizon::Frame) {
+        let Some(open) = &mut self.growing else { return };
+        let index = document.at_path(&open.of).filter(|index| chosen == [*index]);
+        if let Some(index) = index.filter(|_| open.stroke.as_ref().is_none_or(|stroke| stroke.revision == document.revision())) {
+            open.follow(&self.scene, document, index);
+            if open.mesh.as_ref().is_some_and(|(_, ray)| !ray.ready()) {
+                wake(frame, LOADING);
+            }
+        } else if let Some(open) = self.growing.take() && let Some(stroke) = open.stroke {
+            stroke.release(&mut self.scene.world);
+        }
+    }
+
+    pub(super) fn discard_growth(&mut self) {
+        if let Some(open) = self.growing.take() && let Some(stroke) = open.stroke {
+            stroke.release(&mut self.scene.world);
+        }
+    }
+}
+
+impl Stroke {
+    fn release(&self, world: &mut World) {
+        GrowthPaints::release(world, &self.name);
+        if let Some(growth) = world.component_mut::<Growth3D>(self.id).filter(|growth| growth.painted == self.name) {
+            growth.painted.clone_from(&self.original);
+        }
+    }
+}
+
+impl EngineWorkspaceView {
+    pub(in crate::engine) fn can_grow(&self) -> bool {
+        if self.running || self.chosen().len() != 1 {
+            return false;
+        }
+        self.document.as_ref().zip(self.selected()).is_some_and(|(document, index)| {
+            let node = &document.entities[index];
+            node.component("Mesh3D").is_some() && !node.locked(&document.source)
+        })
+    }
+
+    pub(super) fn open_growth(&mut self) {
+        if !self.can_grow() || self.cut_saving() {
+            return;
+        }
+        let Some(view) = self.view3d.get_mut() else { return };
+        if view.growing.is_some() {
+            view.discard_growth();
+            return;
+        }
+        let Some((document, index)) = self.document.as_ref().zip(self.selected) else { return };
+        view.leave_chunks();
+        view.growing = Some(Growing::new(super::super::pipeline::path(document, index)));
+        view.ruler.active = false;
+        view.navigation.tests_path = false;
+    }
+
+    pub(super) fn growth_key(&mut self, key: Key) -> bool {
+        let Some(view) = self.view3d.get_mut() else { return false };
+        let Some(open) = &mut view.growing else { return false };
+        let ratio = match key {
+            Key::LeftBracket => 1.0 / 1.25,
+            Key::RightBracket => 1.25,
+            Key::Escape => {
+                view.discard_growth();
+                return true;
+            }
+            _ => return false,
+        };
+        open.brush.radius = (open.brush.radius * ratio).clamp(RADIUS.0, RADIUS.1);
+        true
+    }
+
+    pub(super) fn slide_growth(&mut self, id: u8, x: f32) {
+        let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.growing.as_mut()) else { return };
+        let Some((_, track)) = open.tracks.iter().find(|(which, _)| *which == id) else { return };
+        let share = horizon_ui::look::parts::share_at(*track, x).clamp(0.0, 1.0);
+        match id {
+            SIZE => open.brush.radius = grown(RADIUS, share),
+            STRENGTH => open.brush.strength = share,
+            AMOUNT => open.recipe.amount = share,
+            HEIGHT => open.recipe.height = share * HIGHEST,
+            JOINTS => open.recipe.joints = share,
+            TOP => open.recipe.top = share,
+            DAMP => open.recipe.damp = share,
+            SEED => open.recipe.seed = grown(SEEDS, share).round() as u32,
+            _ => {}
+        }
+    }
+
+    pub(super) fn press_growth(&mut self, part: Part) {
+        let result = match part {
+            Part::Press(GROW) => self.grow_model(),
+            Part::Press(CLEAR) => self.clear_growth(),
+            part => {
+                let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.growing.as_mut()) else { return };
+                match part {
+                    Part::Pick(KIND, kind) if let Some(name) = KINDS.get(kind as usize) => open.select((*name).into()),
+                    Part::Row(COAT, index) if let Some(coat) = open.coats.get(index) => open.select(coat.name.clone()),
+                    Part::Pick(MODE, mode) if let Some(&mode) = MODES.get(mode as usize) => open.brush.mode = mode,
+                    _ => {}
+                }
+                return;
+            }
+        };
+        self.result(result);
+    }
+
+    fn grow_model(&mut self) -> Result<(), String> {
+        let (document, view) = self.document.as_mut().zip(self.view3d.get_mut()).ok_or("Select a model.")?;
+        let open = view.growing.as_ref().ok_or("Open Growth.")?;
+        let index = document.at_path(&open.of).ok_or("The model is no longer here.")?;
+        let fields = open.recipe.fields();
+        if let Some(coat) = open.coat() {
+            let before = document.source.clone();
+            for (key, value) in fields {
+                if let Err(error) = document.preview_field(index, Some(coat.index), key, value) {
+                    document.cancel_edit(before);
+                    return Err(error);
+                }
+            }
+            document.finish_edit(before);
+            return Ok(());
+        }
+
+        let kind = open.preset().ok_or("Choose a kind of growth.")?;
+        let name = KINDS[kind];
+        let root = &view.library.root;
+        let child_use = document.entities.iter().any(|node| node.parent == Some(index) && node.name == name);
+        let component_use = document.entities[index].components.iter().any(|component| component.name == name);
+        if child_use || component_use {
+            return Err(format!("There is already a part named {name} on this model."));
+        }
+
+        let file = format!("growth/materials/{name}.material.hor");
+        let surface = if kind == 2 { "stone" } else { "grass" };
+        let color = COLORS[kind];
+        let text = format!("material {name} {{ base_color: {color}, roughness: 0.97, surface: {surface} }}\n");
+        let path = Path::new(&file);
+        if !project_file(root, path)?.exists() {
+            save_project_file(root, path, text.as_bytes(), |old| old.is_none())?;
+        }
+        let mut fields: Vec<_> = fields.into_iter().map(|(key, value)| format!("{key}: {value}")).collect();
+        fields.push(format!("material: {}", document::quoted(&file)));
+        if kind == 1 {
+            fields.push("climbs: true".into());
+        }
+        document.add_parts(index, &[format!("Growth3D {name} {{ {} }}", fields.join(", "))])?;
+        self.names.forget();
+        Ok(())
+    }
+
+    fn clear_growth(&mut self) -> Result<(), String> {
+        let (document, view) = self.document.as_mut().zip(self.view3d.get_mut()).ok_or("Select a model.")?;
+        let Some(coat) = view.growing.as_ref().and_then(Growing::coat).filter(|coat| !coat.look.painted.is_empty()) else { return Ok(()) };
+        let (path, kind) = painted_parts(&coat.look.painted);
+        let (file, mut base) = source_paint(&view.library.root, document, &view.scene.world, path, 0.08)?;
+        let Some(paint) = Arc::make_mut(&mut base).kinds.get_mut(kind) else { return Ok(()) };
+        let mut patch = Patch::default();
+        if Arc::make_mut(paint).clear(&mut patch) {
+            document.growth.change(path, file, base, next_revision());
+            let step = GrownStroke { path: path.into(), kind: kind.into(), patch };
+            document.finish_stroke(document.source.clone(), Step::Grown(step.into()));
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_growth(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
+        let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut()) else { return false };
+        let Some(open) = &mut view.growing else { return false };
+        if !open.ready || open.stroke.is_some() {
+            return false;
+        }
+        let Some((at, face)) = open.touch(view.stage.ray(point, area)) else { return false };
+        let Some(coat) = open.coat() else { return false };
+        let Some(index) = document.at_path(&open.of) else { return false };
+        let world = &mut view.scene.world;
+        let Some(cells) = world.resources.get::<Growths3D>().and_then(|growth| growth.cells(coat.id)) else { return false };
+        let given = &coat.look.painted;
+        let (path, kind) = if given.is_empty() {
+            let shared = open.coats.iter().find_map(|other| {
+                let (path, _) = painted_parts(&other.look.painted);
+                (!path.is_empty()).then(|| path.to_owned())
+            });
+            let path = shared.unwrap_or_else(|| free_path(document, Kept::Growth, &document.entities[index].name, &view.library.root));
+            (path, coat.name.clone())
+        } else {
+            let (path, kind) = painted_parts(given);
+            (path.to_owned(), kind.to_owned())
+        };
+        let (file, mut base) = match source_paint(&view.library.root, document, world, &path, cells.size()) {
+            Ok(paint) => paint,
+            Err(error) => {
+                self.result(Err(error));
+                return false;
+            }
+        };
+        let name = painted_name(&path, &kind);
+        if base.size != cells.size() {
+            let fitted = Arc::make_mut(&mut base);
+            for paint in fitted.kinds.values_mut() {
+                *paint = Arc::new(paint.fitted(fitted.size, cells));
+            }
+            fitted.size = cells.size();
+        }
+        let scale = open.place.to_scale_rotation_translation().0.abs().element_product().cbrt().max(1e-4);
+        let mode = if erase { Mode::Remove } else if smooth { Mode::Smooth } else { open.brush.mode };
+        let brush = Brush { mode, radius: open.brush.radius / scale, ..open.brush };
+        let mut paint = base.kinds.get(&kind).cloned().unwrap_or_default();
+        let mut patch = Patch::default();
+        if !Arc::make_mut(&mut paint).dab(&cells.reach(at, face, brush.radius), &brush, &mut patch) {
+            return false;
+        }
+        let (component, id) = (coat.index, coat.id);
+        let size = cells.size();
+        let original = given.clone();
+        world.component_mut::<Growth3D>(id).expect("the selected growth is still in the scene").painted.clone_from(&name);
+        world.resources.get_or_default::<Growths3D>().paint(&name, size, paint.clone(), Some(&patch));
+        open.stroke = Some(Stroke { index, component, id, revision: document.revision(), original, name, file, base, paint, patch, brush, last: point });
+        true
+    }
+
+    pub(super) fn paint_growth(&mut self, point: Vec2, area: Rect) {
+        let Some(view) = self.view3d.get_mut() else { return };
+        let Some(open) = &mut view.growing else { return };
+        let Some(mut stroke) = open.stroke.take() else { return };
+        if point.distance_squared(stroke.last) < 1.0 {
+            open.stroke = Some(stroke);
+            return;
+        }
+        let from = std::mem::replace(&mut stroke.last, point);
+        let world = &mut view.scene.world;
+        let growth = world.resources.get_or_default::<Growths3D>();
+        if let Some(cells) = growth.cells(stroke.id) {
+            let count = (from.distance(point) / 8.0).ceil().clamp(1.0, 20.0) as u32;
+            let mut patch = Patch::default();
+            let paint = Arc::make_mut(&mut stroke.paint);
+            for step in 1..=count {
+                let at = from.lerp(point, step as f32 / count as f32);
+                if area.contains(at) && let Some((at, face)) = open.touch(view.stage.ray(at, area)) {
+                    paint.dab(&cells.reach(at, face, stroke.brush.radius), &stroke.brush, &mut patch);
+                }
+            }
+            if !patch.is_empty() {
+                let size = cells.size();
+                growth.paint(&stroke.name, size, stroke.paint.clone(), Some(&patch));
+                stroke.patch.join(patch);
+            }
+        }
+        open.stroke = Some(stroke);
+    }
+
+    pub(super) fn end_growth(&mut self, keep: bool) -> bool {
+        let Some(view) = self.view3d.get_mut() else { return false };
+        let Some(stroke) = view.growing.as_mut().and_then(|open| open.stroke.take()) else { return false };
+        stroke.release(&mut view.scene.world);
+        if keep && let Some(document) = self.document.as_mut().filter(|doc| doc.revision() == stroke.revision) {
+            let before = document.source.clone();
+            let place = if stroke.original == stroke.name { Ok(()) } else {
+                document.preview_field(stroke.index, Some(stroke.component), "painted", document::quoted(&stroke.name))
+            };
+            if place.is_ok() {
+                let (path, kind) = painted_parts(&stroke.name);
+                let mut base = stroke.base;
+                Arc::make_mut(&mut base).kinds.insert(kind.into(), stroke.paint);
+                document.growth.change(path, stroke.file, base, next_revision());
+                let step = GrownStroke { path: path.into(), kind: kind.into(), patch: stroke.patch };
+                document.finish_stroke(before, Step::Grown(step.into()));
+            }
+            self.result(place);
+        }
+        true
+    }
+}

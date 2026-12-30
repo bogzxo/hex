@@ -13,6 +13,7 @@ use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
 use horizon::core::diagnostics::SlowRender;
 
 use super::ground3d::Kept;
+use super::growth_paint::{GrowthPaint, GrowthPaints, GrownStroke};
 use super::lands::{Land, Lands, Sculpted};
 use super::masks::{Mask, Masks, Painted};
 use super::schema3d;
@@ -1047,6 +1048,7 @@ pub(super) struct Document {
     pub masks: Masks,
     /// The heights of its terrains that were sculpted.
     pub lands: Lands,
+    pub growth: GrowthPaints,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
     /// numbers mean something else in another text.
     pub(super) chosen: Vec<usize>,
@@ -1081,6 +1083,7 @@ impl Step {
 pub(super) enum Stroke {
     Painted(Arc<Painted>),
     Sculpted(Arc<Sculpted>),
+    Grown(Arc<GrownStroke>),
 }
 
 impl Stroke {
@@ -1088,6 +1091,7 @@ impl Stroke {
         match self {
             Self::Painted(painted) => painted.bytes(),
             Self::Sculpted(sculpted) => sculpted.patch.bytes(),
+            Self::Grown(grown) => grown.patch.bytes(),
         }
     }
 
@@ -1096,6 +1100,7 @@ impl Stroke {
         match self {
             Self::Painted(painted) => &mut Arc::make_mut(painted).path,
             Self::Sculpted(sculpted) => &mut Arc::make_mut(sculpted).path,
+            Self::Grown(grown) => &mut Arc::make_mut(grown).path,
         }
     }
 }
@@ -1177,6 +1182,7 @@ impl Document {
             root: None,
             masks: Masks::default(),
             lands: Lands::default(),
+            growth: GrowthPaints::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1288,6 +1294,7 @@ impl Document {
 
     pub fn dirty(&self) -> bool {
         self.source != self.saved || self.unsaved_masks().next().is_some() || self.unsaved_lands().next().is_some()
+            || self.unsaved_growth().next().is_some()
     }
 
     /// The masks whose files don't have what was painted.
@@ -1298,6 +1305,11 @@ impl Document {
     /// The terrains whose files don't have what was sculpted.
     pub(super) fn unsaved_lands(&self) -> impl Iterator<Item = (&str, &Land)> {
         self.lands.unsaved(&self.source)
+    }
+
+    /// The growth paint whose files don't have the latest strokes.
+    pub(super) fn unsaved_growth(&self) -> impl Iterator<Item = (&str, &GrowthPaint)> {
+        self.growth.unsaved(&self.source)
     }
 
     /// When the last of its masks and heights was written, which have files of their own.
@@ -1318,7 +1330,7 @@ impl Document {
 
     /// Another number after each change and after each save.
     pub(super) fn state(&self) -> u64 {
-        self.revision.max(self.kept).max(self.masks.newest()).max(self.lands.newest())
+        self.revision.max(self.kept).max(self.masks.newest()).max(self.lands.newest()).max(self.growth.newest())
     }
 
     /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
@@ -1481,14 +1493,23 @@ impl Document {
     /// sculpted and not saved a folder, since the ones they have belong to the document of the old name.
     pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
         let painted = self.unsaved_masks().map(|(mask, _)| (mask.to_owned(), Kept::Mask));
-        let changed: Vec<_> = painted.chain(self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land))).collect();
+        let lands = self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land));
+        let growth = self.unsaved_growth().map(|(path, _)| (path.to_owned(), Kept::Growth));
+        let changed: Vec<_> = painted.chain(lands).chain(growth).collect();
         self.path = path;
         self.root = None;
         for (old, kept) in changed {
-            let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
+            let name = old.rsplit('/').next().unwrap_or_default();
+            let ground = name.trim_end_matches(".png").trim_end_matches(".growth");
             let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
             let new = super::ground3d::free_path(self, kept, ground, root);
-            let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
+            let named = |text: &str| {
+                let text = text.replace(&quoted(&old), &quoted(&new));
+                match kept {
+                    Kept::Growth => text.replace(&format!("{}#", quoted(&old).trim_end_matches('"')), &format!("{}#", quoted(&new).trim_end_matches('"'))),
+                    _ => text,
+                }
+            };
             self.source = named(&self.source);
             for step in self.undo.iter_mut().chain(&mut self.redo) {
                 step.source = Arc::new(named(&step.source));
@@ -1497,6 +1518,7 @@ impl Document {
             match kept {
                 Kept::Mask => self.masks.rename(&old, &new, root),
                 Kept::Land => self.lands.move_to(&old, &new, root),
+                Kept::Growth => self.growth.rename(&old, &new, root),
             }
         }
         // The entities know their places in the text.
@@ -1516,6 +1538,7 @@ impl Document {
         self.rename_strokes(old, new);
         self.masks.rename(old, new, root);
         self.lands.rename(old, new, root);
+        self.growth.rename(old, new, root);
     }
 
     /// Scene and prefab texts that this session could still return to.
@@ -1564,6 +1587,7 @@ impl Document {
         match &mut stroke {
             Some(Stroke::Painted(painted)) => self.masks.step(painted, back, next_revision()),
             Some(Stroke::Sculpted(sculpted)) => self.lands.step(Arc::make_mut(sculpted), next_revision()),
+            Some(Stroke::Grown(grown)) => self.growth.step(Arc::make_mut(grown), next_revision()),
             None => {}
         }
         let here = self.source.clone();
