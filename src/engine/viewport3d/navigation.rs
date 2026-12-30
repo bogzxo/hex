@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use glam::{Vec2, Vec3};
 use horizon::components3d::NavMesh3D;
-use horizon::render3d::{DebugDraw3D, DebugDrawing3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D, PickAnswer, PickTicket};
+use horizon::render3d::{DebugDraw3D, DebugDrawing3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D, PickAnswer, PickTicket, PreparedDebugGeometry3D};
 use horizon::scene::{EntityId, World};
 use horizon::walk::Tile;
 use horizon_agent::Cancel;
@@ -26,7 +26,7 @@ type Request = (u64, Option<EntityId>);
 
 struct Preview {
     ground: OnFoot,
-    geometry: Option<DebugGeometry3D>,
+    geometry: Option<PreparedDebugGeometry3D>,
     triangles: usize,
     tiles: usize,
     name: String,
@@ -86,6 +86,7 @@ impl Bake {
             if triangles == 0 {
                 return Err("The selected agent has no walkable surface here.".to_owned());
             }
+            let geometry = geometry.prepare(DebugOcclusion3D::Hidden);
             Ok(Preview { ground, geometry: Some(geometry), triangles, tiles: tiles.len(), name })
         };
         let _ = reply.send(build());
@@ -171,7 +172,7 @@ impl Navigation {
             world.resources.get_or_default::<DebugDraw3D>().remove(handle);
         }
         if let Some(geometry) = geometry {
-            let handle = world.resources.get_or_default::<DebugDraw3D>().keep(geometry, DebugOcclusion3D::Hidden);
+            let handle = world.resources.get_or_default::<DebugDraw3D>().keep_prepared(geometry);
             world.resources.insert(Drawing(handle));
         }
     }
