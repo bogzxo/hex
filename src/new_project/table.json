@@ -103,7 +103,7 @@
           "opens": "scenes/Forest.scene.hor",
           "options": ["namespace"],
           "shows": "3D",
-          "proven": ""
+          "proven": "Created, checked, run with F5. Windows 11, 30 Dec 2026."
         },
         {
           "id": "bistro",
@@ -505,7 +505,7 @@
           "tests": "1, go test",
           "files": "go/http",
           "opens": "main.go",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Go 1.27.5, Delve 1.28.0. Windows 11, 29 Dec 2026."
         },
         {
           "id": "gin",
@@ -523,7 +523,7 @@
           },
           "files": "go/gin",
           "opens": "main.go",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Go 1.27.5, Delve 1.28.0. Windows 11, 29 Dec 2026."
         },
         {
           "id": "cobra",
@@ -541,7 +541,7 @@
           },
           "files": "go/cobra",
           "opens": "main.go",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Go 1.27.5, Delve 1.28.0. Windows 11, 29 Dec 2026."
         }
       ]
     },
@@ -634,7 +634,7 @@
           "later": "The first build loads the libraries from Maven Central.",
           "files": "java/spring",
           "opens": "src/main/java/{{flat}}/Greetings.java",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. JDK 25.0.5. Windows 11, 29 Dec 2026."
         },
         {
           "id": "javafx",
@@ -648,7 +648,7 @@
           "later": "The first build loads the libraries from Maven Central.",
           "files": "java/javafx",
           "opens": "src/main/java/{{flat}}/Main.java",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. JDK 25.0.5. Windows 11, 29 Dec 2026."
         }
       ]
     },

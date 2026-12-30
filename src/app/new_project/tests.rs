@@ -282,6 +282,25 @@ fn only_types_that_were_tried_are_there() {
     assert_eq!(ids(&shown), ids(&tried));
 }
 
+/// Whoever finds a sample in a menu, a command or the installer comes to New Project, and it has to be there.
+#[test]
+fn new_project_offers_every_sample_that_hex_names() {
+    use crate::hidl_project::samples::{SAMPLES, find_sample_by_command, listed};
+
+    let shown = projects::table().shown();
+    let commands = HexApp::engine_commands();
+    let by_command = commands.iter().filter(|command| command.id.starts_with("sample.open_"));
+    let by_command = by_command.map(|command| find_sample_by_command(&command.id).unwrap_or_else(|| panic!("{} opens nothing", command.id)));
+    let modules: serde_json::Value = serde_json::from_str(include_str!("../../../packaging/modules.json")).expect("the list of the release");
+    let modules: Vec<_> = modules["modules"].as_array().expect("its modules").iter().filter_map(|module| module["id"].as_str()).collect();
+    let by_module = SAMPLES.iter().filter(|sample| modules.contains(&sample.module_id));
+    let named: Vec<_> = listed().chain(by_command).chain(by_module).map(|sample| sample.slug).collect();
+    assert!(named.contains(&"forest") && named.contains(&"super_solstice"), "{named:?}");
+    for slug in named {
+        assert!(shown.find("hidl", slug).is_some(), "New Project hides {slug}: its `proven` in table.json is empty");
+    }
+}
+
 /// The entry of the Bistro sample is in Hex before its module exists.
 #[test]
 fn a_sample_that_no_list_names_is_nowhere() {
