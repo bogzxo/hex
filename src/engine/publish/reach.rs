@@ -900,11 +900,11 @@ mod tests {
             ("models/fern.glb", ""),
             ("landscape/Valley/-3_12.plants", ""),
             ("landscape/Valley/-3_12.paint", ""),
-            ("landscape/Hills/0_0.paint", ""),
+            ("landscape/Hills/0_0.tile", ""),
             ("landscape/Valley2/0_0.paint", ""),
             ("landscape/Old/0_0.paint", ""),
         ]);
-        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/0_0.paint", "models/fern.glb"] {
+        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/0_0.tile", "models/fern.glb"] {
             assert!(kept.contains(path), "{path} is missing in {kept:?}");
         }
         for path in ["landscape/Valley2/0_0.paint", "landscape/Old/0_0.paint"] {
