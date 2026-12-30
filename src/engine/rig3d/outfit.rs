@@ -71,6 +71,7 @@ struct CoverModels {
     path: AssetPath,
     garment: AssetPath,
     under: Vec<AssetPath>,
+    opaque_fabric: bool,
 }
 
 struct CoverCheck {
@@ -203,6 +204,7 @@ impl Outfit {
             path: path.clone(),
             garment: file.model.clone(),
             under: worn.iter().filter(|(_, under)| under.slot.is_under(file.slot)).map(|(_, under)| under.model.clone()).collect(),
+            opaque_fabric: self.fabric(file).is_none_or(|fabric| fabric.can_hide_underlayers()),
         }).collect()
     }
 
@@ -222,7 +224,9 @@ impl Outfit {
             return;
         }
         let total = models.iter().map(|one| 1 + one.under.len()).sum();
-        let requests = models.iter().map(|one| CoverRequest { garment: one.garment.clone(), under: one.under.clone() }).collect();
+        let requests = models.iter().map(|one| CoverRequest {
+            garment: one.garment.clone(), under: one.under.clone(), opaque_fabric: one.opaque_fabric,
+        }).collect();
         let progress = Arc::new(CoverProgress::default());
         let work = cooks.lock().unwrap_or_else(PoisonError::into_inner).outfit_coverage(&body, requests, progress.clone());
         let (send, receive) = channel();

@@ -11,6 +11,7 @@ use horizon_ui::units::Unit;
 
 use super::super::wearer::as_written;
 use super::{MATERIALS, Outfit, capital, short, spoken};
+use crate::words::counted;
 
 const WEAR: &str = "wear";
 const SLOT: &str = "slot";
