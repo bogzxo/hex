@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentNames, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
 use horizon::components3d::{
-    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, FogVolume3D, Landscape3D, LightProbeVolume3D, Mesh3D, NavMesh3D, OmniLight3D,
-    PrototypeBlock3D, ReflectionProbe3D, SpotLight3D, Terrain3D, TerrainHole3D, TerrainLayer3D,
+    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, FogVolume3D, Landscape3D, LightProbeVolume3D, Material3D,
+    Mesh3D, NavMesh3D, OmniLight3D, PrototypeBlock3D, ReflectionProbe3D, SpotLight3D, Terrain3D, TerrainHole3D, TerrainLayer3D,
 };
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
@@ -658,7 +658,7 @@ impl DocumentWorld3D {
                 if let Some(entity) = self.world.entity(id) {
                     // Painted terrain can use the block or mesh on its own entity as its receiving surface.
                     let has_terrain = entity.enabled_components::<Terrain3D>().next().is_some();
-                    let is_surface = |kind: TypeId| has_terrain && [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>()].contains(&kind);
+                    let is_surface = |kind: TypeId| has_terrain && [TypeId::of::<Mesh3D>(), TypeId::of::<PrototypeBlock3D>(), TypeId::of::<Material3D>()].contains(&kind);
                     components.extend(entity.component_infos()
                         .filter(|info| info.enabled && !isolation_context(info.type_id) && !is_surface(info.type_id))
                         .map(|info| info.id));
@@ -1104,7 +1104,7 @@ mod tests {
             entity Sun { DirectionalLight3D light {} }\n\
             entity Sky { Environment3D sky {} }\n\
             entity Camera { Camera3D camera {} }\n\
-            entity Land { Terrain3D ground { size: (32, 32) }, PrototypeBlock3D floor { size: (32, 1, 32) } }\n";
+            entity Land { Terrain3D ground { size: (32, 32) }, PrototypeBlock3D floor { size: (32, 1, 32) }, Material3D trim { slot: \"Edge\" } }\n";
         let (mut world, mut document) = open(text.to_owned());
         let paths = super::super::pipeline::numbered_paths(&document);
         world.isolate(&document, vec![paths[1].clone(), paths[2].clone()]);
@@ -1114,6 +1114,7 @@ mod tests {
         let land = world.world.entity(world.id_of(6).unwrap()).unwrap();
         assert!(land.enabled_components::<Terrain3D>().next().is_some());
         assert!(land.enabled_components::<PrototypeBlock3D>().next().is_some(), "painted terrain needs its receiving surface");
+        assert!(land.enabled_components::<Material3D>().any(|material| material.slot == "Edge"), "other ground slots keep their materials");
         document.delete_all(&[2]).unwrap();
         assert!(world.read(&document));
         assert_eq!(world.isolation_counts(), Some((1, 6)));
