@@ -96,12 +96,13 @@ pub(super) fn paint(root: &Path, lent: &mut Lent, asked: &Shaping, spots: &[Spot
     stroke.attach(document, (index, component), land.edits.is_empty())?;
     lent.landscape = Some(stroke);
     let unit = if tiles == 1 { "tile" } else { "tiles" };
+    let plant = if records == 1 { "tree" } else { "trees" };
     let said = if clear_trees {
-        format!("Cleared {records} trees in {tiles} {unit} of {name}.")
+        format!("Cleared {records} {plant} in {tiles} {unit} of {name}.")
     } else if clear_grass {
         format!("Cleared grass in {tiles} {unit} of {name}.")
     } else if target.is_none() {
-        format!("Planted {records} trees of {wanted} in {tiles} {unit} of {name}.")
+        format!("Planted {records} {plant} of {wanted} in {tiles} {unit} of {name}.")
     } else {
         format!("Painted {wanted} on {tiles} {unit} of {name}.")
     };
@@ -146,7 +147,11 @@ fn tree_model(stream: &Streaming3D, wanted: &str, erase: bool) -> Result<usize, 
         .map(|(index, _)| *index)
         .ok_or_else(|| {
             if names.is_empty() {
-                return format!("{wanted} isn't a brush and this biome has no tree models.");
+                return if erase {
+                    "This biome has no trees to clear.".into()
+                } else {
+                    format!("{wanted} isn't a brush and this biome has no tree models.")
+                };
             }
             let choices: Vec<_> = names.iter().map(|(_, name)| name.strip_prefix("landscape:").unwrap_or(name)).collect();
             format!("{wanted} isn't a brush or tree model in this landscape biome. Its trees are {}.", choices.join(", "))
@@ -406,7 +411,11 @@ entity Valley {
         assert!(view.save());
         assert_eq!(fs::read(&tile).unwrap(), before);
         assert!(fs::read_to_string(&path).unwrap().contains(DIRECTORY));
-        undo_and_save(&mut view);
+        let document = view.document.as_mut().unwrap();
+        document.move_history(false).unwrap();
+        document.change_text(format!("{text}// A separate scene edit.\n")).unwrap();
+        assert!(view.save());
+        assert!(!tile.exists() && !folder.join("15_0.tile").exists());
         let mut lent = view.lend(&path).unwrap();
         super::super::shape(root.path(), &mut lent, &shoulder(), &|| true).unwrap();
         assert!(lent.text().contains(&format!("\"{DIRECTORY}\"")));
@@ -448,6 +457,9 @@ entity Valley {
 
         let human = edits.hold_brush(&path).unwrap();
         assert_eq!(view.take_lent(lent).unwrap_err(), crate::engine::LANDSCAPE_PAINTING);
+        let mut while_held = view.lend(&path).unwrap();
+        let why = super::super::shape(root.path(), &mut while_held, &shoulder(), &|| true).unwrap_err();
+        assert_eq!(why, crate::engine::LANDSCAPE_PAINTING);
         assert_eq!(edits.paint([958, 4]), Paint::default());
         edits.apply_from(&path, grass([958, 4]), None).unwrap();
         drop(human);
@@ -504,5 +516,48 @@ entity Valley {
         assert!(tile.is_file(), "{said}");
         undo_and_save(&mut view);
         assert!(!tile.exists());
+    }
+
+    #[test]
+    fn an_agent_can_clear_grass_and_undo_the_stroke() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut view, path, store) = open(root.path());
+        let edits = Edits::open_shared(&store, DIRECTORY).unwrap();
+        edits.apply(grass([958, 4])).unwrap();
+        edits.save().unwrap();
+        let mut lent = view.lend(&path).unwrap();
+        let asked = tree_brush("Clear Grass", [1916.0, 8.0], 3.0);
+        let said = super::super::shape(root.path(), &mut lent, &asked, &|| true).unwrap();
+        assert_eq!(said, "Cleared grass in 1 tile of Valley.");
+        apply(&mut view, lent);
+        assert_eq!(edits.paint([958, 4]).grass, Some(0));
+        undo_and_save(&mut view);
+        assert_eq!(edits.paint([958, 4]).grass, Some(82));
+    }
+
+    #[test]
+    fn taking_a_full_agent_stroke_back_into_the_window_takes_under_16_ms() {
+        use horizon::components3d::AssetPath;
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut view, path, _) = open(root.path());
+        let mut lent = view.lend(&path).unwrap();
+        let before = lent.text().to_owned();
+        let land = Landscape3D { edits: AssetPath::new(DIRECTORY), ..Landscape3D::default() };
+        let places: Vec<_> = (0..1024).flat_map(|x| (0..512).map(move |z| Vec3::new((x * 2) as f32, 0.0, (z * 2) as f32))).collect();
+        let brush = Stroke::for_agent(&mut lent.document, root.path(), (0, 0), &land, None, Target::Grass).unwrap();
+        let stroke = brush.prepare(before, None, &places, 2.0, 1.0, false, &|| true).unwrap();
+        assert_eq!(stroke.tiles(), MAX_PREPARED_TILES);
+        stroke.attach(&mut lent.document, (0, 0), false).unwrap();
+        lent.landscape = Some(stroke);
+        let began = Instant::now();
+        let save = view.take_lent(lent).unwrap().unwrap();
+        let ms = began.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("The window accepted {MAX_PREPARED_TILES} populated landscape tiles in {ms:.2} ms");
+        if !cfg!(debug_assertions) {
+            assert!(ms <= 16.0, "The window took {ms:.2} ms to take back the stroke.");
+        }
+        view.finish_saves().unwrap();
+        save.recv().unwrap().unwrap();
     }
 }

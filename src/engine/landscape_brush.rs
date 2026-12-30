@@ -8,13 +8,14 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{GroundPart3D, Landscape3D};
 use horizon::content::{ContentStore, DiskSource};
 use horizon::core::diagnostics::SlowRender;
-use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, PreparedStroke, Record, Stroke as Records}, ground::ActiveGround};
+use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, PreparedStroke, Record, Stroke as Records, TileHistory}, ground::ActiveGround};
 
 use super::document::{self, Document};
 
 pub(super) const LANDSCAPE: &str = "Landscape3D";
 pub(super) const METRES: f32 = 128.0;
 const STEP: f32 = 2.0;
+const MAX_PLANTED_TREES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -27,8 +28,25 @@ pub(super) enum Target {
 #[derive(Clone)]
 pub(super) struct Change {
     pub path: String,
-    pub inverse: Records,
+    pub inverse: Inverse,
     pub revision: u64,
+}
+
+#[derive(Clone)]
+pub(super) enum Inverse {
+    Records(Records),
+    Tiles(TileHistory),
+}
+
+impl Inverse {
+    pub fn apply(&self, edits: &Edits, owner: &Path, revision: u64) -> std::io::Result<(Self, u64)> {
+        match self {
+            Self::Records(records) => edits.apply_from(owner, records.clone(), Some(revision))
+                .map(|(inverse, revision)| (Self::Records(inverse), revision)),
+            Self::Tiles(tiles) => edits.apply_tile_history(owner, tiles.clone(), revision)
+                .map(|(inverse, revision)| (Self::Tiles(inverse), revision)),
+        }
+    }
 }
 
 pub(super) struct RecoveryCopy {
@@ -59,10 +77,13 @@ impl super::beside::Beside for RecoveryCopy {
 
 impl Change {
     pub fn bytes(&self) -> usize {
-        self.inverse.0.iter().map(|record| std::mem::size_of::<Record>() + match record {
-            Record::Add { plant: Some(plant), .. } => plant.model.len(),
-            _ => 0,
-        }).sum()
+        match &self.inverse {
+            Inverse::Records(records) => records.0.iter().map(|record| std::mem::size_of::<Record>() + match record {
+                Record::Add { plant: Some(plant), .. } => plant.model.len(),
+                _ => 0,
+            }).sum(),
+            Inverse::Tiles(tiles) => tiles.bytes(),
+        }
     }
 }
 
@@ -104,7 +125,7 @@ impl Prepared {
 
     pub fn apply(self, document: &mut Document) -> Result<(), String> {
         let (inverse, revision) = self.stroke.apply().map_err(preparation_error)?;
-        document.finish_stroke(self.before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse, revision })));
+        document.finish_stroke(self.before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse: Inverse::Tiles(inverse), revision })));
         Ok(())
     }
 }
@@ -164,7 +185,7 @@ impl Stroke {
         let (holding, revision) = if paint_now {
             (Some(edits.hold_brush(&owner).map_err(|why| why.to_string())?), 0)
         } else {
-            (None, edits.revision_for(&owner).map_err(|why| why.to_string())?)
+            (None, edits.revision_for(&owner).map_err(preparation_error)?)
         };
         if paint_now {
             attach(doc, part, is_new, &path, &edits)?;
@@ -313,6 +334,9 @@ impl Stroke {
                         && visited.insert([x, z]) && let Some(tree) = self.plant(active, at, 1.0)
                     {
                         records.push(tree);
+                        if records.len() > MAX_PLANTED_TREES {
+                            return Err(format!("One stroke can plant at most {MAX_PLANTED_TREES} trees. Reduce the amount or paint in shorter sections."));
+                        }
                     }
                 }
             }
@@ -325,7 +349,7 @@ impl Stroke {
         if inverse.0.is_empty() {
             doc.cancel_edit(before);
         } else if keep {
-            doc.finish_stroke(before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse, revision: self.revision })));
+            doc.finish_stroke(before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse: Inverse::Records(inverse), revision: self.revision })));
         } else {
             self.edits.apply_from(&self.owner, inverse, None).map_err(|why| format!("Can't restore the landscape: {why}"))?;
             doc.cancel_edit(before);

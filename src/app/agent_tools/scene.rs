@@ -215,6 +215,9 @@ impl Desk {
                                     break;
                                 }
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    if cancel.is_stopped() {
+                                        return Ok(format!("{shown}: {said} Saving is still in progress."));
+                                    }
                                     self.host.in_window(|hex| hex.engine_saves_tick())?;
                                 }
                                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {

@@ -1069,10 +1069,12 @@ impl EngineWorkspaceView {
         }
         let shown = self.document.as_ref().is_some_and(|document| document.path == path);
         let chosen = if shown { self.chosen_paths() } else { Vec::new() };
+        let mut text_changed = false;
         match self.document.iter_mut().chain(self.open_documents.values_mut()).find(|document| document.path == path) {
             Some(document) if document.state() != lent.state => return Err(CHANGED_MEANWHILE.into()),
             Some(document) => {
                 lent.apply_landscape(true)?;
+                text_changed = document.source != lent.document.source;
                 *document = lent.document;
                 document.works_for(None);
             }
@@ -1082,7 +1084,7 @@ impl EngineWorkspaceView {
                 self.open_documents.insert(path.clone(), lent.document);
             }
         }
-        if shown {
+        if shown && (!landscape || text_changed) {
             self.has_other_text(&chosen);
         }
         if was_saved && landscape {
@@ -1162,6 +1164,7 @@ impl EngineWorkspaceView {
                     if let Some(folder) = edits.disk_directory() {
                         self.saves.landscape_copies.take_up(folder, copy);
                     }
+                    document.recover_landscape_field(&directory);
                     document.landscapes.insert(directory, edits);
                 }
                 Err(why) => self.push_console(format!("Can't recover the unsaved landscape edits in {directory}: {why}"), true),
