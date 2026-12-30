@@ -436,7 +436,7 @@ impl RigTab {
                 }
             }
         }
-        paint_cells(ctx.canvas, view, &cells, STEP, fill, edge);
+        paint_cells(ctx, view, &cells, STEP, fill, edge);
         Some((top? + vec2(0.0, -12.0), HairRegion::ALL[region].name().to_owned()))
     }
 
