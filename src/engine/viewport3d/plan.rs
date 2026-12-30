@@ -34,6 +34,7 @@ const DELETE: u8 = 92;
 const COLLISION: u8 = 93;
 const FLOOR: u8 = 94;
 const EDIT_SHAPE: u8 = 96;
+const ROOF_THICKNESS: u8 = 97;
 const ROOFS: &[&str] = &["None", "Flat", "Gable", "Hip"];
 const FIELDS: &[(u8, &str, &str, f32, f32)] = &[
     (HEIGHT, "height", "Height", 1.5, 8.0),
@@ -41,6 +42,7 @@ const FIELDS: &[(u8, &str, &str, f32, f32)] = &[
     (FLOORS, "floors", "Floors", 1.0, 12.0),
     (PITCH, "roof_pitch", "Roof Pitch", 5.0, 75.0),
     (OVERHANG, "roof_overhang", "Overhang", 0.0, 2.5),
+    (ROOF_THICKNESS, "roof_thickness", "Roof Thickness", 0.01, 0.6),
 ];
 
 #[derive(Default)]
@@ -189,6 +191,7 @@ impl PlanPanel {
                 lines.push(Line::Pick(ROOF, ROOFS, roof, "Roof shape"));
                 if roof != 0 {
                     self.slider(&mut lines, OVERHANG, self.plan.roof.overhang);
+                    self.slider(&mut lines, ROOF_THICKNESS, self.plan.roof.thickness);
                 }
                 if roof >= 2 {
                     self.slider(&mut lines, PITCH, self.plan.roof.pitch);
