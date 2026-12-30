@@ -4399,7 +4399,7 @@ mod tests {
         seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
     }
 
-    /// The viewport shows a fence as the game does, takes it along with its path, and a click on it chooses the path.
+    /// Path models follow the path in the viewport. Clicking one selects its path.
     #[test]
     fn a_fence_stands_along_its_path_and_follows_it() {
         let root = tempfile::tempdir().unwrap();

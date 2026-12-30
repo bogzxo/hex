@@ -159,7 +159,8 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
             return Err(why);
         }
         lent.document.finish_edit(before);
-        return Ok(format!("Added {name} to {target}."));
+        let ground = if asked.what == What::PathMesh { " Models follow any terrain below the path." } else { "" };
+        return Ok(format!("Added {name} to {target}.{ground}"));
     }
     // A height map is of the whole terrain.
     let is_whole = matches!(asked.what, What::HeightMap | What::Export);
@@ -302,7 +303,8 @@ fn place_path_part(document: &mut Document, root: &Path, asked: &Shaping, line: 
         return Err(why);
     }
     document.finish_edit(before);
-    Ok(format!("Added {name} along a {} m path.", metres(line.windows(2).map(|pair| pair[0].distance(pair[1])).sum())))
+    let ground = if asked.what == What::PathMesh { " Models follow any terrain below the path." } else { "" };
+    Ok(format!("Added {name} along a {} m path.{ground}", metres(line.windows(2).map(|pair| pair[0].distance(pair[1])).sum())))
 }
 
 /// A terrain that is worked on.

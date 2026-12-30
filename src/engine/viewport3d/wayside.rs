@@ -106,7 +106,7 @@ impl Wayside {
             1 => self.model_lines(&mut lines, shapes),
             _ => self.tube_lines(&mut lines),
         }
-        lines.extend(self.issues.iter().cloned().map(Line::Note));
+        lines.extend(self.issues.iter().map(|why| Line::Note(format!("{}.", why.trim_end_matches('.')))));
         lines
     }
 
@@ -706,6 +706,8 @@ mod tests {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join("steel.material.hor"), "material Steel {}").unwrap();
         }
+        let material_files = ["materials/a/steel.material.hor", "materials/b/steel.material.hor"];
+        shown.view_mut().dock_mut().set_files(Some(folder.path()), material_files.map(|file| folder.path().join(file)).into());
         shown.view_mut().press_way(Part::Pick(TAB, 2));
         shown.view_mut().press_way(Part::Press(CABLE));
         let original = shown.source().to_owned();

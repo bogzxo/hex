@@ -62,7 +62,11 @@ impl Known {
         let shores = self.measurer.shores();
         let ways = self.measurer.ways();
         let part = spot.map(|(spot, radius)| self.part(spot, radius, &ways, &shores)).transpose()?;
+        let paths_are_ready = self.measurer.prepare_path_diagnostics(goes_on);
         let mut found = self.odd(part.as_ref(), &shores, &ways, goes_on)?;
+        if !paths_are_ready {
+            found.unread.push("path sections that are still cooking".into());
+        }
         self.on_foot(part.as_ref(), &shores, &mut found, goes_on);
         self.costs(part.as_ref(), &mut found);
         let of = part.map_or_else(|| "the whole scene".to_owned(), |part| part.says.replacen("Within", "within", 1).replacen("Along", "along", 1));
