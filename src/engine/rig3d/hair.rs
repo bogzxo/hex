@@ -318,7 +318,8 @@ impl HairPage {
             Block::Row(PageRow::new(id, name, holds).changed(now != usual))
         };
         let mirror = PageRow::new(MIRROR, "Mirror", Holds::Switch(self.brush.is_mirrored)).tipped("The other side of the head gets the same strokes");
-        let brush = if self.uses_handles { "Handles" } else { self.tool.name() };
+        let brush = CONTROLS.iter().find_map(|&(tool, name, _)| (self.control == Some(tool)).then_some(name))
+            .unwrap_or_else(|| self.tool.name());
         let mut blocks = vec![
             Block::section(brush),
             row(RADIUS, "Radius", self.brush.radius, usual.radius, RADII, 0.005, Unit::CENTIMETRES),
