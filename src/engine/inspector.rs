@@ -336,6 +336,7 @@ pub(super) fn is_name(property: &Property, raw: &str) -> bool {
 }
 
 /// A line of the inspector, made when the selection or a document changes.
+#[derive(Clone)]
 pub(super) enum Item {
     /// What is selected: its icon, or the thumbnail of the prefab that it is or is a copy of. The name, the switch, the tags and
     /// the layer stand in it, which are fields of their own.
@@ -378,6 +379,7 @@ pub(super) enum Item {
     },
     /// When the entity is loaded and why, below the field that can change it.
     Loads(Rc<Reason>),
+    Room { name: Rc<str>, area: Rc<str> },
     /// Opens the rig of this model, below the mesh of an entity that moves its bones.
     Rig(Rc<str>),
     /// Opens the scene file of an area, below its component.
@@ -487,6 +489,7 @@ struct Built {
 pub(super) struct Inspector {
     /// The size of the chosen entity where the file has none.
     pub plain_size: Cell<Option<Vec2>>,
+    pub rooms: RefCell<Vec<(String, f32)>>,
     pub collapsed: HashSet<usize>,
     /// The groups that are open though they start folded, and the other way round. They stay so for every entity.
     pub flipped: HashSet<Rc<str>>,
@@ -828,7 +831,7 @@ impl Inspector {
                         }
                     }
                 }
-                Item::Note { .. } | Item::Group { .. } | Item::Field { .. } => {}
+                Item::Note { .. } | Item::Group { .. } | Item::Field { .. } | Item::Room { .. } => {}
             }
             if is_shared {
                 shared.push(item);
@@ -1350,7 +1353,14 @@ impl Inspector {
             NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, |_| State::Rest);
             return;
         };
-        let items = self.items(doc, id, also, root);
+        let old = self.items(doc, id, also, root);
+        let rooms = self.rooms.borrow();
+        let mut items = std::borrow::Cow::Borrowed(old.as_ref());
+        if !rooms.is_empty() {
+            items.to_mut().extend(rooms.iter().map(|(name, area)| Item::Room {
+                name: name.clone().into(), area: format!("{area:.1} m2").into(),
+            }));
+        }
         // The button for another component stands below the last one, and stays in sight when there are many.
         let foot = height::BUTTON + space::EDGE * 2.0;
         let clip = Rect { height: (below.height - foot).max(0.0), ..below };

@@ -2,8 +2,10 @@
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
 mod arrange;
+mod art;
 mod breaking;
 mod ground;
+pub(super) mod kit;
 pub(super) mod measure;
 mod over;
 mod plan;
@@ -482,6 +484,7 @@ enum Hold {
     MoveTool(Vec2),
     Plan,
     ShapeEdit,
+    Kit,
     /// Paints grass.
     Brush,
     /// A marker that is being put down, which turns to the pointer.
@@ -647,6 +650,8 @@ pub(super) struct Viewport3D {
     wayside: Option<wayside::Wayside>,
     pub(super) plan: Option<plan::PlanPanel>,
     shape_edit: Option<shape_edit::ShapeEdit>,
+    art: Option<art::ArtPanel>,
+    kit: Option<kit::Kit>,
     breaking: Option<breaking::Breaking>,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
@@ -780,6 +785,8 @@ impl Viewport3D {
             wayside: None,
             plan: None,
             shape_edit: None,
+            art: None,
+            kit: None,
             breaking: None,
             baking: None,
             tool_stands: tool_panel::Stands::default(),
@@ -927,6 +934,7 @@ impl Viewport3D {
         let light = before.scene.light();
         self.scene.set_light(light);
         self.stage.take_over(&mut before.stage);
+        self.clear_kit();
         let before_path = std::mem::replace(&mut self.path, path.to_owned());
         if self.kept.len() >= MOST_KEPT
             && let Some(any) = self.kept.keys().next().cloned()
@@ -2097,7 +2105,7 @@ impl EngineWorkspaceView {
         let tubes = super::ways::TubePreset::ALL.into_iter().map(|preset| makes("Tube", preset.name()));
         everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes)
             .chain([super::heading("Path Tubes")]).chain(tubes)
-            .chain([super::heading("Buildings"), makes("Building", "Floor Plan")]).collect()
+            .chain([super::heading("Buildings"), makes("Building", "Floor Plan"), makes("Building", "Kit")]).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2107,6 +2115,7 @@ impl EngineWorkspaceView {
             return true;
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
+        if what == "Building" && name == "Kit" { self.begin_kit(); return true; }
         if what == "Building" && name == "Floor Plan" {
             let at = self.new_spot(false).at;
             let Some(document) = &mut self.document else { return true };
@@ -2577,6 +2586,7 @@ impl EngineWorkspaceView {
         view.let_go();
         self.end_plan(keep);
         self.end_shape(keep);
+        self.end_kit(keep);
         if self.end_area() || self.end_stroke(keep) || self.end_bend(keep) {
             return;
         }
@@ -2716,6 +2726,12 @@ impl EngineWorkspaceView {
                 }
                 let placing = bare && free && !alt && !self.space && p.button == MouseButton::Left && self.places_marks();
                 let editing_plan = bare && free && !alt && !self.space && p.button == MouseButton::Left && !placing;
+                if editing_plan && self.begin_kit_place(p.position, area) {
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.redraw();
+                    return true;
+                }
                 if editing_plan && self.begin_shape(p.position, area) {
                     if self.view3d.get_mut().as_ref().is_some_and(|view| matches!(view.hold, Some((Hold::ShapeEdit, _)))) {
                         ctx.capture();
@@ -2825,6 +2841,12 @@ impl EngineWorkspaceView {
                 true
             }
             InputEvent::Pointer(p) if p.phase == Phase::Move => {
+                let kit = self.view3d.get_mut().as_ref().is_some_and(|view| view.kit.is_some()
+                    && (view.hold.is_none() || matches!(view.hold, Some((Hold::Kit, _)))) && !view.stage.looks_around());
+                if kit && !open && area.contains(p.position) && self.move_kit(p.position, area) {
+                    ctx.request_smooth();
+                    return true;
+                }
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let Some((hold, last)) = &mut view.hold else {
                     return view.stage.event_in(ctx, event, area, |_| None) != CameraInput::Nothing;
@@ -2838,6 +2860,7 @@ impl EngineWorkspaceView {
                     Hold::MoveTool(from) => view.tool_stands.away = p.position + from,
                     Hold::Plan => self.drag_plan(p.position, area, event.modifiers.primary(), None),
                     Hold::ShapeEdit => self.drag_shape(p.position, area, event.modifiers.primary(), None),
+                    Hold::Kit => _ = self.move_kit(p.position, area),
                     Hold::Frame(_) => {}
                     Hold::Mark => {
                         let ray = view.stage.ray(p.position, area);
@@ -2869,6 +2892,7 @@ impl EngineWorkspaceView {
                 self.end_way(p.phase == Phase::Up);
                 self.end_plan(p.phase == Phase::Up);
                 self.end_shape(p.phase == Phase::Up);
+                self.end_kit(p.phase == Phase::Up);
                 self.end_break(p.phase == Phase::Up);
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
@@ -2890,6 +2914,12 @@ impl EngineWorkspaceView {
                 let key = figure(*key).or(Some('\u{8}'));
                 if matches!(hold, Hold::Plan) { self.drag_plan(at, area, false, key); }
                 else { self.drag_shape(at, area, false, key); }
+                ctx.redraw();
+                true
+            }
+            InputEvent::Key { key, down: true, .. }
+                if !open && !event.modifiers.primary() && self.kit_key(*key, self.hover, area) =>
+            {
                 ctx.redraw();
                 true
             }

@@ -69,7 +69,7 @@ impl Item {
                 let end = if before.is_some_and(Self::is_line) { space::INNER } else { 0.0 };
                 end + rows.part + if *is_open { space::TIGHT } else { space::INNER }
             }
-            Self::Note { .. } | Self::Group { .. } | Self::Loads(_) => rows.line,
+            Self::Note { .. } | Self::Group { .. } | Self::Loads(_) | Self::Room { .. } => rows.line,
             Self::Control(control) => control.height(),
         }
     }
@@ -78,7 +78,7 @@ impl Item {
     fn is_line(&self) -> bool {
         match self {
             Self::Field { property, .. } => spot(property) == Spot::Line,
-            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) => true,
+            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) | Self::Room { .. } => true,
             Self::Head { .. } | Self::Buttons { .. } | Self::Section { .. } | Self::Control(_) => false,
         }
     }
@@ -449,6 +449,11 @@ pub(in super::super) fn paint_items(
                     let from = row.x + icon::USUAL + space::INNER;
                     parts::word(brush.canvas, font, Rect::new(from, y, row.right() - from, rows.line), said, text::NAME, t.held());
                     brush.hit(area, Hit::Note, *more);
+                }
+                Item::Room { name, area } => {
+                    let row = Rect::new(row.x, y, row.width, rows.line);
+                    parts::word(brush.canvas, font, row, name, text::SIDE, t.ink());
+                    parts::word_at_end(brush.canvas, font, row, area, text::SIDE, t.quiet());
                 }
                 Item::Loads(reason) => {
                     // Below the value that it explains.

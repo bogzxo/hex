@@ -19,6 +19,7 @@ use super::values::{Takes, flat};
 use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
+mod building;
 mod scatter;
 
 const BLOCK: &str = "PrototypeBlock3D";
@@ -43,6 +44,10 @@ pub(crate) enum Do {
     Environment,
     Scatter,
     Break,
+    FloorPlan,
+    Block,
+    Replace,
+    Kit,
 }
 
 /// One change, as a call has it.
@@ -84,6 +89,7 @@ pub(crate) struct Step {
     /// What happens to a copy of something that breaks, and which files are written of it.
     pub simulate: Option<breaking::Simulate>,
     pub bake: Option<breaking::Bakes>,
+    pub fit: Option<super::super::document::Fit>,
 }
 
 /// What something is to stand on.
@@ -173,7 +179,7 @@ impl Scene {
             match result {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter) {
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::FloorPlan) {
                         edited.placed.extend(stands.iter().cloned());
                     }
                     if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
@@ -351,6 +357,24 @@ impl Scene {
                 let (path, is_low) = self.scatter(step)?;
                 // Named twice, it is put on the ground first.
                 (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
+            }
+            Do::FloorPlan => {
+                let path = self.house(step)?;
+                (format!("built {path} from a floor plan"), vec![path])
+            }
+            Do::Block => {
+                let id = one(self)?;
+                let path = self.polygon(id, step)?;
+                (format!("edited the shape of {path}"), vec![])
+            }
+            Do::Replace => {
+                let targets = all(self)?;
+                let paths = self.replace(&targets, step)?;
+                (format!("replaced {}", paths.join(", ")), vec![])
+            }
+            Do::Kit => {
+                let count = self.kit(step)?;
+                (format!("placed {count} kit pieces"), vec![])
             }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
             Do::Environment => {

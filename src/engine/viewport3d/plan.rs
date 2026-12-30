@@ -237,6 +237,18 @@ fn blank_plan() -> FloorPlan {
 }
 
 impl EngineWorkspaceView {
+    pub(in crate::engine) fn rooms_for_inspector(&self) -> Vec<(String, f32)> {
+        let (Some(doc), Some(index)) = (&self.document, self.selected()) else { return Vec::new() };
+        let held = self.view3d.borrow();
+        let Some(plan) = held.as_ref().and_then(|view| view.plan.as_ref()).filter(|plan| {
+            plan.seen == doc.revision() && plan.of == pipeline::path(doc, index)
+        }) else { return Vec::new() };
+        plan.rooms.iter().map(|room| {
+            let name = if plan.plan.floors > 1 { format!("Floor {}  {}", room.floor + 1, room.name) } else { room.name.clone() };
+            (name, room.area)
+        }).collect()
+    }
+
     pub(super) fn follow_plan(&mut self) {
         let selected = self
             .selected()
@@ -246,7 +258,9 @@ impl EngineWorkspaceView {
         };
         let Some(index) = selected.filter(|&index| {
             document.entities.get(index).is_some_and(|entity| {
-                entity.component(PLAN).is_some() && !entity.locked(&document.source)
+                entity.component(PLAN).is_some_and(|plan| {
+                super::super::document::field_value(&plan.fields, &document.source, &["enabled"]) != Some("false")
+            }) && !entity.locked(&document.source)
             })
         }) else {
             view.plan = None;

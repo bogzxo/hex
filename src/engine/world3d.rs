@@ -293,6 +293,18 @@ impl DocumentWorld3D {
     }
 
     /// Has only this part of the scene in the world. Somebody chooses that for a large scene, see [`Self::wait_for_part`].
+    /// Places an editor preview in the view's world without editing its document.
+    pub(super) fn preview_prefab(&mut self, file: &str) -> Result<EntityId, String> {
+        let prefab = self.assets.prefab_spec(file, None).map_err(|why| why.to_string())?;
+        let (id, report) = prefab.instantiate(&mut self.world, None, &self.registry, &Default::default());
+        if !report.is_clean() {
+            self.world.destroy(id);
+            let error = report.failures.first().map_or("Some prefab components could not be loaded", |(_, _, why)| why.as_str());
+            return Err(error.to_owned());
+        }
+        Ok(id)
+    }
+
     pub fn load_part(&mut self, part: LoadedPart) {
         let was_waiting = std::mem::take(&mut self.waits_for_part);
         if was_waiting || *self.part != part {
@@ -436,8 +448,13 @@ impl DocumentWorld3D {
                 None => (path.to_owned(), 0, 0, &**why),
             };
             DiagnosticItem { path: file, line, column, length: 0, message: message.to_owned(), severity: Severity::Error, source: String::new() }
-        })
-        .collect()
+        }).chain(self.world.query::<horizon::components3d::FloorPlan3D>().flat_map(|(id, _)| {
+            horizon::components3d::invalid_openings(&self.world, id).into_iter().map(|(child, fault)| {
+                let name = self.world.entity(child).map_or("Opening", |entity| entity.name.as_str());
+                DiagnosticItem { path: path.to_owned(), line: 0, column: 0, length: 0, message: format!("{name}, {fault}"),
+                    severity: Severity::Warning, source: "Floor plan".into() }
+            })
+        })).collect()
     }
 
     /// Finds the entity that each one of the document became. A parent stands before its children there.

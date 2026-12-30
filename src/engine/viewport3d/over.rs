@@ -237,6 +237,7 @@ impl EngineWorkspaceView {
             for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
             for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
         }
+        for shape in view.kit_shapes(theme) { over.shapes.push(shape); }
         over.notices.extend(notice(view));
         self.lay_brush(over, theme, view, sight, rows, pointer);
         if let (Some(open), Some(document)) = (&view.scattering, &self.document) {

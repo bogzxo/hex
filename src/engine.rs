@@ -21,6 +21,7 @@ mod environment3d;
 mod file_editor;
 mod blockout;
 mod block_mesh;
+mod building_art;
 pub(crate) mod breaking;
 pub(crate) mod character;
 mod gizmos;
@@ -1993,7 +1994,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
-            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences | viewport3d::Offers::Interiors, file) => Some(self.project.as_deref()?.join(file)),
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences | viewport3d::Offers::Interiors | viewport3d::Offers::Art | viewport3d::Offers::Kit, file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
     }
@@ -2585,6 +2586,7 @@ impl EngineWorkspaceView {
         self.paint_refused(ctx, layout.view, hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
+        self.inspector.rooms.replace(self.rooms_for_inspector());
         if self.shows_environment() {
             self.paint_environment(ctx, layout.inspect, hits);
         } else {
