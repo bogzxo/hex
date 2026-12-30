@@ -3,15 +3,17 @@
 //! camera, the bar and the file.
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use glam::Vec2;
+use glam::{Affine3A, Vec2, Vec3};
 use horizon::scene::{EntityId, World};
 use horizon_core::Rect;
-use horizon_input::Event;
+use horizon_input::{Event, Key, Modifiers};
+use horizon_ui::overlay::Shape;
 use horizon_ui::pane::{Pane, Panes, UiPane};
 use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
-use horizon_ui::{Cursor, EventCtx, Paint};
+use horizon_ui::{Cursor, EventCtx, Paint, Theme};
 
 use super::super::project_names::Index;
 use super::{Swap, Wearer};
@@ -49,6 +51,16 @@ pub(super) enum Side {
     Right,
 }
 
+/// How the pointer looks at the scene.
+pub(super) struct Look {
+    /// From where, and the direction.
+    pub ray: (Vec3, Vec3),
+    /// The direction of the camera.
+    pub ahead: Vec3,
+    /// Where the figure stands.
+    pub model: Affine3A,
+}
+
 pub(super) trait PageModel {
     /// Names what stands at one side, as a [`ViewModel`] does.
     fn build(&self, side: Side, parts: &mut Parts<'_>);
@@ -70,12 +82,57 @@ pub(super) trait PageModel {
     fn status(&self) -> (String, bool);
     /// The name of what is being edited, for the bar.
     fn title(&self) -> String;
-    fn is_changed(&self) -> bool;
+    /// The files that it has changes for which they don't have.
+    fn unsaved(&self) -> Vec<PathBuf>;
+    fn is_changed(&self) -> bool {
+        !self.unsaved().is_empty()
+    }
     /// Whether there is a step back, and one forth.
     fn steps(&self) -> [bool; 2];
     fn history(&mut self, redo: bool);
-    /// Writes what is different.
+    /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
+    /// The files that another program changed as well, so that somebody has to decide which one counts. It is said once, and again by
+    /// each try to save.
+    fn asks(&mut self) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// Writes what is here over what another program left in the file.
+    fn keep_mine(&mut self, _file: &Path) -> Result<(), String> {
+        self.save()
+    }
+    /// Goes on with what the file has now. One step back brings the changes made here again.
+    fn take_other(&mut self, _file: &Path) -> Result<(), String> {
+        Err("This page can't read the file again".into())
+    }
+    /// Writes what is here into another file, and goes on with what its own has now.
+    fn save_as(&mut self, _file: &Path, _target: &Path) -> Result<(), String> {
+        Err("This page only writes its own file".into())
+    }
+    /// These files of the project were written, came or went, or any of them if there are none.
+    fn files_changed(&mut self, _files: &[PathBuf]) {}
+    /// With every tick, also while another page is in front. `true` while it waits for a thread, so that the next tick comes soon.
+    fn poll(&mut self) -> bool {
+        false
+    }
+
+    /// The pointer is over the viewport with no button held, or has left it.
+    fn hover(&mut self, _look: Option<&Look>) {}
+    /// The left button goes down in the viewport. `true` takes the drag, otherwise it is for the camera.
+    fn grab(&mut self, _look: &Look, _held: Modifiers) -> bool {
+        false
+    }
+    fn drag(&mut self, _look: &Look) {}
+    /// The end of a drag. Without `keeps` it is taken back.
+    fn let_go(&mut self, _keeps: bool) {}
+    /// A key that neither the panels nor the bar took.
+    fn key(&mut self, _key: Key, _held: Modifiers) -> bool {
+        false
+    }
+    /// What is drawn over the viewport.
+    fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
+        vec![]
+    }
 }
 
 /// One side of a page as a view of Horizon UI.
@@ -182,6 +239,11 @@ impl Paged {
 
     pub fn accepts_text(&self) -> bool {
         self.keys.accepts_text(&self.all())
+    }
+
+    /// Whether the pointer is over a panel, or over what one has opened above the viewport.
+    pub fn is_under_pointer(&self) -> bool {
+        self.keys.over().is_some()
     }
 
     pub fn has_keyboard(&self) -> bool {
