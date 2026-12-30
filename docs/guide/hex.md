@@ -254,7 +254,7 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 
 Select a figure and choose **Edit Character > Hair**. The page opens the groom named by that figure. A model opened directly uses the groom beside it.
 
-- Use **Comb**, **Cut** and **Smooth** or press **1**, **2** and **3**. Drag across the hair to make a stroke. Hold **Shift** to smooth with the current tool.
+- Press **1**, **2** or **3** for **Comb**, **Cut** or **Grow**. Select **Smooth** in Tools. Drag across the hair to make a stroke. Hold **Shift** to smooth with the current tool.
 - Adjust Radius with **[** and **]**, or use the Radius, Strength and Falloff controls. **Mirror** shows the brush on both sides of the head and applies it to both.
 - Use **Undo** to take back a stroke. Select **Compare** or hold **C** to see the saved groom. **Save** writes the changes to its file.
 

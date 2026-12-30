@@ -48,9 +48,10 @@ const FALLOFFS: [f64; 2] = [0.0, 1.0];
 /// How much one press of a bracket changes the radius.
 const LARGER: f32 = 1.2;
 
-const TOOLS: [(HairTool, &str, &str, Icon); 3] = [
+const TOOLS: [(HairTool, &str, &str, Icon); 4] = [
     (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length.", Icon::BRUSH),
     (HairTool::Cut, "Cut", "Shortens the guides that cross the brush.", Icon::SPLIT),
+    (HairTool::Grow, "Grow", "Lengthens the hair under the brush along its guide.", Icon::ADD),
     (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush.", Icon::PATH),
 ];
 
@@ -494,7 +495,7 @@ impl PageModel for HairPage {
                 let lines: Vec<_> = TOOLS.iter().enumerate().map(|(index, (_, name, _, icon))| ListLine {
                     sign: Some(LineSign::Icon(*icon, Ink::Tone(Tone::Neutral))),
                     name: (*name).to_owned(),
-                    says: vec![((index + 1).to_string(), Tone::Neutral)],
+                    says: (index < 3).then(|| ((index + 1).to_string(), Tone::Neutral)).into_iter().collect(),
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
                 }).collect();
@@ -595,6 +596,7 @@ impl PageModel for HairPage {
             (.., HairTool::Comb) => "Drag over the hair to comb it. Shift smooths, [ and ] change the radius.",
             (.., HairTool::Smooth) => "Drag over the hair to smooth it. [ and ] change the radius.",
             (.., HairTool::Cut) => "Drag across the hair to cut it. [ and ] change the radius.",
+            (.., HairTool::Grow) => "Drag over the hair to grow it. [ and ] change the radius.",
         };
         (says.into(), false)
     }
@@ -918,7 +920,7 @@ mod tests {
         let high = groom.high.y - 0.08;
         assert!(page.key(Key::Number2, Modifiers::default()) && page.tool == HairTool::Cut);
         assert!(!page.key(Key::Number3, Modifiers { shift: true, ..Modifiers::default() }));
-        assert!(page.key(Key::Number3, Modifiers::default()) && page.tool == HairTool::Smooth);
+        assert!(page.key(Key::Number3, Modifiers::default()) && page.tool == HairTool::Grow);
         assert!(page.key(Key::Number1, Modifiers::default()) && page.tool == HairTool::Comb);
         // The camera gets the click where there is no hair.
         assert!(!page.grab(&look(0.9, high), Modifiers::default()) && page.shapes(&Theme::default(), &Affine3A::IDENTITY).is_empty());
