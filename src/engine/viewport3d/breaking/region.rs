@@ -146,8 +146,8 @@ impl Regions {
                 self.draft = cut.clone();
                 self.placed = true;
                 self.picking = false;
+                self.reveal(at);
             }
-            self.reveal(at);
         } else if self.selected.is_some() {
             self.fresh();
         }
@@ -284,12 +284,6 @@ impl Regions {
         let steps = self.wheel.trunc() as isize;
         self.wheel = self.wheel.fract();
         self.first = self.first.saturating_add_signed(steps).min(self.last_first());
-        if let Some(at) = self.selected_row() {
-            let visible = at.clamp(self.first, self.first + SAVED_ROWS - 1);
-            if at != visible {
-                self.select(visible);
-            }
-        }
     }
 
     pub(super) fn set_interior(&mut self, name: &str) {
@@ -1121,12 +1115,17 @@ entity Wall {
             shown.send(InputEvent::key(Key::Down, false));
         }
         let fourth = shown.area(row(3)).center();
+        shown.view_mut().type_cut_number(SIZE_X, "1.2").unwrap();
         shown.send(InputEvent::moved(fourth));
         shown.send(InputEvent::Scroll(Scroll::lines(Vec2::Y)));
         shown.area(row(0));
         let selected = |shown: &Shown| {
             shown.view().view3d.borrow().as_ref().unwrap().breaking.as_ref().unwrap().region.selected.clone()
         };
+        assert_eq!(selected(&shown).as_deref(), Some("fourth"));
+        assert_eq!(shown.view().view3d.borrow().as_ref().unwrap().breaking.as_ref().unwrap().region.draft.size.x, 1.2);
+        assert!(!shown.view().hits.borrow().iter().any(|region| row(3)(&region.hit)));
+        shown.send(InputEvent::key(Key::Up, true));
         assert_eq!(selected(&shown).as_deref(), Some("third"));
         shown.send(InputEvent::key(Key::Down, true));
         shown.area(row(3));
