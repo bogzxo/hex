@@ -1,5 +1,5 @@
 # Builds the packages of Hex and HIDL for macOS from the three public repositories, starts them, and runs the tests of all three projects
-# on macOS and Linux. It publishes nothing. The packages and the screenshots are files of the run.
+# and of the installer on macOS and Linux. It publishes nothing. The packages and the screenshots are files of the run.
 name: macOS, and tests on Linux
 
 on:
@@ -30,7 +30,7 @@ on:
       tests_of:
         description: The project whose tests run
         type: choice
-        options: [all, hidl, horizon, hex]
+        options: [all, hidl, horizon, hex, installer]
         default: all
       tests_on:
         description: The system that they run on
@@ -231,7 +231,7 @@ jobs:
       fail-fast: false
       matrix:
         on: ${{ fromJSON(inputs.tests_on == 'Linux' && '["ubuntu-24.04"]' || format(inputs.tests_on == 'macOS' && '["{0}"]' || '["{0}", "ubuntu-24.04"]', inputs.machine == 'macos-26' && 'macos-26' || 'macos-15')) }}
-        what: ${{ fromJSON((inputs.tests_of || 'all') == 'all' && '["hidl", "horizon", "hex"]' || format('["{0}"]', inputs.tests_of)) }}
+        what: ${{ fromJSON((inputs.tests_of || 'all') == 'all' && '["hidl", "horizon", "hex", "installer"]' || format('["{0}"]', inputs.tests_of)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -254,7 +254,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.what }}
-          workspaces: ${{ matrix.what == 'hex' && 'hex -> ../target' || format('{0}/rust -> ../../target', matrix.what) }}
+          workspaces: ${{ matrix.what == 'hex' && 'hex -> ../target' || matrix.what == 'installer' && 'hex/setup/window -> ../../../target' || format('{0}/rust -> ../../target', matrix.what) }}
           cache-on-failure: true
       - name: Install nextest
         run: cargo nextest --version 2> /dev/null || cargo install cargo-nextest --version 0.9.154 --locked
