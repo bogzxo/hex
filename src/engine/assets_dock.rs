@@ -575,7 +575,7 @@ impl AssetsDock {
                 let path = entry.path();
                 if kind.is_dir() {
                     visit(&path, output, visited, depth + 1);
-                } else if Category::path(&path).is_some() {
+                } else if Category::path(&path).is_some() || super::growth_paint::is_growth_file(&path) {
                     let stamp = entry.metadata().map_or((None, 0), |file| stamp(&file));
                     output.push((path, stamp));
                 }
