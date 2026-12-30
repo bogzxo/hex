@@ -118,7 +118,9 @@ impl HexApp {
         let chat = whole.chat;
         let asks = self.agent_tools_wants(chat.id);
         let error = || chat.messages.iter().rev().find(|message| message.error).map(|message| beginning(&message.text));
-        let (says, tone) = match chat.state {
+        // A question can also be open where no turn runs.
+        let state = if chat.asks { ChatState::Waiting } else { chat.state };
+        let (says, tone) = match state {
             ChatState::Waiting => (rows::note(whole, asks.as_deref()), Tone::Warning),
             ChatState::Failed => (error().unwrap_or_else(|| "failed".to_owned()), Tone::Danger),
             ChatState::Working | ChatState::Idle => (rows::note(whole, None), Tone::Neutral),

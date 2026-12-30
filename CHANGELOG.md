@@ -9,9 +9,12 @@ Not yet released.
 ### Databases
 
 - **SQLite files** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) open as a list of tables and views with their rows. Hex only reads them here.
-- **SQL:** Ctrl+Enter in a `.sql` file runs the statement at the cursor, or the selected ones, in a SQLite database of the project. The rows appear below the editor, 500 at a time. Errors are marked at their place in the file.
-- **Allow Changes** is off for each new connection, and the file is then opened for reading only. With it on, Hex asks before `DELETE` or `UPDATE` without `WHERE` and before `DROP`.
-- **Agents** can read a database after you allow it for the chat. They can't change one.
+- **PostgreSQL:** `Database: Connect...` lists the servers named in `.env`, `appsettings.json`, `application.properties`, `application.yml` and `compose.yaml`, and takes any other address. Hex connects only after **Connect**. Encryption with a verified certificate is the default for servers on other computers.
+- **Passwords** are asked for when they are needed. If you save one, it is stored in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, never in a file.
+- **SQL:** Ctrl+Enter in a `.sql` file runs the statement at the cursor, or the selected ones. The rows appear below the editor, 500 at a time. Errors are marked at their place in the file.
+- **Completion** in `.sql` files offers the tables and columns of the connected database.
+- **Allow Changes** is off for each new connection. SQLite files are then opened for reading only, and PostgreSQL runs each statement in a read-only transaction. With it on, Hex asks before `DELETE` or `UPDATE` without `WHERE` and before `TRUNCATE` and `DROP`.
+- **Agents** can read a database after you allow it. For a server on another computer Hex asks for each query. They can't change a database.
 
 ## HexRS 5.1
 

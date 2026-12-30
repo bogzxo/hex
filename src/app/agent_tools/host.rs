@@ -97,7 +97,7 @@ struct Open {
     /// The number of the newest request.
     newest: u64,
     /// The databases that the person lets each chat read.
-    databases: HashSet<(u64, PathBuf)>,
+    databases: HashSet<(u64, String)>,
 }
 
 impl Open {
@@ -311,7 +311,7 @@ impl Host {
     /// Asks the person whether a call may go on, and waits for as long as they take.
     fn ask(&self, chat: Option<u64>, call: u64, (tool, does): (&'static Tool, Does), arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
         let kind = once.then(|| if does == Does::Change { super::ALL_CHANGES } else { tool.runs() });
-        let for_this_chat = self.ask_for(chat, call, tool.wants(arguments), kind, cancel)?;
+        let for_this_chat = self.ask_for(chat, call, [tool.wants(arguments), String::new()], kind, cancel)?;
         if for_this_chat
             && let Some(chat) = chat
             && let Some(gate) = self.open().gates.get_mut(&chat)
@@ -321,23 +321,30 @@ impl Host {
         Ok(())
     }
 
-    /// Lets a chat read a database if the person allows it, once or for the chat and its agents.
-    pub(super) fn may_read_database(&self, chat: u64, call: u64, file: &Path, wants: &str, cancel: &Cancel) -> Result<(), String> {
-        let is_allowed = {
+    /// Lets a chat read a database if the person allows it, once, or for the chat and its agents if `for_chat` says that this one may
+    /// be allowed for longer. `texts` are what it wants and what the person has to know about it.
+    pub(super) fn may_read_database(&self, chat: u64, call: u64, database: &str, texts: [String; 2], for_chat: bool, cancel: &Cancel) -> Result<(), String> {
+        let is_allowed = for_chat && {
             let open = self.open();
             let above = open.above.get(&chat).into_iter().flatten();
-            above.chain([&chat]).any(|chat| open.databases.contains(&(*chat, file.to_path_buf())))
+            above.chain([&chat]).any(|chat| open.databases.contains(&(*chat, database.to_owned())))
         };
-        if !is_allowed && self.ask_for(Some(chat), call, wants.to_owned(), Some("this database"), cancel)? {
-            self.open().databases.insert((chat, file.to_path_buf()));
+        if !is_allowed && self.ask_for(Some(chat), call, texts, for_chat.then_some("this database"), cancel)? {
+            self.open().databases.insert((chat, database.to_owned()));
         }
         Ok(())
     }
 
+    /// As if somebody had said yes for the rest of the chat.
+    #[cfg(test)]
+    pub(super) fn allow_for_chat(&self, chat: u64, database: &str) {
+        self.open().databases.insert((chat, database.to_owned()));
+    }
+
     /// Asks the person, and says whether the yes is for the whole chat.
-    fn ask_for(&self, chat: Option<u64>, call: u64, wants: String, kind: Option<&'static str>, cancel: &Cancel) -> Result<bool, String> {
+    fn ask_for(&self, chat: Option<u64>, call: u64, [wants, about]: [String; 2], kind: Option<&'static str>, cancel: &Cancel) -> Result<bool, String> {
         let (reply, said) = mpsc::channel();
-        let number = self.in_window(move |hex| hex.agent_tools_ask(chat, call, &wants, kind, reply))?;
+        let number = self.in_window(move |hex| hex.agent_tools_ask(chat, call, [&wants, &about], kind, reply))?;
         loop {
             match said.recv_timeout(Duration::from_millis(200)) {
                 Ok(Said::Yes | Said::Always) => return Ok(false),

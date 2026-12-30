@@ -263,6 +263,7 @@ impl Offers {
         PaletteSide {
             title: model.map_or(unknown, |model| &model.name).to_owned(),
             under: title.to_owned(),
+            facts: Vec::new(),
             says: model.map(|model| model.says.clone()).unwrap_or_default(),
             steps_title: "Effort".to_owned(),
             // One step is no choice.

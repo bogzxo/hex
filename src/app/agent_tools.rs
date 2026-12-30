@@ -122,16 +122,24 @@ fn no() -> Choice {
     choice("No", "The agent hears that you said no, and goes on without it", Said::No)
 }
 
+/// Who asks in a chat that has only one agent.
+const THE_AGENT: &str = "the agent";
+
+/// `wants` goes on after "to", such as `run the tests`.
+fn may(who: &str, wants: &str) -> String {
+    format!("Allow {who} to {wants}?")
+}
+
 /// How a question of an agent's program stands in the chat: what it asks, the command it is about, and what it says about that.
 fn asks_about(question: &Question) -> [String; 3] {
     let (says, because) = question.says.split_once(". Reason: ").unwrap_or((&question.says, ""));
     let because = if because.is_empty() { String::new() } else { format!("Reason: {because}") };
     match &question.about {
-        About::Command(command) => ["May it run this command?".to_owned(), command.clone(), because],
-        About::Begin => ["It has a plan. May it begin?".to_owned(), String::new(), "It asks before it changes or runs something.".to_owned()],
+        About::Command(command) => [may(THE_AGENT, "run this command"), command.clone(), because],
+        About::Begin => ["The agent has a plan. Allow it to begin?".to_owned(), String::new(), "It asks before it changes or runs something.".to_owned()],
         _ => {
             let asks = match says.strip_prefix("wants to ") {
-                Some(wants) => format!("May it {wants}?"),
+                Some(wants) => may(THE_AGENT, wants),
                 None => says.strip_prefix("asks: ").unwrap_or(says).to_owned(),
             };
             [asks, String::new(), because]
@@ -145,15 +153,13 @@ fn sentence(who: &str, wants: &str) -> String {
     format!("{who} {}{end}", wants.replace('`', ""))
 }
 
-/// What an agent asks as it stands in a chat, where others could be meant by "it".
-fn asked_by(name: &str, wants: &str, view: &ChatQuestion) -> String {
+/// What an agent asks as it stands in the chat it works for, where another one could be meant by "the agent".
+fn asked_by(name: &str, asks: &str) -> String {
     let name = format!("\u{201c}{name}\u{201d}");
-    if wants.starts_with("wants to run ") && !view.code.is_empty() {
-        return format!("{name} wants to run this command. May it?");
-    }
-    match view.asks.strip_prefix("May it ").and_then(|asks| asks.strip_suffix('?')) {
-        Some(asks) => format!("{name} wants to {asks}. May it?"),
-        None => format!("{name} asks: {}", view.asks),
+    let begins = format!("Allow {THE_AGENT} to ");
+    match asks.strip_prefix(&begins).and_then(|asks| asks.strip_suffix('?')) {
+        Some(wants) => may(&name, wants),
+        None => format!("{name} asks: {asks}"),
     }
 }
 
@@ -368,6 +374,7 @@ impl HexApp {
     /// Nobody can call any more, and whoever still waits hears no.
     pub(super) fn agent_tools_close(&mut self) {
         let tools = std::mem::take(&mut self.agent_tools);
+        self.agent_tools_mark();
         let texts: Vec<String> = tools.asked.into_iter().map(|asked| asked.text).collect();
         self.shell_take_back(&texts);
         drop(tools.door);
@@ -422,6 +429,7 @@ impl HexApp {
     fn agent_tools_nobody_waits(&mut self, is_it: impl Fn(&Asked) -> bool) {
         let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.agent_tools.asked).into_iter().partition(is_it);
         self.agent_tools.asked = stay;
+        self.agent_tools_mark();
         let texts: Vec<String> = gone.into_iter().map(|asked| asked.text).collect();
         self.agent_tools_take_cards(&texts);
     }
@@ -477,8 +485,8 @@ impl HexApp {
     // -- questions -----------------------------------------------------------------------
 
     /// Puts a call to the person, who answers it when they want to. Gives the number of the question.
-    /// `kind` is what else a yes for the rest of the chat would cover, if there is one.
-    fn agent_tools_ask(&mut self, chat: Option<u64>, call: u64, wants: &str, kind: Option<&str>, reply: Sender<Said>) -> u64 {
+    /// `kind` is what else a yes for the rest of the chat would cover, if there is one, and `about` what the person has to know.
+    fn agent_tools_ask(&mut self, chat: Option<u64>, call: u64, [wants, about]: [&str; 2], kind: Option<&str>, reply: Sender<Said>) -> u64 {
         let mut answers = vec![choice("Allow", "Only this time", Said::Yes)];
         if let Some((chat, kind)) = chat.zip(kind) {
             // One that runs in the program of its chat comes in the same way as the chat, so a yes is for both.
@@ -488,7 +496,9 @@ impl HexApp {
         // What it would run in the game stands behind a colon.
         let (asks, code) = wants.split_once(": ").unwrap_or((wants, ""));
         let by = chat.map(|chat| self.agentic_state.calls.get(&chat).and_then(|calls| calls.who(call)).unwrap_or(chat));
-        self.agent_tools_put([chat, by], call, &format!("wants to {wants}"), [format!("May it {asks}?"), code.to_owned(), String::new()], answers, Waits::Call(reply))
+        // On a card there is only one text, and whoever says yes there has to know the same.
+        let all = if about.is_empty() { format!("wants to {wants}") } else { format!("wants to {wants}. {about}") };
+        self.agent_tools_put([chat, by], call, &all, [may(THE_AGENT, asks), code.to_owned(), about.to_owned()], answers, Waits::Call(reply))
     }
 
     /// It turned out which agent makes a call that may be waiting for the person.
@@ -508,6 +518,7 @@ impl HexApp {
             self.agent_tools_waits(before, false);
         }
         self.agent_tools_waits(Some(by), true);
+        self.agent_tools_mark();
         self.agent_tools_cards();
     }
 
@@ -573,6 +584,7 @@ impl HexApp {
         let view = ChatQuestion { id: number, asks, code, about, answers: answers.into_iter().map(|(label, covers, _)| (label, covers)).collect(), has_no };
         self.agent_tools.asked.push(Asked { number, wants: wants.to_owned(), text, chat, by, call, view, answers: said, waits, on_card: false });
         self.agent_tools_waits(by, true);
+        self.agent_tools_mark();
         self.agentic_state.dirty = true;
         self.agent_tools_cards();
         number
@@ -640,7 +652,7 @@ impl HexApp {
         let shown = |asked: &Asked| {
             let mut view = asked.view.clone();
             if let Some(by) = asked.by.and_then(|by| self.agentic_state.fleet.chat(by)).filter(|by| by.is_helper()) {
-                view.asks = asked_by(&by.title, &asked.wants, &view);
+                view.asks = asked_by(&by.title, &view.asks);
             }
             view
         };
@@ -712,6 +724,7 @@ impl HexApp {
         if self.agent_tools.asked.iter().all(|other| other.by != asked.by) {
             self.agent_tools_waits(asked.by, false);
         }
+        self.agent_tools_mark();
         Some(asked)
     }
 
@@ -726,6 +739,18 @@ impl HexApp {
         if let Some(chat) = chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)).filter(|chat| chat.state == from) {
             chat.state = to;
             self.agentic_state.dirty = true;
+        }
+    }
+
+    /// Notes in each chat whether a question of it is open. That can also be so where no turn runs, as a program may call a tool after
+    /// its last answer.
+    fn agent_tools_mark(&mut self) {
+        for chat in &mut self.agentic_state.fleet.chats {
+            let asks = self.agent_tools.asked.iter().any(|asked| asked.by == Some(chat.id));
+            if chat.asks != asks {
+                chat.asks = asks;
+                self.agentic_state.dirty = true;
+            }
         }
     }
 
@@ -802,7 +827,7 @@ mod tests {
 
         // The keys go to its card with one stroke, and the next one is the careful answer.
         let (reply, said) = std::sync::mpsc::channel();
-        hex.agent_tools_ask(Some(agent), 0, "run the tests", Some("the tests"), reply);
+        hex.agent_tools_ask(Some(agent), 0, ["run the tests", ""], Some("the tests"), reply);
         let labels: Vec<String> = hex.agent_tools_asks(chat)[0].answers.iter().map(|(label, _)| label.clone()).collect();
         assert_eq!(labels, ["Allow", "Allow the Tests for This Agent", "No"]);
         window.frame();
@@ -816,6 +841,36 @@ mod tests {
         assert!(app(&mut window).agent_tools_asks(chat).is_empty());
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Nobody would look for an open question among the chats that are over.
+    #[test]
+    fn a_chat_with_an_open_question_needs_input_also_when_no_turn_runs() {
+        use crate::agentic::rows::{Dot, Part, dot};
+        let mut hex = HexApp::new(crate::app::LaunchOptions::default());
+        hex.agentic_state.looked = true;
+        let chat = hex.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 1);
+        let agent = hex.agentic_state.fleet.new_helper(chat, None, "A test for the gate", "Write a test", 1).expect("an agent");
+        let stands = |hex: &HexApp| {
+            let families = hex.agentic_state.fleet.families();
+            let whole = families.whole(chat).expect("the chat");
+            (Part::of(&whole, 1), dot(&whole))
+        };
+        for state in [ChatState::Idle, ChatState::Done, ChatState::Stopped, ChatState::Failed] {
+            for id in [chat, agent] {
+                hex.agentic_state.fleet.chat_mut(id).expect("it").state = state;
+            }
+            let before = stands(&hex);
+            for by in [chat, agent] {
+                let (reply, _said) = std::sync::mpsc::channel();
+                let number = hex.agent_tools_ask(Some(by), 0, ["run the tests", ""], None, reply);
+                assert_eq!(stands(&hex), (Part::NeedsYou, Dot::Needs), "{state:?}");
+                let [row, _, card] = hex.agentic_says_test(by);
+                assert!(row.contains("wants to run the tests") && card.contains("wants to run the tests"), "{state:?}: {row}, {card}");
+                hex.agent_tools_answer(number, None);
+                assert_eq!((stands(&hex), hex.agentic_state.fleet.chat(by).expect("it").state), (before, state));
+            }
+        }
     }
 
     /// Whoever reads the row and presses the button on the card has to allow what the row says. So both show the oldest question, and
@@ -836,7 +891,7 @@ mod tests {
         let wants: Vec<String> = (1..=7).map(|number| format!("run step {number}")).collect();
         for want in &wants {
             let (reply, said) = std::sync::mpsc::channel();
-            hex.agent_tools_ask(Some(agent), 0, want, None, reply);
+            hex.agent_tools_ask(Some(agent), 0, [want, ""], None, reply);
             waits.push(said);
         }
         for (at, want) in wants.iter().enumerate() {

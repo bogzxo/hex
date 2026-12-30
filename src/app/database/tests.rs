@@ -2,17 +2,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use horizon::ui::Action;
+use horizon::ui::palette::CommandPalette;
 use horizon_ui::choices::SortDirection;
 use horizon_ui::commands::{KeyStroke, parse_chord};
-use horizon_ui::controls::Label;
-use horizon_ui::lists::TableView;
+use horizon_ui::lists::{ResultView, TableView};
 
-use super::{Rows, browse, queries};
+use super::{browse, queries};
 use crate::app::HexApp;
 use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
-use crate::database::{Database, Part, statements};
+use crate::database::statements::{self, Dialect};
+use crate::database::{Database, Part, Place, Server};
 
 const SHOP: &str = "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);
 WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 1200) INSERT INTO items SELECT i, 'item ' || i FROM n;
@@ -24,9 +25,13 @@ fn done(folder: PathBuf, window: Window) {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+fn opened(file: &Path, changes: bool) -> Database {
+    Database::open(&Place::File(file.to_path_buf()), None, changes, || false).expect("a database")
+}
+
 fn ran(file: &Path, sql: &str) -> crate::database::Ran {
-    let parts: Vec<Part> = statements::split(sql).into_iter().map(|one| Part { sql: sql[one.at.clone()].to_owned(), begins: one.at.start }).collect();
-    Database::open(file, true).expect("a database").run(&parts)
+    let parts: Vec<Part> = statements::split(sql, Dialect::Sqlite).into_iter().map(|one| Part { sql: sql[one.at.clone()].to_owned(), begins: one.at.start }).collect();
+    opened(file, true).run(&parts)
 }
 
 /// A window with a folder that has a database, and a `.sql` file in front.
@@ -55,19 +60,19 @@ fn until(window: &mut Window, what: &str, is_so: impl Fn(&mut HexApp) -> bool) {
     window.frame();
 }
 
-fn says(hex: &HexApp, rows: Rows) -> String {
-    hex.read_center_ui(|ui| ui.get::<Label>(rows.says).map(|label| label.text().to_owned())).flatten().unwrap_or_default()
+fn says(hex: &HexApp, rows: ResultView) -> String {
+    hex.read_center_ui(|ui| rows.says(ui)).unwrap_or_default()
 }
 
-fn cells(hex: &HexApp, rows: Rows) -> Vec<Vec<String>> {
+fn cells(hex: &HexApp, rows: ResultView) -> Vec<Vec<String>> {
     hex.read_center_ui(|ui| ui.get::<TableView>(rows.grid).map(|grid| grid.table.rows().to_vec())).flatten().unwrap_or_default()
 }
 
-fn results(hex: &HexApp) -> Option<Rows> {
+fn results(hex: &HexApp) -> Option<ResultView> {
     hex.database_state.results.values().next().map(|results| results.rows)
 }
 
-fn heads(window: &mut Window, wanted: &str) -> Rows {
+fn heads(window: &mut Window, wanted: &str) -> ResultView {
     until(window, wanted, |hex| results(hex).is_some_and(|rows| says(hex, rows).starts_with(wanted)));
     results(app(window)).expect("rows")
 }
@@ -115,8 +120,8 @@ fn a_database_opens_as_its_tables_and_reads_on_as_somebody_scrolls() {
     let first = cells(app(&mut window), shown);
     assert_eq!((first.len(), first[0].as_slice()), (500, ["1".to_owned(), "item 1".to_owned()].as_slice()));
     for wanted in [1000, 1200] {
-        let grid = rows(app(&mut window)).grid;
-        app(&mut window).with_center_ui(|ui| ui.get_mut::<TableView>(grid).map(|grid| grid.table.set_scroll_y(f32::MAX)));
+        // The table has the keyboard since the tab was opened.
+        press(&mut window, stroke("Ctrl+End"));
         until(&mut window, "more rows", |hex| cells(hex, rows(hex)).len() == wanted);
     }
 
@@ -173,10 +178,10 @@ fn a_statement_runs_where_the_caret_is_and_its_rows_are_below_the_text() {
 #[test]
 fn nothing_changes_before_somebody_allows_it_and_what_takes_everything_is_asked_about() {
     let (mut window, folder, shop) = with_a_shop("database-change", "DELETE FROM items;\nBEGIN;\nUPDATE items SET name = 'x' WHERE id = 1;\n");
-    let many = |shop: &Path| Database::open(shop, false).expect("a database").count("items").expect("a number");
+    let many = |shop: &Path| opened(shop, false).count("items").expect("a number");
     caret_at(&mut window, "DELETE");
     run(&mut window);
-    heads(&mut window, "This connection only reads. Turn on Allow Changes");
+    heads(&mut window, "Read only. Turn on Allow Changes");
     assert!(app(&mut window).asked().is_none() && app(&mut window).tools.build_problems().is_empty());
 
     command(&mut window, queries::ALLOW);
@@ -217,5 +222,102 @@ fn what_runs_for_long_is_stopped_and_the_window_goes_on() {
     command(&mut window, queries::STOP);
     heads(&mut window, "Stopped");
     assert!(!app(&mut window).database_command_available(queries::STOP));
+    done(folder, window);
+}
+
+fn list_rows(hex: &HexApp) -> Vec<String> {
+    let widget = hex.databases_widget();
+    widget.and_then(|widget| hex.ui.get::<CommandPalette>(widget)).map(|list| list.rows().iter().map(|row| row.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Goes to a row of the open list and takes it.
+fn takes(window: &mut Window, name: &str) {
+    let hex = app(window);
+    let widget = hex.databases_widget().expect("the list");
+    let at = list_rows(hex).iter().position(|row| row == name).unwrap_or_else(|| panic!("no row {name}"));
+    let list = hex.ui.get_mut::<CommandPalette>(widget).expect("the list");
+    list.choose(at);
+    let id = list.rows()[at].id.clone();
+    assert!(hex.databases_action(widget, &Action::Submitted(id)));
+    window.frame();
+}
+
+/// The address of a project is shown, and nothing goes there before somebody selects Connect.
+#[test]
+fn a_server_of_a_project_is_called_only_after_a_click() {
+    let (mut window, folder) = with_a_file("database-server");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    port.set_nonblocking(true).expect("a port that doesn't wait");
+    let number = port.local_addr().expect("its number").port();
+    std::fs::write(folder.join("project/.env"), format!("DATABASE_URL=postgres://shop:hidden@localhost:{number}/shop\n")).expect("settings");
+    let file = folder.join("project/try.sql");
+    std::fs::write(&file, "SELECT 1;").expect("a file");
+    app(&mut window).open_file_at(file, None, None);
+    window.comes_to_rest();
+    run(&mut window);
+    until(&mut window, "the list", |hex| hex.databases_are_open());
+    assert_eq!(list_rows(app(&mut window)), ["Servers Found in This Project", "shop", "Add Server...", "Open SQLite File..."]);
+    for _ in 0..20 {
+        window.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(port.accept().is_err(), "it was called without a click");
+
+    takes(&mut window, "shop");
+    let end = Instant::now() + Duration::from_secs(10);
+    let line = loop {
+        if let Ok((line, _)) = port.accept() {
+            break line;
+        }
+        assert!(Instant::now() < end, "nobody called");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    // One that hangs up is no server, and the list says so.
+    drop((line, port));
+    until(&mut window, "what went wrong", |hex| hex.status.message.starts_with("shop on localhost"));
+    assert!(app(&mut window).databases_are_open() && results(app(&mut window)).is_none());
+    assert!(!app(&mut window).status.message.contains("hidden"));
+    done(folder, window);
+}
+
+/// With `HEX_TEST_POSTGRES` as in the tests of the server itself.
+#[test]
+fn a_server_opens_as_its_tables_and_runs_statements() {
+    let Ok(address) = std::env::var("HEX_TEST_POSTGRES") else {
+        eprintln!("HEX_TEST_POSTGRES isn't set, so this isn't tried");
+        return;
+    };
+    let (server, password) = Server::from_url(&address).expect("an address");
+    let place = Place::Server(server);
+    let ran = |sql: &str| {
+        let parts: Vec<Part> = statements::split(sql, Dialect::Postgres).into_iter().map(|one| Part { sql: sql[one.at.clone()].to_owned(), begins: one.at.start }).collect();
+        let ran = Database::open(&place, password.as_ref(), true, || false).expect("the server").run(&parts);
+        assert_eq!(ran.wrong, None);
+    };
+    ran("DROP SCHEMA IF EXISTS hex_window CASCADE; CREATE SCHEMA hex_window; CREATE TABLE hex_window.items (id int PRIMARY KEY, name text); INSERT INTO hex_window.items SELECT i, 'item ' || i FROM generate_series(1, 1200) i;");
+    let (mut window, folder) = with_a_file("database-postgres");
+    std::fs::write(folder.join("project/.env"), format!("DATABASE_URL={address}\n")).expect("settings");
+    command(&mut window, browse::OPEN);
+    until(&mut window, "the list", |hex| hex.databases_are_open());
+    let name = place.name().split(' ').next().expect("a name").to_owned();
+    takes(&mut window, &name);
+    until(&mut window, "the tables", |hex| hex.database_state.browsers.values().next().is_some_and(|browser| browser.has_tables()));
+    assert_eq!(app(&mut window).database_status().map(|(_, program)| program), Some("PostgreSQL"));
+
+    app(&mut window).with_editor(|editor| {
+        let tab = editor.new_file_named("try.sql");
+        editor.tab_by_id_mut(tab).expect("the tab").editor_mut().set_text("SELECT * FROM hex_window.items ORDER BY id");
+    });
+    app(&mut window).browse_tabs_changed();
+    window.comes_to_rest();
+    run(&mut window);
+    until(&mut window, "the list for the statement", |hex| hex.databases_are_open());
+    // It answered before, so it isn't called again for this.
+    takes(&mut window, &name);
+    let rows = heads(&mut window, "First 500 rows");
+    assert_eq!(cells(app(&mut window), rows)[1], ["2", "item 2"]);
+    command(&mut window, queries::ALLOW);
+    until(&mut window, "the columns", |hex| hex.queries_fields().is_some_and(|(fields, _)| fields.iter().any(|field| field.table == "items")));
+    ran("DROP SCHEMA hex_window CASCADE");
     done(folder, window);
 }

@@ -1,30 +1,27 @@
-//! The statements of a `.sql` file: they run in a SQLite database, and their rows are shown below the text.
+//! The statements of a `.sql` file: they run in a database, and their rows are shown below the text.
 //!
-//! Which database it is, somebody chooses once for each tab, unless the open folders have only one. The connection only reads until
+//! Which database it is, somebody chooses once for each tab, unless the open folders have only one, and that is a file. The connection only reads until
 //! Allow Changes is on. What removes or changes everything in a table is asked about before it runs.
 
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::path::Path;
+use std::rc::Rc;
 
 use horizon::prelude::*;
-use horizon::ui::dialogs::FileFilter;
-use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_ui::theme::Tone;
 use horizon_ui::containers::{SplitAxis, Splitter};
-use horizon_ui::controls::{Tool, Toolbar};
-use horizon_ui::lists::TableView;
+use horizon_ui::controls::Tool;
+use horizon_ui::lists::{ResultView, TableView};
 use horizon_ui::look::Icon;
 
 use super::super::HexApp;
 use super::super::ask::Question;
-use super::{Heard, Rows, Waits, heard, middle, order_by, placed};
-use crate::answers;
-use crate::bridge::{AppAction, DiagnosticItem, Severity};
-use crate::database::statements::{self, Danger};
-use crate::database::{self, Connection, ENDINGS, PAGE, Page, Part, Ran, Trouble};
+use super::choosing::Purpose;
+use super::{Heard, Waits, heard, middle, order_by, placed};
+use crate::bridge::{DiagnosticItem, Severity};
+use crate::database::statements::{self, Danger, Dialect};
+use crate::database::{Connection, Field, PAGE, Page, Part, Place, Ran, Secret, Trouble};
 use crate::editor::TabId;
-use crate::palette::PaletteCommand;
 use crate::testing::model::format_duration;
 use crate::words::counted;
 
@@ -34,12 +31,6 @@ pub(super) const STOP: &str = "sql.stop";
 pub(super) const ALLOW: &str = "sql.allow_changes";
 pub(super) const CHOOSE: &str = "sql.choose_database";
 pub(super) const CLOSE: &str = "sql.close";
-/// With the path of the database behind it.
-const USE: &str = "sql.use:";
-const BROWSE: &str = "sql.browse";
-
-/// Who found a problem of a `.sql` file.
-const SOURCE: &str = "SQLite";
 /// The share of the height that the text has at first, and the least that it and the rows get.
 const SHARE: f32 = 0.6;
 const LEAST: [f32; 2] = [80.0, 100.0];
@@ -50,13 +41,6 @@ pub(super) enum Wants {
     Nothing,
     Statement,
     All,
-}
-
-/// The databases of the open folders that are being looked for, for a tab without one.
-pub(super) struct Looks {
-    tab: TabId,
-    wants: Wants,
-    found: Receiver<Vec<PathBuf>>,
 }
 
 /// Statements that wait for the answer to a question, and for how many rows each of them is about.
@@ -79,7 +63,7 @@ struct Did {
 
 pub(super) struct Results {
     connection: Connection,
-    pub(super) rows: Rows,
+    pub(super) rows: ResultView,
     line: WidgetId,
     ratio: f32,
     /// What ran last or runs now, as it was in the text.
@@ -95,16 +79,15 @@ pub(super) struct Results {
     /// A `BEGIN` without its end.
     is_open: bool,
     is_stopping: bool,
+    /// The columns of the database, for the names that are offered while somebody types.
+    fields: Option<Rc<Vec<Field>>>,
+    waits_fields: Waits<Vec<Field>>,
     place: Option<(Rect, f32)>,
     tools: Vec<Tool>,
 }
 
 fn line_at(ratio: f32) -> Splitter {
     Splitter::new(SplitAxis::Vertical, ratio).with_least(LEAST[0], LEAST[1])
-}
-
-fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 /// What a statement does, as a heading, as a sentence and on the button that does it.
@@ -114,6 +97,7 @@ fn spoken(danger: &Danger, many: Option<u64>) -> [String; 3] {
     match danger {
         Danger::DeletesAll(name) => [format!("Delete all rows of {name}?"), format!("The statement has no WHERE clause, so it deletes {}.", of("every row")), "Delete All Rows".to_owned()],
         Danger::ChangesAll(name) => [format!("Update all rows of {name}?"), format!("The statement has no WHERE clause, so it updates {}.", of("every row")), "Update All Rows".to_owned()],
+        Danger::Empties(name) => [format!("Delete all rows of {name}?"), format!("TRUNCATE deletes {}.", of("every row")), "Delete All Rows".to_owned()],
         Danger::Drops(kind, name) => {
             let holds = many.map_or_else(String::new, |many| format!(" It has {many}."));
             let mut button = kind.clone();
@@ -123,30 +107,32 @@ fn spoken(danger: &Danger, many: Option<u64>) -> [String; 3] {
     }
 }
 
-fn careful(tab: TabId, dangers: &[Danger], many: &[Option<u64>]) -> Question {
+/// On a server others work with the same rows, and no copy of a file brings them back.
+fn careful(tab: TabId, place: &Place, dangers: &[Danger], many: &[Option<u64>]) -> Question {
+    let end = if let Place::Server(server) = place { format!(" {server} has no undo for this.") } else { String::new() };
     let key = format!("sql {tab:?}");
     let all: Vec<[String; 3]> = dangers.iter().zip(many).map(|(danger, many)| spoken(danger, *many)).collect();
     if let [[heading, message, button]] = all.as_slice() {
-        return Question::careful(key, heading, message, [button, "Cancel"]);
+        return Question::careful(key, heading, format!("{message}{end}"), [button, "Cancel"]);
     }
     let facts = dangers.iter().zip(many).map(|(danger, many)| {
         let what = match danger {
-            Danger::DeletesAll(name) => format!("Delete all rows of {name}"),
+            Danger::DeletesAll(name) | Danger::Empties(name) => format!("Delete all rows of {name}"),
             Danger::ChangesAll(name) => format!("Update all rows of {name}"),
             Danger::Drops(kind, name) => format!("Drop the {kind} {name}"),
         };
         (what, many.map_or_else(String::new, |many| counted(usize::try_from(many).unwrap_or(usize::MAX), "row")))
     });
     let heading = format!("Run {} that remove or change whole tables?", counted(dangers.len(), "statement"));
-    Question::careful(key, heading, "Statements that ran before an error keep their changes.", ["Run All", "Cancel"]).with_facts(facts.collect())
+    Question::careful(key, heading, format!("Statements that ran before an error keep their changes.{end}"), ["Run All", "Cancel"]).with_facts(facts.collect())
 }
 
 impl Results {
-    fn mount(ui: &mut Ui, path: PathBuf) -> Self {
-        let rows = Rows::mount(ui);
+    fn mount(ui: &mut Ui, place: Place, password: Option<Secret>) -> Self {
+        let rows = ResultView::mount(ui);
         let line = ui.add(line_at(SHARE));
         Self {
-            connection: Connection::new(path),
+            connection: Connection::new(place, password),
             rows,
             line,
             ratio: SHARE,
@@ -159,6 +145,8 @@ impl Results {
             did: None,
             is_open: false,
             is_stopping: false,
+            fields: None,
+            waits_fields: None,
             place: None,
             tools: Vec::new(),
         }
@@ -169,10 +157,31 @@ impl Results {
     }
 
     /// Goes on in another database, from the beginning.
-    fn connect(&mut self, path: PathBuf) {
-        self.connection = Connection::new(path);
+    fn connect(&mut self, place: Place, password: Option<Secret>) {
+        self.connection = Connection::new(place, password);
+        (self.fields, self.waits_fields) = (None, None);
         (self.waits, self.waits_page, self.careful, self.did, self.paged) = (None, None, None, None, None);
         (self.is_open, self.is_stopping) = (false, false);
+    }
+
+    pub(super) fn place_of(&self) -> Place {
+        self.connection.place().clone()
+    }
+
+    const fn dialect(&self) -> Dialect {
+        self.connection.place().dialect()
+    }
+
+    /// Asks for the names of the columns while nothing else is to do, and takes them.
+    fn follow_fields(&mut self) {
+        match heard(&mut self.waits_fields) {
+            // Without them only the words of the file are offered.
+            Heard::Said(said) => self.fields = Some(Rc::new(said.unwrap_or_default())),
+            Heard::NotYet | Heard::Nothing => {}
+        }
+        if self.fields.is_none() && self.waits_fields.is_none() && !self.is_busy() {
+            self.waits_fields = Some(self.connection.ask(|database| database.fields()));
+        }
     }
 
     fn start(&mut self, parts: Vec<Part>) {
@@ -230,13 +239,13 @@ impl Results {
     }
 
     fn tools_now(&self) -> Vec<Tool> {
-        let path = self.connection.path();
+        let place = self.connection.place();
         let mut tools = Vec::new();
         if self.is_busy() {
             tools.push(Tool::new(STOP, "").with_icon(Some(Icon::STOP)).with_tip("Stop the statement"));
         }
-        tools.push(Tool::opens(CHOOSE, name_of(path)).with_tip(format!("{}. Click to select another database.", path.display())));
-        tools.push(Tool::switch(ALLOW, "Allow Changes", self.connection.allows_changes()).with_tip("Statements can change the database. Off, the file is opened for reading only."));
+        tools.push(Tool::opens(CHOOSE, place.name()).with_icon(Some(Icon::DATABASE)).with_tip(format!("{}. Click to select another database.", place.whole())));
+        tools.push(Tool::switch(ALLOW, "Allow Changes", self.connection.allows_changes()).with_tip("Statements can change the database. Off, the connection only reads.").apart());
         tools.push(Tool::new(CLOSE, "").with_icon(Some(Icon::CLOSE)).with_tip("Close the results"));
         tools
     }
@@ -250,13 +259,13 @@ impl Results {
             self.did = Some(did);
             return None;
         }
-        did.wrong = ran.wrong.as_ref().map(|wrong| if wrong.wants_changes { "This connection only reads. Turn on Allow Changes to run this statement.".to_owned() } else { wrong.says.clone() });
+        did.wrong = ran.wrong.as_ref().map(|wrong| if wrong.wants_changes { "Read only. Turn on Allow Changes to run this statement.".to_owned() } else { wrong.says.clone() });
         let (sql, page) = ran.rows.unwrap_or_default();
         if !page.columns.is_empty() {
             did.rows = Some((page.rows.len(), page.has_more));
         }
         // Only a query can be asked again for more. Anything else would do once more what it did.
-        self.paged = (page.has_more && statements::is_query(&sql)).then_some(sql);
+        self.paged = (page.has_more && statements::is_query(&sql, self.dialect())).then_some(sql);
         if self.paged.is_some() {
             self.rows.show(ui, page, true);
         } else {
@@ -306,14 +315,6 @@ impl HexApp {
     }
 
     pub(super) fn queries_run_command(&mut self, id: &str) -> bool {
-        if id == BROWSE {
-            self.queries_browse();
-            return true;
-        }
-        if let Some(path) = id.strip_prefix(USE) {
-            self.queries_use(Path::new(path));
-            return true;
-        }
         if ![RUN, RUN_ALL, STOP, ALLOW, CHOOSE, CLOSE].contains(&id) {
             return false;
         }
@@ -328,7 +329,7 @@ impl HexApp {
         match id {
             RUN => self.queries_run(tab, Wants::Statement),
             RUN_ALL => self.queries_run(tab, Wants::All),
-            CHOOSE => self.queries_look(tab, Wants::Nothing),
+            CHOOSE => self.databases_look(Purpose::Statements(tab, Wants::Nothing)),
             STOP => {
                 if let Some(results) = self.database_state.results.get_mut(&tab) {
                     results.stop();
@@ -378,68 +379,16 @@ impl HexApp {
 
     // Which database
 
-    /// Looks for the databases of the open folders on another thread.
-    fn queries_look(&mut self, tab: TabId, wants: Wants) {
-        let mut folders = self.workspace_folders();
-        if folders.is_empty() {
-            folders.extend(self.editor.tab_by_id(tab).and_then(|(_, tab)| tab.path()?.parent().map(Path::to_path_buf)));
-        }
-        let (tell, found) = answers::channel();
-        std::thread::spawn(move || tell.send(database::found_in(&folders)));
-        self.database_state.looks = Some(Looks { tab, wants, found });
-    }
-
-    fn queries_found(&mut self) {
-        let Some(found) = self.database_state.looks.as_ref().and_then(|looks| looks.found.try_recv().ok()) else { return };
-        let Some(Looks { tab, wants, .. }) = self.database_state.looks.take() else { return };
-        self.database_state.chooses = Some((tab, wants));
-        if let ([only], false) = (found.as_slice(), wants == Wants::Nothing) {
-            self.queries_use(&only.clone());
+    /// Takes a database for a tab, and goes on with what waited for it.
+    pub(super) fn queries_use(&mut self, tab: TabId, wants: Wants, place: Place, password: Option<Secret>) {
+        if self.editor.tab_by_id(tab).is_none() || self.database_state.results.get(&tab).is_some_and(|results| results.connection.place() == &place) {
             return;
         }
-        let now = self.database_state.results.get(&tab).map(|results| results.connection.path().to_path_buf());
-        let root = self.primary_root();
-        let row = |id: String, title: String, icon: &str| {
-            let mut row = PaletteCommand::new(id.clone(), title, AppAction::RunCommand(id));
-            row.icon = icon.to_owned();
-            row
-        };
-        let mut rows: Vec<PaletteCommand> = found
-            .iter()
-            .map(|path| {
-                let mut entry = row(format!("{USE}{}", path.display()), name_of(path), "database");
-                let inside = root.as_ref().and_then(|root| path.parent()?.strip_prefix(root).ok()).unwrap_or(path);
-                entry.detail = if now.as_ref() == Some(path) { super::super::dawn_extras::CURRENT.to_owned() } else { inside.display().to_string() };
-                entry
-            })
-            .collect();
-        rows.push(row(BROWSE.to_owned(), "Browse...".to_owned(), "folder-opened"));
-        self.dawn_pick_command(if found.is_empty() { "No SQLite database in this folder" } else { "Select a SQLite database" }, rows);
-    }
-
-    fn queries_browse(&mut self) {
-        let from = self.primary_root().unwrap_or_else(std::env::temp_dir).to_string_lossy().into_owned();
-        let kinds = ENDINGS.map(|ending| format!("*.{ending}")).join(";");
-        let request = FileDialogRequest::open("Select SQLite Database", from).with_filters(vec![FileFilter::new("SQLite databases", &kinds), FileFilter::all()]);
-        self.pick(&request, |app, picked| app.queries_use(Path::new(&picked)));
-    }
-
-    /// Takes a database for the tab that one was chosen for, and goes on with what waited for it.
-    fn queries_use(&mut self, path: &Path) {
-        let Some((tab, wants)) = self.database_state.chooses.take().filter(|(tab, _)| self.editor.tab_by_id(*tab).is_some()) else { return };
-        if !database::is_database(path) {
-            self.set_status(format!("{} isn't a SQLite database", name_of(path)), true);
-            return;
-        }
-        if self.database_state.results.get(&tab).is_some_and(|results| results.connection.path() == path) {
-            return;
-        }
-        let path = path.to_path_buf();
         self.queries_let_go(tab, move |app| {
             if let Some(results) = app.database_state.results.get_mut(&tab) {
-                results.connect(path);
+                results.connect(place, password);
             } else if let Some(ui) = middle(&mut app.ui, app.workbench_host) {
-                let results = Results::mount(ui, path);
+                let results = Results::mount(ui, place, password);
                 app.database_state.results.insert(tab, results);
                 app.layout_dirty = true;
             }
@@ -449,11 +398,18 @@ impl HexApp {
         });
     }
 
+    /// The columns that the statements of the active tab can name, and how names are written there. They are there once a database
+    /// was chosen for it.
+    pub(in crate::app) fn queries_fields(&self) -> Option<(Rc<Vec<Field>>, Dialect)> {
+        let results = self.database_state.results.get(&self.editor.active_tab()?.id())?;
+        Some((Rc::clone(results.fields.as_ref()?), results.dialect()))
+    }
+
     // Running
 
     fn queries_run(&mut self, tab: TabId, wants: Wants) {
         let Some(results) = self.database_state.results.get(&tab) else {
-            self.queries_look(tab, wants);
+            self.databases_look(Purpose::Statements(tab, wants));
             return;
         };
         if results.waits.is_some() || results.careful.is_some() {
@@ -469,8 +425,9 @@ impl HexApp {
             (document.text(), chosen)
         });
         let Some((text, (from, to))) = read else { return };
+        let Some(dialect) = self.database_state.results.get(&tab).map(Results::dialect) else { return };
         let (slice, begins) = if wants == Wants::Statement && from < to { (&text[from..to], from) } else { (text.as_str(), 0) };
-        let mut all = statements::split(slice);
+        let mut all = statements::split(slice, dialect);
         if wants == Wants::Statement && from == to {
             all = statements::at(&all, from).cloned().into_iter().collect();
         }
@@ -481,7 +438,7 @@ impl HexApp {
         let dangers: Vec<Danger> = all.iter().filter_map(|one| one.danger.clone()).collect();
         let parts = all.into_iter().map(|one| Part { begins: begins + one.at.start, sql: slice[one.at].to_owned() }).collect();
         let Some(results) = self.database_state.results.get_mut(&tab) else { return };
-        // Without Allow Changes nothing can happen to the rows, and SQLite says that by itself.
+        // Without Allow Changes nothing can happen to the rows, and the database says that by itself.
         if dangers.is_empty() || !results.connection.allows_changes() {
             results.start(parts);
             return;
@@ -489,7 +446,7 @@ impl HexApp {
         let tables: Vec<Option<String>> = dangers
             .iter()
             .map(|danger| match danger {
-                Danger::DeletesAll(name) | Danger::ChangesAll(name) => Some(name.quoted()),
+                Danger::DeletesAll(name) | Danger::ChangesAll(name) | Danger::Empties(name) => Some(name.quoted()),
                 Danger::Drops(kind, name) => (kind == "table").then(|| name.quoted()),
             })
             .collect();
@@ -515,8 +472,12 @@ impl HexApp {
                 editor.reveal_caret();
             });
         }
+        let source = match self.database_state.results.get(&tab).map(Results::dialect) {
+            Some(Dialect::Postgres) => "PostgreSQL",
+            _ => "SQLite",
+        };
         if let Some(path) = path {
-            let problem = DiagnosticItem { path, line: place.line, column: place.column, length: 0, message: wrong.says.clone(), severity: Severity::Error, source: SOURCE.to_owned() };
+            let problem = DiagnosticItem { path, line: place.line, column: place.column, length: 0, message: wrong.says.clone(), severity: Severity::Error, source: source.to_owned() };
             self.tools.add_build_problems(vec![problem]);
         }
     }
@@ -535,7 +496,6 @@ impl HexApp {
     }
 
     pub(super) fn queries_tick(&mut self) {
-        self.queries_found();
         let gone: Vec<TabId> = self.database_state.results.keys().copied().filter(|tab| self.editor.tab_by_id(*tab).is_none()).collect();
         for tab in gone {
             if self.database_state.results.get(&tab).is_some_and(|results| results.is_open && results.connection.allows_changes()) {
@@ -559,9 +519,12 @@ impl HexApp {
             (ui.is_visible(results.rows.panel), ui.get::<Splitter>(results.line).map_or(SHARE, |line| line.ratio), grid.is_some_and(TableView::wants_page), grid.map_or(0, |grid| grid.table.row_count()))
         });
         let Some((is_seen, ratio, wants_page, many)) = looked else { return };
-        let order = if wants_page { self.read_center_ui(|ui| order_by(ui, results.rows.grid)).flatten() } else { None };
+        let order = if wants_page { self.read_center_ui(|ui| order_by(ui, results.rows)).flatten() } else { None };
         let Some(results) = self.database_state.results.get_mut(&tab) else { return };
         results.ratio = ratio;
+        if at.is_some() {
+            results.follow_fields();
+        }
         let can_go_on = results.did.as_ref().is_some_and(|did| did.wrong.is_none() && !did.was_stopped);
         if at.is_some() && wants_page && can_go_on && !results.is_busy() {
             results.ask_page(many, order, true);
@@ -578,7 +541,7 @@ impl HexApp {
         let is_other = results.tools != results.tools_now();
         let mut question = None;
         if let Some((Careful { parts, dangers, .. }, many)) = counted.and_then(|many| Some((results.careful.take()?, many))) {
-            question = Some((careful(tab, &dangers, &many.unwrap_or_else(|_| vec![None; dangers.len()])), parts));
+            question = Some((careful(tab, results.connection.place(), &dangers, &many.unwrap_or_else(|_| vec![None; dangers.len()])), parts));
         }
         if !(is_moved || is_news || is_other || is_seen != at.is_some()) {
             return;
@@ -593,9 +556,12 @@ impl HexApp {
                 results.did = Some(Did { wrong: Some(wrong.says), ..Did::default() });
             }
             Heard::Said(Ok(ran)) => {
-                let may_have_changed = results.connection.allows_changes() && results.parts.iter().any(|part| !statements::is_query(&part.sql));
+                let may_have_changed = results.connection.allows_changes() && results.parts.iter().any(|part| !statements::is_query(&part.sql, results.dialect()));
                 let wrong = results.hear_ran(ui, ran);
-                heard_ran = Some((wrong, may_have_changed.then(|| results.connection.path().to_path_buf()), results.parts.clone()));
+                if may_have_changed {
+                    results.fields = None;
+                }
+                heard_ran = Some((wrong, may_have_changed.then(|| results.place_of()), results.parts.clone()));
             }
         }
         if let Heard::Said(page) = page {
@@ -605,9 +571,7 @@ impl HexApp {
         results.rows.say(ui, &says, tone);
         let is_other = results.tools != tools;
         if is_other {
-            if let Some(bar) = ui.get_mut::<Toolbar>(results.rows.bar) {
-                bar.set_tools(tools.clone());
-            }
+            results.rows.set_tools(ui, tools.clone());
             results.tools = tools;
         }
         for widget in [results.rows.panel, results.line] {
@@ -627,19 +591,20 @@ impl HexApp {
         }
         if let Some((wrong, changed, parts)) = heard_ran {
             self.queries_point(tab, &parts, wrong.as_ref());
-            if let Some(path) = changed {
-                self.browse_changed(&path);
+            if let Some(place) = changed {
+                self.browse_changed(&place);
             }
         }
     }
 
     pub(super) fn queries_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         let is_it = |results: &Results| [results.rows.bar, results.rows.grid, results.line].contains(&widget);
-        let Some((tab, is_grid)) = self.database_state.results.iter().find(|(_, results)| is_it(results)).map(|(tab, results)| (*tab, results.rows.grid == widget)) else { return false };
+        let Some((tab, rows)) = self.database_state.results.iter().find(|(_, results)| is_it(results)).map(|(tab, results)| (*tab, results.rows)) else { return false };
+        let is_grid = rows.grid == widget;
         match action {
             Action::Custom(id) if !is_grid => self.queries_do(tab, id),
             Action::Changed if is_grid => {
-                let order = self.read_center_ui(|ui| order_by(ui, widget)).flatten();
+                let order = self.read_center_ui(|ui| order_by(ui, rows)).flatten();
                 if let Some(results) = self.database_state.results.get_mut(&tab).filter(|results| results.paged.is_some() && results.waits.is_none()) {
                     results.connection.stop();
                     results.ask_page(0, order, false);

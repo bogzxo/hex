@@ -92,6 +92,7 @@ use super::tools::data_tip::TipState;
 use super::tools::sessions::character_of;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::{AppAction, DiagnosticItem};
+use crate::database::{names, statements};
 use crate::editor::TabId;
 use crate::engine::thumbs::{Thumb, ThumbCache};
 use crate::settings::keys_shown;
@@ -1386,7 +1387,8 @@ impl super::HexApp {
                             ch,
                         });
                     }
-                    let triggers = self.tools.lsp.triggers_completion(&snap.path, ch);
+                    // The columns of a table come behind the point after its name.
+                    let triggers = self.tools.lsp.triggers_completion(&snap.path, ch) || ch == '.' && self.queries_fields().is_some();
                     let session = self.tools_state.intelligence.completion.as_ref();
                     let whole = session.is_some_and(|session| !session.incomplete);
                     // The editor narrows a list that is whole. One that is on its way is narrowed when it comes.
@@ -1460,13 +1462,17 @@ impl super::HexApp {
             return;
         }
         let served = self.intelligence_server_ready(&snap.path);
-        if !served && !(is_identifier(ch) && self.settings.borrow().word_suggestions) {
+        let has_names = !served && self.queries_fields().is_some();
+        if !served && !has_names && !(is_identifier(ch) && self.settings.borrow().word_suggestions) {
             return;
         }
         let Some(mark) = self.tools_request_origin(Some(word_start_of)) else {
             return;
         };
         self.mount_active_editor();
+        if has_names && (self.intelligence_offer_columns(&mark) || ch == '.') {
+            return;
+        }
         if !served {
             // In a text for people a list that comes up by itself is in the way of Enter.
             let prose = self.editor.active_tab().is_none_or(|tab| {
@@ -1493,6 +1499,46 @@ impl super::HexApp {
             self.tools_keep_mark(Some(id), mark);
             self.intelligence_state.auto_completion = Some(id);
         }
+    }
+
+    /// Offers the tables and columns of the database that a `.sql` file runs in. `false` when it has none that fit.
+    pub(super) fn intelligence_offer_columns(&mut self, mark: &RequestMark) -> bool {
+        let Some((fields, dialect)) = self.queries_fields() else { return false };
+        let read = self.with_editor(|editor| {
+            let document = editor.active_tab()?.document();
+            Some((document.text(), document.offset_of(TextPosition { line: mark.at.line, column: mark.word_start })))
+        });
+        self.mount_active_editor();
+        let Some((text, at)) = read else { return false };
+        let typed = mark.line_text.get(mark.word_start..mark.at.column).unwrap_or_default().to_lowercase();
+        let all = statements::split(&text, dialect);
+        let (one, at) = statements::at(&all, at).filter(|one| one.at.contains(&at) || one.at.end == at).map_or((text.as_str(), at), |one| (&text[one.at.clone()], at - one.at.start));
+        let offers = names::offers(one, at, &fields, dialect);
+        if !offers.iter().any(|offer| offer.name.to_lowercase().contains(&typed)) {
+            return false;
+        }
+        let items: Vec<Completion> = offers
+            .into_iter()
+            .map(|offer| Completion {
+                text: offer.name,
+                detail: offer.about,
+                insert_text: offer.written,
+                parameters: String::new(),
+                origin: String::new(),
+                filter: None,
+                snippet: None,
+                commit: String::new(),
+                preselect: false,
+                documentation: String::new(),
+                kind: if offer.is_table { "class" } else { "property" },
+                additional_edits: Vec::new(),
+                replacement_start: None,
+                replacement_end: None,
+                resolve_item: None,
+            })
+            .collect();
+        self.intelligence_show_offers(mark.clone(), items);
+        true
     }
 
     /// Offers the words of the open files in the same language for the one at the caret. `false` when none goes with it.
@@ -1534,10 +1580,15 @@ impl super::HexApp {
         if items.is_empty() {
             return false;
         }
+        self.intelligence_show_offers(mark, items);
+        true
+    }
+
+    /// Opens the list with what Hex offers without a language server.
+    fn intelligence_show_offers(&mut self, mark: RequestMark, items: Vec<Completion>) {
         self.snippets_prepare(&items);
         self.tools_state.intelligence.completion = Some(CompletionSession { mark, items, incomplete: false });
         self.ui.request_redraw();
-        true
     }
 
     // -- what the servers answered --------------------------------------------------------------
