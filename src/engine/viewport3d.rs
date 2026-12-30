@@ -71,6 +71,7 @@ use super::presets3d::Presets;
 use super::project_names::Looks;
 use horizon_ui::look::{parts, text};
 use super::sculpt3d;
+use super::sculpt3d::layers::{self as edit_layers, Press as EditLayerPress};
 use super::plates::Plates;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, REACH};
@@ -163,6 +164,7 @@ pub(super) enum Chip {
     AsTheScene,
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
+    EditLayer(EditLayerPress),
     Paints(Paints),
     SaveLandscapeOwner,
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
@@ -320,7 +322,7 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 }
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
-fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, hits: &mut Vec<Region>) {
+fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, layers: Option<&[edit_layers::Row]>, hits: &mut Vec<Region>) {
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
     if let Some(owner) = owner && matches!(active, Some(Paints::Streamed(_))) {
@@ -337,6 +339,22 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
         paint_choice(ctx, button, "Save", false);
         hits.push(Region::new(button, Hit::View3D(Chip::SaveLandscapeOwner), "Save the landscape edits in the other scene"));
         return;
+    }
+    let mut below = below;
+    if mode == Mode::Sculpt && let Some(layers) = layers {
+        let header = Rect::new(below.x + plates::AWAY, below.y, PANEL.x, 26.0);
+        let chosen = layers.iter().find(|row| row.asset.is_some() && row.asset == brush.edit_layer).unwrap_or(&layers[0]);
+        let title = format!("Edit Layers · {}", chosen.name);
+        paint_choice(ctx, header, &title, brush.shows_edit_layers);
+        hits.push(Region::new(header, Hit::View3D(Chip::EditLayer(EditLayerPress::Toggle)), "Choose the base or an edit layer to sculpt"));
+        let room_for_two = below.width > (PANEL.x + plates::AWAY) * 2.0;
+        if brush.shows_edit_layers {
+            let x = if room_for_two { header.right() + plates::AWAY } else { header.x };
+            paint_edit_layers(ctx, Vec2::new(x, header.bottom() + 4.0), brush, layers, hits);
+            if !room_for_two { return; }
+        }
+        below.y += TABS;
+        below.height = (below.height - TABS).max(0.0);
     }
     let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
     let modes: Vec<_> = Mode::ALL.into_iter().filter(|(mode, ..)| rows.iter().any(|row| is_in(row, *mode))).collect();
@@ -452,6 +470,42 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     if let Some(page) = page.filter(|_| pages > 1) {
         let turn = |name, to: usize| (name, "More plant types", false, Chip::Kinds(Some(to % pages)));
         row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
+    }
+}
+
+fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_layers::Row], hits: &mut Vec<Region>) {
+    use EditLayerPress::*;
+    let chosen = rows.iter().find(|row| !row.is_base && row.asset.is_some() && row.asset == brush.edit_layer).unwrap_or(&rows[0]);
+    let commands = if chosen.is_base { 1.0 } else { 2.0 };
+    let panel = Rect::new(at.x, at.y, PANEL.x, (rows.len() as f32 + commands) * 28.0 + 8.0);
+    paint_panel(ctx, panel, hits);
+    let mut button = |ctx: &mut Paint<'_>, x, y, width, name: &str, press, selected, hint: &str| {
+        let rect = Rect::new(panel.x + x, panel.y + y, width, 24.0);
+        paint_choice(ctx, rect, name, selected);
+        hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint));
+    };
+    for (number, row) in rows.iter().enumerate() {
+        let y = 4.0 + number as f32 * 28.0;
+        let name = if row.is_base { row.name.clone() } else { format!("{} · {:.0}%", row.name, row.strength * 100.0) };
+        let id = row.component;
+        button(ctx, 4.0, y, 126.0, &name, Choose(id), chosen.component == id, "Sculpt this layer");
+        if !row.is_base {
+            let label = if row.visible { "Hide" } else { "Show" };
+            button(ctx, 134.0, y, 44.0, label, Show(id), false, "Toggle the height difference");
+        }
+        let label = if row.locked { "Unlock" } else { "Lock" };
+        button(ctx, 182.0, y, 50.0, label, Lock(id), false, "Change whether this layer can be sculpted");
+    }
+    let mut y = 4.0 + rows.len() as f32 * 28.0;
+    if !chosen.is_base {
+        let id = chosen.component;
+        button(ctx, 4.0, y, 42.0, "−10%", Strength(id, false), false, "Decrease layer strength by ten percentage points");
+        button(ctx, 50.0, y, 42.0, "+10%", Strength(id, true), false, "Increase layer strength by ten percentage points");
+        button(ctx, 168.0, y, 64.0, "Remove", Remove(id), false, "Remove this layer from the terrain");
+        y += 28.0;
+    }
+    if rows.len() <= horizon::components3d::MAX_TERRAIN_EDIT_LAYERS {
+        button(ctx, 4.0, y, 228.0, "Add Layer", Add, false, "Add an empty height difference to this terrain");
     }
 }
 
@@ -1886,7 +1940,9 @@ impl EngineWorkspaceView {
             view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {
             let owner = self.document.as_ref().and_then(|document| view.landscape_owner(document));
-            paint_brush(ctx, below, &rows, &view.brush, owner.as_deref(), hits);
+            let layers = chosen.and_then(|(document, index)| edit_layers::rows(document, index));
+            let below = if view.sliders { Rect::new(below.x, below.y, below.width - PANEL.x, below.height) } else { below };
+            paint_brush(ctx, below, &rows, &view.brush, owner.as_deref(), layers.as_deref(), hits);
         }
         if let Some(trial) = &view.trial {
             clips::paint(ctx, below, trial, hits);
@@ -1918,6 +1974,7 @@ impl EngineWorkspaceView {
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
             Chip::Growth if !self.running => return self.open_growth(),
+            Chip::EditLayer(press) if !self.running => return self.edit_terrain_layers(press),
             Chip::MoreLooks => return self.turn_menu(Popup::MoreLooks),
             Chip::ManageViews(menu) if !self.running => {
                 self.popup = Some(Popup::ManageViews(menu));
@@ -2007,7 +2064,7 @@ impl EngineWorkspaceView {
             Chip::WholeLand => self.work_everywhere(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
-            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
+            Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial

@@ -155,6 +155,8 @@ pub(super) struct Brush {
     higher: f32,
     /// The height map that was chosen last, with its name.
     map: Option<(String, Arc<HeightMap>)>,
+    pub edit_layer: Option<AssetPath>,
+    pub shows_edit_layers: bool,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
     /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
@@ -183,6 +185,8 @@ impl Default for Brush {
             shoulder: 0.5,
             higher: 0.0,
             map: None,
+            edit_layer: None,
+            shows_edit_layers: false,
             stroke: None,
             canvas: Canvas3D::default(),
             lacks: vec![],
@@ -494,8 +498,7 @@ pub(super) struct Canvas3D {
 impl Canvas3D {
     /// Takes the model of the chosen entity. An entity without one is touched where the scene collides.
     pub fn take(&mut self, scene: &World, chosen: Option<EntityId>, provide: impl FnOnce(&mut World)) {
-        let land = chosen.and_then(|id| Some((scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
-        self.land = land.and_then(|(terrain, place)| Lies::of(scene, terrain, place));
+        self.land = chosen.and_then(|id| Lies::of(scene, id, scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?));
         let model = chosen.and_then(|id| {
             scene.get::<Terrain3D>(id)?;
             Some((scene.get::<Mesh3D>(id)?.asset.clone(), scene.world_matrix(id)?))
@@ -521,10 +524,10 @@ impl Canvas3D {
 
     /// Whether another entity has been chosen since, or its model is another one.
     pub fn is_of_another(&self, scene: &World, chosen: Option<EntityId>) -> bool {
-        let land = chosen.and_then(|id| Some((scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
-        let land = land.filter(|(terrain, _)| !terrain.heights.is_empty());
+        let land = chosen.and_then(|id| Some((id, scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
+        let land = land.filter(|(_, terrain, _)| !terrain.heights.is_empty());
         // Until its heights are read it is asked for in every frame.
-        let same = self.land.as_ref().zip(land).is_some_and(|(own, (terrain, place))| own.is_of(terrain, place));
+        let same = self.land.as_ref().zip(land).is_some_and(|(own, (id, terrain, place))| own.is_of(id, terrain, place));
         if !same && (self.land.is_some() || land.is_some()) {
             return true;
         }
@@ -698,6 +701,7 @@ impl EngineWorkspaceView {
         let Brush { wide: radius, strength, edge, step, .. } = view.brush;
         let brush = terrain::Brush { tool, radius, strength, step, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
         let before = document.source.clone();
+        let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
         match sculpt3d::begin(document, &view.library.root, &view.scene.world, lies, brush, at) {
             Ok(land) => {
                 let on = On::Land(Box::new(land));
@@ -726,6 +730,7 @@ impl EngineWorkspaceView {
             sculpt3d::Places::Ramp { from: at, higher: brush.higher, reach }
         };
         let before = document.source.clone();
+        let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
         match sculpt3d::Placed::begin(document, &view.library.root, &view.scene.world, lies, what) {
             Ok(mut placed) => {
                 placed.show(document, at);
@@ -760,6 +765,7 @@ impl EngineWorkspaceView {
             }
         };
         let before = document.source.clone();
+        let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
         let result = sculpt3d::work(document, &view.library.root, &view.scene.world, &lies, work, before);
         self.result(result.map(|_| ()));
     }

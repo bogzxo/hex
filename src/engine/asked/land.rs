@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::Vec3;
-use horizon::components3d::Terrain3D;
+use horizon::components3d::{Terrain3D, TerrainHeights3D};
 use horizon::terrain::{Form, HeightMap, Reach, Shape};
 use serde::Deserialize;
 
@@ -61,6 +61,7 @@ pub(crate) struct Shaping {
     pub radius: Option<f32>,
     pub amount: Option<f32>,
     pub with: Option<String>,
+    pub layer: Option<String>,
     pub target: Option<String>,
     pub surface: Option<String>,
     pub fit: Option<String>,
@@ -154,6 +155,9 @@ fn flat(at: Vec3) -> String {
 
 /// Changes the land of a document and answers with what was done. `folder` is that of the game.
 pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    if asked.layer.is_some() && !matches!(asked.what, What::Raise | What::Lower | What::Flatten | What::Slope | What::Smooth | What::Terrace | What::Erode | What::Stamp | What::HeightMap) {
+        return Err("The layer field applies to sculpting and height maps.".into());
+    }
     if asked.what == What::AddModels {
         return nature_set::add(folder);
     }
@@ -206,7 +210,15 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     }
     let mut land = Land::find(folder, &mut lent.document, &spots, goes_on)?;
     let before = land.before.clone();
-    let done = match asked.what {
+    let done = (|| {
+        if let Some(choice) = &asked.layer {
+            let rows = sculpt3d::layers::rows(land.document, land.index).ok_or("This terrain has no edit layers.")?;
+            let part = rows.into_iter().find(|row| row.name.eq_ignore_ascii_case(choice) || row.asset.as_ref().is_some_and(|path| path.as_str() == choice))
+                .ok_or_else(|| format!("{} has no edit layer named {choice}.", land.name))?;
+            if !part.is_base && part.asset.is_none() { return Err(format!("The edit layer {choice} needs a heights folder.")); }
+            land.lies = land.lies.clone().edit_layer(part.asset);
+        }
+        match asked.what {
         What::Raise | What::Lower => land.raise(asked, &spots),
         What::Flatten | What::Slope => land.even(asked, &spots),
         What::Smooth => land.smooth(asked, &spots),
@@ -220,7 +232,8 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         What::HeightMap => land.take_map(asked),
         What::Export => land.give_map(asked),
         What::AddModels => unreachable!("it needs no land"),
-    };
+        }
+    })();
     if done.is_err() {
         // A field that was written for this goes too.
         lent.document.cancel_edit(before);
@@ -373,7 +386,7 @@ impl<'a> Land<'a> {
         let world = &view.scene.world;
         let mut lands = Vec::new();
         for (index, _) in &grounds {
-            let lies = view.scene.id_of(*index).and_then(|id| Lies::of(world, world.get::<Terrain3D>(id)?, world.world_matrix(id)?));
+            let lies = view.scene.id_of(*index).and_then(|id| Lies::of(world, id, world.get::<Terrain3D>(id)?, world.world_matrix(id)?));
             let name = document.entities[*index].name.clone();
             match lies {
                 Some(lies) => lands.push((*index, name, lies)),
@@ -442,6 +455,7 @@ impl<'a> Land<'a> {
             return Err("The land is like that already, so nothing was changed.".to_owned());
         }
         self.document.lands.show(&mut self.view.scene.world);
+        TerrainHeights3D::refresh(&mut self.view.scene.world);
         let shown = line.iter().zip(old).filter_map(|(at, old)| Some(format!("{} from {} to {}", flat(*at), metres(old?), metres(self.height(*at)?))));
         let shown: Vec<String> = shown.collect();
         let more = shown.len().saturating_sub(6);
@@ -751,6 +765,28 @@ mod tests {
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
         assert!(!lent.document.dirty());
+    }
+
+    #[test]
+    fn a_named_edit_layer_keeps_the_base_locked_and_undoes_its_own_differences() {
+        let (folder, mut lent) = yard();
+        let source = YARD.replace("size: (128, 128) }", "size: (128, 128), heights: \"terrain/base\", base_locked: true }")
+            .replace("    TerrainLayer3D grass", "    TerrainEditLayer3D crater { heights: \"terrain/crater\", strength: 0.5 },\n    TerrainLayer3D grass");
+        std::fs::write(&lent.document.path, &source).unwrap();
+        lent = Lent::from_file(&lent.document.path).unwrap();
+        let mut request = json!({"do": "lower", "points": [[0, 0]], "radius": 8, "amount": 2});
+        assert!(doing(folder.path(), &mut lent, request.clone()).unwrap_err().contains("base is locked"));
+        assert_eq!(lent.text(), source);
+        request["layer"] = json!("crater");
+        let said = doing(folder.path(), &mut lent, request).unwrap();
+        assert!(said.ends_with("(0, 0) from 0 to -2."), "{said}");
+        let height = |lent: &Lent| lent.document.lands.get("terrain/crater").unwrap().heights.height_at(glam::Vec2::ZERO);
+        assert_eq!(height(&lent), -4.0);
+        assert!(lent.document.lands.get("terrain/base").is_none());
+        lent.document.undo();
+        assert_eq!(height(&lent), 0.0);
+        lent.document.redo();
+        assert_eq!(height(&lent), -4.0);
     }
 
     #[test]

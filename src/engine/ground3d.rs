@@ -140,7 +140,8 @@ pub(super) fn free_path(document: &Document, kept: Kept, ground: &str, root: &Pa
     };
     let numbers = std::iter::once(String::new()).chain((2..).map(|number| format!("_{number}")));
     let mut paths = numbers.map(|number| format!("{folder}/{name}{number}{ending}"));
-    let is_free = |path: &String| !document.source.contains(&**path) && !root.join(path).exists();
+    let is_free = |path: &String| !document.source.contains(&**path) && !root.join(path).exists()
+        && (!matches!(kept, Kept::Land) || document.lands.get(path).is_none() && !document.kept_path_in_history(path));
     paths.find(is_free).unwrap_or_default()
 }
 

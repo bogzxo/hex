@@ -133,7 +133,7 @@ impl Measurer {
         let files = files.into_iter().map(|file| (file.clone(), written(&file))).collect();
         let lands = if world.resources.get::<TerrainHeights3D>().is_some() {
             let shown = world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id));
-            shown.filter_map(|(id, terrain)| Some((view.scene.index_of(id), Lies::of(world, terrain, world.world_matrix(id)?)?))).collect()
+            shown.filter_map(|(id, terrain)| Some((view.scene.index_of(id), Lies::of(world, id, terrain, world.world_matrix(id)?)?))).collect()
         } else {
             vec![]
         };
@@ -422,9 +422,9 @@ impl Viewport3D {
             library.models.borrow_mut().poll(&mut vec![]);
             library.provide(&mut self.scene.world);
             let world = &self.scene.world;
-            let heights = world.resources.get::<TerrainHeights3D>();
-            let flat = world.query::<Terrain3D>().map(|(_, terrain)| &terrain.heights).filter(|path| !path.as_str().is_empty());
-            let flat: Vec<String> = flat.filter(|path| heights.is_none_or(|heights| heights.get(path).is_none())).map(|path| path.as_str().to_owned()).collect();
+            let flat: Vec<String> = world.query::<Terrain3D>()
+                .filter(|(id, terrain)| terrain.area().is_some() && !Terrain3D::has_heights_of(world, *id))
+                .map(|(_, terrain)| terrain.heights.as_str().to_owned()).collect();
             let is_busy = models && (library.models.borrow().is_busy()
                 || library.cooks().lock().is_ok_and(|mut cooks| cooks.building_meshes_pending(world)));
             // What lies on the land is painted in files of their own.

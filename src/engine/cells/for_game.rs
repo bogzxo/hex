@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use glam::{Affine3, Vec2, Vec3, Vec3Swizzles};
 use horizon::assets2d::{EntitySpec, SceneSpec};
 use horizon::assets3d::CookService;
-use horizon::scene3d::streaming::authored::Key;
+use horizon::scene3d::streaming::authored::{Key, terrain_grid};
 use horizon::terrain::Heights;
 use horizon_core::Rect;
 
@@ -51,8 +51,7 @@ impl Planned {
 fn sculpted(above: Option<&EntitySpec>, entity: &EntitySpec, before: &Grids, now: &Grids) -> Option<Rect> {
     let ground = entity.components.iter().find(|component| component.type_name == GROUND)?;
     let field = |wanted: &str| ground.properties.iter().find(|(name, _)| name.eq_ignore_ascii_case(wanted)).map(|(_, value)| value);
-    let name = field("heights")?.as_str()?;
-    let area = before.get(name)?.differs(now.get(name)?);
+    let area = terrain_grid(entity, before)?.differs(terrain_grid(entity, now)?);
     if area.is_empty() {
         return None;
     }
@@ -157,6 +156,26 @@ entity Rock { position: (100, 0, 100), PrototypeBlock3D block {} }
         grids.get_mut("terrain/Land").unwrap().write(horizon::terrain::Area::new(glam::IVec2::splat(30), glam::IVec2::splat(34)), &[3.0; 16]);
         assert_eq!(of(LAND, &grids), [1; 4], "sculpted around (64, 64)");
         assert_eq!(of(LAND, &Grids::new()), [0; 4], "not read yet");
+    }
+
+    #[test]
+    fn sculpting_a_layer_rebuilds_the_cells_under_it() {
+        use horizon::components3d::{AssetPath, TerrainHeights3D};
+        use horizon::scene3d::streaming::authored::height_grids;
+
+        let source = LAND.replace("\"terrain/Land\" } }", "\"terrain/Land\" }, TerrainEditLayer3D crater { heights: \"terrain/Crater\", strength: 0.5 } }");
+        let (planned, _) = planned(&source, "");
+        let mut files = TerrainHeights3D::default();
+        let crater = AssetPath::new("terrain/Crater");
+        let mut delta = Heights::new(2.0);
+        files.sculpt(&AssetPath::new("terrain/Land"), &Heights::new(2.0), None);
+        files.sculpt(&crater, &delta, None);
+        let before = height_grids(&planned.scene, &files);
+        delta.write(horizon::terrain::Area::new(glam::IVec2::splat(30), glam::IVec2::splat(34)), &[-6.0; 16]);
+        files.sculpt(&crater, &delta, None);
+        let now = height_grids(&planned.scene, &files);
+        assert_eq!(planned.sculpted(&before, &now).len(), 1);
+        assert_eq!(levels(&saved(&source, before).changed(&planned, &now)), [1; 4]);
     }
 
     #[test]
