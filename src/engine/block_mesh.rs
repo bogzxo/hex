@@ -3,7 +3,7 @@
 use std::path::{Component, Path};
 
 use glam::Vec3;
-use horizon::build3d::{PolygonMesh, Selection};
+use horizon::build3d::{EditError, PolygonMesh, Selection};
 use sha2::{Digest, Sha256};
 
 use super::document::{self, Document, Write};
@@ -224,7 +224,17 @@ pub(super) fn convert_with(
         } else {
             return Err("Select a block or a floor plan to edit its shape.".into());
         };
-    let mesh = PolygonMesh::from_triangles(&mesh).map_err(|why| why.to_string())?;
+    let mesh = PolygonMesh::from_triangles(&mesh).map_err(|why| {
+        match (source, why) {
+            (PLAN, EditError::Intersection) => {
+                "This floor plan can't be converted to an editable shape because some faces overlap.".into()
+            }
+            (PLAN, EditError::Face) => {
+                "This floor plan can't be converted to an editable shape because some faces don't form flat polygons.".into()
+            }
+            (_, why) => why.to_string(),
+        }
+    })?;
     let file = file_of(mesh)?;
     let source = component(document, index, source).ok_or("Can't find the original shape.")?;
     let materials = format!(
@@ -259,7 +269,49 @@ pub(super) fn convert_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::world3d::DocumentWorld3D;
+    use glam::Vec2;
     use horizon::blockout3d::BlockSpec;
+
+    #[test]
+    fn refusing_a_turned_plan_leaves_the_house_and_scene_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("House.scene.hor");
+        let turn = Vec2::from_angle(17.0_f32.to_radians());
+        let outline = [[0., 0.], [8., 0.], [8., 4.], [5., 4.], [5., 7.], [0., 7.]]
+            .map(|point| turn.rotate(Vec2::from_array(point)))
+            .map(|point| format!("({:.8}, 0, {:.8})", point.x, point.y))
+            .join(", ");
+        let [a, b] = [Vec2::new(3., 0.), Vec2::new(3., 7.)].map(|point| turn.rotate(point));
+        let source = format!(
+            "scene 3d\nentity House {{
+                Path3D outline {{ points: [{outline}], closed: true, corners: sharp }},
+                FloorPlan3D plan {{ height: 3, thickness: 0.2, floors: 2,
+                    roof: gable, roof_pitch: 35deg, roof_overhang: 0.4,
+                    inner_walls: [({:.8}, {:.8}, {:.8}, {:.8})] }},
+                entity Door {{ Opening3D opening {{ wall: 0, along: 2, size: (1, 2), sill: 0, floor: 0 }} }},
+                entity Window {{ Opening3D opening {{ wall: 0, along: 4.5, size: (1, 0.9), sill: 0.8, floor: 0 }} }},
+                entity UpperWindow {{ Opening3D opening {{ wall: 2, along: 1.5, size: (1, 0.9), sill: 0.8, floor: 1 }} }},
+            }}\n",
+            a.x, a.y, b.x, b.y,
+        );
+        std::fs::write(&path, &source).unwrap();
+        let mut document = Document::parse(path.clone(), source.clone()).unwrap();
+        let mut scene = DocumentWorld3D::new(root.path());
+        assert!(scene.read(&document), "{:?}", scene.problems);
+        let house = scene.id_of(0).unwrap();
+        let plan = horizon::components3d::floor_plan(&scene.world, house).unwrap();
+        assert_eq!(plan.openings.len(), 3);
+        assert_eq!(plan.inner_walls.len(), 1);
+
+        assert_eq!(
+            convert(root.path(), &mut document, 0, &scene.world, house).unwrap_err(),
+            "This floor plan can't be converted to an editable shape because some faces overlap."
+        );
+        assert_eq!(document.source, source);
+        assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn painting_a_face_saves_its_slot_and_shape_as_one_undo_step() {
