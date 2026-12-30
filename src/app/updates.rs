@@ -554,7 +554,7 @@ impl HexApp {
             let ended = own.open_installer().and_then(|mut installer| {
                 let _ = teller.send(Opening::Started);
                 let status = installer.wait().map_err(|error| error.to_string())?;
-                if status.success() { Ok(()) } else { Err(format!("the installer exited with {status}")) }
+                if status.success() { Ok(()) } else { Err(status.code().map_or("the installer was ended".to_owned(), |code| format!("the installer exited with code {code}"))) }
             });
             let _ = teller.send(Opening::Ended(ended));
         });
