@@ -154,14 +154,21 @@ pub fn root_of(program: &Path) -> Option<&Path> {
     program.ancestors().skip(1).find(|folder| folder.join("setup").join("state").is_file() || folder.join("versions").is_dir())
 }
 
+/// The folder of the installation that a starter belongs to. On macOS the one in the app lies among the other apps, and there the usual folder
+/// is the only one.
+fn root_of_starter(own: &Path) -> Option<PathBuf> {
+    let is_app = || cfg!(target_os = "macos") && own.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS"));
+    root_of(own).map(Path::to_path_buf).or_else(|| system::usual_root().filter(|_| is_app()))
+}
+
 /// All that a starter does. It gives back the exit code of the program.
 pub fn main(trust: &Trust) -> Result<i32> {
     let own = std::env::current_exe().map_err(|error| Fault::File("this program".into(), error))?;
     if let Some(installer) = earlier::installer_beside(&own) {
         return earlier::start_installer(&own, &installer, &std::env::args_os().skip(1).map(|argument| argument.to_string_lossy().into_owned()).collect::<Vec<_>>());
     }
-    let root = root_of(&own).ok_or_else(|| Fault::NotInstalled(own.clone()))?;
-    let home = Home::new(root)?;
+    let root = root_of_starter(&own).ok_or_else(|| Fault::NotInstalled(own.clone()))?;
+    let home = Home::new(&root)?;
     let starter = own.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
     let is_hex = ["hex", "hexrs"].contains(&starter.to_ascii_lowercase().as_str());
     let is_again = is_hex && std::env::var_os(RESTART).is_some();
@@ -185,7 +192,8 @@ pub fn main(trust: &Trust) -> Result<i32> {
     }
     // HexRS has a window, and nobody waits for one in a terminal. It answers in the terminal only when it was asked something.
     let asks = arguments.first().is_some_and(|first| first.to_string_lossy().starts_with("--"));
-    run(command, &start.program, !is_hex || asks)
+    // The app stays one app on macOS only if it becomes the program.
+    run(command, &start.program, !is_hex || asks || cfg!(target_os = "macos"))
 }
 
 fn wait_until_closed(home: &Home, trust: &Trust) -> Result<()> {

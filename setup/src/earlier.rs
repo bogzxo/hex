@@ -10,7 +10,8 @@
 //! that is in it. That is our starter, which starts the installer beside it.
 //!
 //! On Linux the archives up to 5.1 count as an earlier one too. `install.sh`, or somebody by hand, has put one into a folder, and
-//! `installed_files.txt` in it names every file. This Hex may be installed into the same folder, beside those files.
+//! `installed_files.txt` in it names every file. This Hex may be installed into the same folder, beside those files. On macOS it is the app of a
+//! disk image, which goes into the trash as a whole.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -32,7 +33,11 @@ use crate::system::System;
 pub const RECORD: &str = ".hex-install.json";
 /// What an archive for Linux says about itself, one name on a line.
 pub const ARCHIVE: &str = "installed_files.txt";
-/// The program in an archive.
+/// The app of Hex on macOS.
+pub const APP: &str = "HexRS.app";
+/// What Hex is called in every app of it.
+const IDENTIFIER: &str = "<string>games.horizon.hex</string>";
+/// The program in an archive and in the app of a disk image.
 pub const ARCHIVE_PROGRAM: &str = "hex-ide";
 /// The name of the earlier program.
 pub const PROGRAM: &str = if cfg!(windows) { "Hex.exe" } else { "Hex" };
@@ -92,6 +97,9 @@ pub(crate) struct Earlier {
 impl Earlier {
     /// Reads its record. There is nothing if no earlier Hex is there, or only a portable copy, which nobody installed.
     pub(crate) fn read(root: &Path) -> Result<Option<Self>> {
+        if is_app(root) {
+            return Ok(Some(Self::of_app(root)));
+        }
         let open = |record: &str| -> Result<Option<(PathBuf, Vec<u8>)>> {
             let path = disk::inside(root, &Name::new(record).expect("a good name"))?;
             match disk::read_small(&path, RECORD_MOST) {
@@ -123,18 +131,28 @@ impl Earlier {
         Ok(Self { root: root.into(), record: ARCHIVE, files, written, choices: Choices { desktop_hex: false, ..Choices::default() } })
     }
 
+    /// The app of a disk image, which has everything in it.
+    fn of_app(app: &Path) -> Self {
+        let programs = [ARCHIVE_PROGRAM, "hidl", "horizon-player", "horizon-app"].map(|name| Name::new(format!("Contents/MacOS/{name}")).expect("a good name"));
+        Self { root: app.into(), record: INFO, files: programs.into(), written: SystemTime::now(), choices: Choices { desktop_hex: false, ..Choices::default() } }
+    }
+
     fn is_archive(&self) -> bool {
         self.record == ARCHIVE
     }
 
     /// What it is called in a message.
     fn called(&self) -> &'static str {
-        if self.is_archive() { "The Hex from the archive" } else { "Hex 4" }
+        match self.record {
+            ARCHIVE => "The Hex from the archive",
+            INFO => "The Hex from the disk image",
+            _ => "Hex 4",
+        }
     }
 
     /// Whether one of its programs runs.
     pub(crate) fn runs(&self) -> bool {
-        self.files.iter().filter(|name| name.as_str().ends_with(".exe") || [PROGRAM, "installer/Hex.Installer", ARCHIVE_PROGRAM].contains(&name.as_str())).any(|name| disk::runs(&name.under(&self.root)))
+        self.files.iter().filter(|name| self.record == INFO || name.as_str().ends_with(".exe") || [PROGRAM, "installer/Hex.Installer", ARCHIVE_PROGRAM].contains(&name.as_str())).any(|name| disk::runs(&name.under(&self.root)))
     }
 
     /// Removes it, and says whether nothing of it is left. What stays now is removed the next time, as its record goes last.
@@ -146,6 +164,14 @@ impl Earlier {
         let entries = system.withdraw_earlier(&self.root);
         if let Err(why) = &entries {
             talk.say(Event::Note(&format!("A shortcut or an entry of the earlier Hex couldn't be removed: {why}")));
+        }
+        if self.record == INFO {
+            // In the folder for apps the new one has taken its place by now. Elsewhere it only has to go.
+            let recycled = if is_app(&self.root) { system.recycle(&self.root) } else { Ok(()) };
+            if let Err(why) = &recycled {
+                talk.say(Event::Note(&format!("{} couldn't be moved to the trash: {why}", self.root.display())));
+            }
+            return entries.is_ok() && recycled.is_ok();
         }
         let mut left = self.remove_files(system);
         if !self.is_archive() {
@@ -328,6 +354,19 @@ impl Work<'_> {
         self.enter();
         Ok(Done::Now)
     }
+}
+
+/// What an app says about itself.
+const INFO: &str = "Contents/Info.plist";
+
+/// Whether this app is one of Hex.
+pub(crate) fn has_our_mark(app: &Path) -> bool {
+    disk::read_small(&app.join(INFO), 1 << 20).is_ok_and(|text| String::from_utf8_lossy(&text).contains(IDENTIFIER))
+}
+
+/// Whether this is the app of a disk image, with everything in it.
+pub(crate) fn is_app(app: &Path) -> bool {
+    app.join("Contents/MacOS").join(ARCHIVE_PROGRAM).is_file() && has_our_mark(app)
 }
 
 /// The files of an archive in this folder, by their first part. This Hex can be installed beside them.

@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 mod windows;
 #[cfg(all(windows, not(feature = "testing")))]
 pub use self::windows::Windows;
+#[cfg(unix)]
+mod commands;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use self::macos::Macos;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -126,45 +132,6 @@ fn user_folder() -> Option<PathBuf> {
         "windows" => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
         "macos" => home().map(|home| home.join("Library/Application Support")),
         _ => std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home().map(|home| home.join(".local/share"))),
-    }
-}
-
-/// macOS, where the starters are all there is so far.
-#[cfg(all(target_os = "macos", not(feature = "testing")))]
-pub struct Plain;
-
-#[cfg(all(target_os = "macos", not(feature = "testing")))]
-impl System for Plain {
-    fn free(&self, folder: &Path) -> io::Result<u64> {
-        fs4::available_space(folder)
-    }
-
-    fn recycle(&self, path: &Path) -> Result<(), String> {
-        Err(format!("{} can't be put into the trash yet", path.display()))
-    }
-
-    fn enter(&self, _: &Entries) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn withdraw(&self, _: &Path) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn installed(&self) -> Option<PathBuf> {
-        None
-    }
-
-    fn earlier(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
-
-    fn earlier_endings(&self, _: &Path) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn withdraw_earlier(&self, _: &Path) -> Result<(), String> {
-        Ok(())
     }
 }
 

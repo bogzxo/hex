@@ -1,4 +1,4 @@
-//! The menu entry, the file type `.hor`, the commands in `~/.local/bin` and the trash of the user who runs this. The names are those that
+//! The menu entry, the file type `.hor` and the trash of the user who runs this. The names are those that
 //! `install.sh` has used up to 5.1, so an entry of it is replaced and never there twice.
 
 use std::fs;
@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::commands::{self, gone};
 use super::{Entries, System};
 use crate::earlier;
 
@@ -21,9 +22,6 @@ const TYPE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 "#;
 /// The line in the menu entry that says whose it is.
 const FOLDER: &str = "X-HexRS-Folder=";
-/// The commands, each with the program that `install.sh` has linked it to.
-const COMMANDS: [(&str, &str); 2] = [("hex", earlier::ARCHIVE_PROGRAM), ("hidl", "hidl")];
-
 /// The part of the system that belongs to one user. A test has a folder of its own for it.
 pub struct Linux {
     home: PathBuf,
@@ -69,34 +67,6 @@ impl Linux {
         [self.entry(), self.icon(), self.kind()].iter().map(|path| gone(fs::remove_file(path))).collect()
     }
 
-    /// Links the commands that this folder has. One of the same name that leads somewhere else isn't touched.
-    fn commands(&self, root: &Path, on: bool) -> Result<(), String> {
-        let folder = self.home.join(".local/bin");
-        let mut foreign = Vec::new();
-        for (name, _) in COMMANDS {
-            let (link, program) = (folder.join(name), root.join("bin").join(name));
-            let leads_to = fs::read_link(&link).ok();
-            let is_ours = leads_to.as_ref().is_some_and(|to| to.starts_with(root));
-            let failed = |error: io::Error| format!("{}: {error}", link.display());
-            if on && program.is_file() {
-                if leads_to.as_ref() == Some(&program) {
-                    continue;
-                }
-                if !is_ours && fs::symlink_metadata(&link).is_ok() {
-                    foreign.push(link.display().to_string());
-                    continue;
-                }
-                fs::create_dir_all(&folder).map_err(failed)?;
-                // There is one of the two at every moment.
-                let new = folder.join(format!(".{name}.new"));
-                gone(fs::remove_file(&new)).and_then(|()| std::os::unix::fs::symlink(&program, &new)).and_then(|()| fs::rename(&new, &link)).map_err(failed)?;
-            } else if is_ours && !leads_to.is_some_and(|to| is_archive(root, &to)) {
-                fs::remove_file(&link).map_err(failed)?;
-            }
-        }
-        if foreign.is_empty() { Ok(()) } else { Err(format!("{} belongs to another program and was kept", foreign.join(" and "))) }
-    }
-
     fn write_entry(&self, entries: &Entries) -> io::Result<()> {
         let program = |name: &str| quoted(&entries.root.join(name));
         let types = if entries.files { "text/x-hidl;text/plain;" } else { "text/plain;" };
@@ -139,14 +109,14 @@ impl System for Linux {
 
     fn enter(&self, entries: &Entries) -> Result<(), String> {
         let entry = self.write_entry(entries).map_err(|error| error.to_string());
-        let commands = self.commands(&entries.root, entries.search_path);
+        let commands = commands::link(&self.home, &entries.root, entries.search_path);
         self.refresh();
         entry.and(commands)
     }
 
     fn withdraw(&self, root: &Path) -> Result<(), String> {
         let entry = if self.folder().is_some_and(|folder| folder == root) { self.remove_entry().map_err(|error| error.to_string()) } else { Ok(()) };
-        let commands = self.commands(root, false);
+        let commands = commands::link(&self.home, root, false);
         self.refresh();
         entry.and(commands)
     }
@@ -164,30 +134,12 @@ impl System for Linux {
     }
 
     fn withdraw_earlier(&self, root: &Path) -> Result<(), String> {
-        for (name, _) in COMMANDS {
-            let link = self.home.join(".local/bin").join(name);
-            if fs::read_link(&link).is_ok_and(|to| is_archive(root, &to)) {
-                fs::remove_file(&link).map_err(|error| format!("{}: {error}", link.display()))?;
-            }
-        }
+        commands::unlink_archive(&self.home, root)?;
         if self.is_of_archive(root) {
             self.remove_entry().map_err(|error| error.to_string())?;
         }
         self.refresh();
         Ok(())
-    }
-}
-
-/// Whether a command leads to a program that `install.sh` has put into this folder.
-fn is_archive(root: &Path, to: &Path) -> bool {
-    COMMANDS.iter().any(|(_, program)| to == root.join(program))
-}
-
-/// That something isn't there is fine too.
-fn gone(done: io::Result<()>) -> io::Result<()> {
-    match done {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        other => other,
     }
 }
 
@@ -293,7 +245,7 @@ mod tests {
             let entries = hex(&linux, ".local/opt/hexrs", &["hex", "hidl"]);
             let bin = linux.home.join(".local/bin");
             fs::create_dir_all(&bin).unwrap();
-            for (name, program) in COMMANDS {
+            for (name, program) in commands::COMMANDS {
                 std::os::unix::fs::symlink(entries.root.join(program), bin.join(name)).unwrap();
             }
             write(&linux.entry(), &format!("[Desktop Entry]\nExec=\"{}\" %F\n", entries.root.join("hex-ide").display())).unwrap();
@@ -305,7 +257,7 @@ mod tests {
                 assert_eq!(fs::read_link(bin.join("hex")).unwrap(), entries.root.join("bin/hex"));
             } else {
                 // Without the command the old one works until the old Hex goes.
-                linux.commands(&entries.root, false).unwrap();
+                commands::link(&linux.home, &entries.root, false).unwrap();
                 assert!(bin.join("hex").is_symlink());
                 linux.withdraw_earlier(&entries.root).unwrap();
                 assert!(all(&bin).is_empty() && !linux.entry().exists());
