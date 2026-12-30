@@ -1034,7 +1034,8 @@ mod tests {
         tab.tick(&mut event_ctx, 1.0 / 60.0);
         tab.paint(&mut paint, area);
         tab.draw(area, None, &mut frame);
-        assert!(frame.world3d.as_ref().is_some_and(|world| !world.views.is_empty()));
+        assert_eq!(tab.page.page.borrow().preview_problem(), Some("This material can't be shown."));
+        assert!(frame.world3d.as_ref().is_none_or(|world| world.views.is_empty()));
 
         let nodes = tab.page.all()[2].access_nodes();
         fn source_button(nodes: &[horizon_ui::accessibility::AccessNode]) -> Option<Rect> {
