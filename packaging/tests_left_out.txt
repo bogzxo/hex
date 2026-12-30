@@ -1,1 +1,3 @@
 # Tests that packaging/tests.sh leaves out, one in each line: Linux or Darwin, project, the name or how names begin, and the reason.
+Linux horizon components3d::paths::tests::dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads measures an edit against 8 ms, which a shared machine doesn't hold
+Darwin horizon components3d::paths::tests::dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads measures an edit against 8 ms, which a shared machine doesn't hold
