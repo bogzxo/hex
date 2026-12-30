@@ -1,9 +1,10 @@
 //! `docs`: the guide and the library of the HIDL and the engine that this Hex comes with, looked up by a name, and its skills.
 
-use std::sync::LazyLock;
+use std::{fmt::Write, sync::LazyLock};
 
 use horizon_agent::code;
 use horizon_agent::docs::Docs;
+use hidl_compiler::gameplay::schema::{D2, D3, Member, MemberKind};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -19,7 +20,7 @@ macro_rules! chapters {
 }
 
 static DOCS: LazyLock<Docs> = LazyLock::new(|| {
-    Docs::read(&chapters! {
+    let chapters = chapters! {
         "First script": "guide/1-first-script.md",
         "Types": "guide/2-types.md",
         "Time and files": "guide/3-time-and-files.md",
@@ -36,8 +37,33 @@ static DOCS: LazyLock<Docs> = LazyLock::new(|| {
         "Syntax": "spec/v1/syntax.md",
         "Projects and builds": "spec/v1/build.md",
         "Extensions of Hex": "spec/v1/extensions.md",
-    })
+    };
+    let guide = Docs::read(&chapters);
+    // The written guide may have been generated before a component reached the shipped schema.
+    let mut components = String::new();
+    for component in D2.usable().chain(D3.usable()).filter(|component| guide.find(component.name).is_err()) {
+        let _ = writeln!(components, "\n## `{}`\n\n{}\n", component.name, component.doc);
+        components.push_str("| Field | Type | Default | Description |\n| --- | --- | --- | --- |\n");
+        field_rows(&mut components, "", component.members);
+    }
+    if components.is_empty() {
+        guide
+    } else {
+        let chapters: Vec<_> = chapters.into_iter().chain([("Engine Components", components.as_str())]).collect();
+        Docs::read(&chapters)
+    }
 });
+
+fn field_rows(out: &mut String, prefix: &str, members: &[Member]) {
+    for member in members.iter().filter(|member| member.kind == MemberKind::Field) {
+        let name = format!("{prefix}{}", member.name);
+        let ty = if member.values.is_empty() { member.ty.to_owned() } else { member.values.join(", ") };
+        let _ = writeln!(out, "| `{name}` | `{ty}` | `{}` | {} |", member.default, member.doc.replace('|', "\\|"));
+        if !member.members.is_empty() {
+            field_rows(out, &format!("{name}."), member.members);
+        }
+    }
+}
 
 /// The most characters of an answer to several questions. What has no room in it is named.
 const MOST_SAID: usize = 22_000;
@@ -99,6 +125,27 @@ mod tests {
         assert!(docs(json!({ "skill": "unity" })).is_err());
         let said = docs(json!({ "search": "whole number division int divide rounding" })).expect("something");
         assert!(said.contains("divides an `int` by an `int` into a whole number") && said.len() < 4_000, "{} characters\n{said}", said.len());
+    }
+
+    #[test]
+    fn every_component_in_create_has_agent_docs() {
+        for dimension in ["2d", "3d"] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("Test.scene.hor");
+            std::fs::write(&path, format!("scene {dimension}\n")).unwrap();
+            let mut view = crate::engine::EngineWorkspaceView::new();
+            view.set_workspace_data(Some(folder.path().to_path_buf()), Some(path));
+            let components: Vec<_> = view.creatable_components().collect();
+            let probe = if dimension == "3d" { "AudioArea3D" } else { "Sprite2D" };
+            assert!(components.iter().any(|name| name == probe), "the {dimension} Create menu was opened");
+            for component in components {
+                assert!(docs(json!({ "name": component })).is_ok(), "no docs for {component}");
+            }
+        }
+        let area = docs(json!({ "name": "AudioArea3D" })).unwrap();
+        for field in ["fade", "sound", "reverb", "size", "preset", "decay"] {
+            assert!(area.contains(field), "{field} is missing in {area}");
+        }
     }
 
     #[test]

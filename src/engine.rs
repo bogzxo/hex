@@ -2224,18 +2224,14 @@ impl EngineWorkspaceView {
         let Some(doc) = &mut self.document else {
             return;
         };
-        let result = doc.create(
-            parent,
-            kind.unwrap_or(if reference.is_some() {
-                "Instance"
-            } else {
-                "Entity"
-            }),
-            kind.map(|kind| (kind, &*fields)),
-            position,
-            reference,
-        );
+        let under = doc.place_for(parent);
+        let name = doc.free_name(under, kind.unwrap_or(if reference.is_some() { "Instance" } else { "Entity" }));
+        let result = doc.create(parent, &name, kind.map(|kind| (kind, &*fields)), position, reference);
+        let added = result.is_ok().then(|| doc.entities.iter().position(|node| node.parent == under && node.name == name)).flatten();
         self.result(result);
+        if added.is_some() {
+            self.select(added);
+        }
     }
 
     fn activate(&mut self, hit: Hit, point: Vec2, bounds: Rect, ctx: &mut EventCtx, time: f64) {

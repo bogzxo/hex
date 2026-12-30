@@ -2399,6 +2399,7 @@ impl EngineWorkspaceView {
         let Some(document) = &mut self.document else { return };
         let fields = preset.fields();
         let before = document.source.clone();
+        let mut added = None;
         let result = if let Some(index) = selected.filter(|index| document.entities[*index].component(path3d::PATH).is_some()) {
             let fields: Vec<_> = fields.iter().map(|(field, value)| (*field, value.as_str())).collect();
             (|| {
@@ -2411,8 +2412,13 @@ impl EngineWorkspaceView {
         } else {
             let path = matches!(preset, super::ways::TubePreset::Pipe).then(|| "corners: sharp".to_owned()).into_iter().collect();
             let fields = fields.into_iter().map(|(field, value)| format!("{field}: {value}")).collect();
-            let name = document.free_name(document.root_of_prefab(), preset.name());
-            document.preview_with(&name, at, None, &[(path3d::PATH, path), (super::ways::TUBE, fields)])
+            let under = document.place_for(None);
+            let name = document.free_name(under, preset.name());
+            let result = document.preview_with(&name, at, None, &[(path3d::PATH, path), (super::ways::TUBE, fields)]);
+            if result.is_ok() {
+                added = document.entities.iter().position(|node| node.parent == under && node.name == name);
+            }
+            result
         };
         if result.is_ok() {
             document.finish_edit(before);
@@ -2420,6 +2426,9 @@ impl EngineWorkspaceView {
             document.cancel_edit(before);
         }
         self.result(result);
+        if added.is_some() {
+            self.select(added);
+        }
     }
 
     /// A cut works on the block that is its parent, so it goes into the chosen one, through its wall and down to its
@@ -2750,7 +2759,7 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_area() || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
+        if self.end_area(keep) || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -4099,6 +4108,9 @@ mod tests {
         let mut view = view();
         for (_, hit) in view.block_menu() {
             let Hit::Create(Some(name)) = hit else { continue };
+            if name.starts_with("Tube: ") {
+                view.select(None);
+            }
             assert!(name == PLAYER || view.create_blocks(&name), "{name}");
         }
         let document = view.document.as_ref().unwrap();
