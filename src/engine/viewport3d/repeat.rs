@@ -286,6 +286,8 @@ impl EngineWorkspaceView {
             Part::Grip => {}
             part if view.copies.is_none() && view.scattering.is_some() => self.press_scatter(part),
             part if view.copies.is_none() && view.breaking.is_some() => self.press_break(part),
+            part if view.copies.is_none() && view.shape_edit.as_ref().is_some_and(super::shape_edit::ShapeEdit::visible) => self.press_shape(part),
+            part if view.copies.is_none() && view.plan.is_some() => self.press_plan(part),
             part if view.copies.is_none() => self.press_way(part),
             Part::Press(CANCEL) => _ = self.end_array(false),
             Part::Press(APPLY) => _ = self.end_array(true),
@@ -303,6 +305,12 @@ impl EngineWorkspaceView {
         let Some(view) = self.view3d.get_mut() else { return };
         if view.copies.is_none() && view.scattering.is_none() && view.breaking.is_some() {
             return self.slide_break(which, x);
+        }
+        if view.copies.is_none() && view.scattering.is_none() && view.shape_edit.as_ref().is_some_and(super::shape_edit::ShapeEdit::visible) {
+            return self.slide_shape(which, x);
+        }
+        if view.copies.is_none() && view.scattering.is_none() && view.plan.is_some() {
+            return self.slide_plan(which, x);
         }
         let is_way = view.copies.is_none() && view.scattering.is_none();
         let Some(copies) = &mut view.copies else {

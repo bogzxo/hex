@@ -724,3 +724,20 @@ mod tests {
         assert_eq!(pick(Tool::Hand, &eye, &stand, AREA.center()), None);
     }
 }
+
+/// The outline edge nearest the pointer, in logical pixels.
+pub(super) fn edge_at(
+    sight: &CameraSight,
+    corners: &[u32],
+    point_of: impl Fn(u32) -> Vec3,
+    pointer: Vec2,
+    reach: f32,
+) -> Option<(u32, u32)> {
+    corners.iter().zip(corners.iter().cycle().skip(1)).filter_map(|(&a, &b)| {
+        let p = sight.on_screen(point_of(a))?;
+        let q = sight.on_screen(point_of(b))?;
+        let t = ((pointer - p).dot(q - p) / p.distance_squared(q).max(1e-8)).clamp(0.0, 1.0);
+        let distance = pointer.distance_squared(p.lerp(q, t));
+        (distance <= reach * reach).then_some(((a, b), distance))
+    }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(edge, _)| edge)
+}

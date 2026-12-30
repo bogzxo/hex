@@ -19,7 +19,7 @@ pub(super) const PATH: &str = "Path3D";
 /// The components that are as wide as the path beside them.
 const WIDE: &[&str] = &["River3D", ways::ROAD];
 /// The components that are nothing without a path beside them.
-const ALONG: &[&str] = &["River3D", ways::ROAD, ways::FENCE];
+const ALONG: &[&str] = &["River3D", ways::ROAD, ways::FENCE, super::floor_plan::PLAN];
 
 /// How far away the ground may be that a point is pulled over, in metres.
 const FAR: f32 = 1_000.0;
@@ -362,11 +362,24 @@ impl EngineWorkspaceView {
 
     /// Takes hold of a handle of the path that is chosen, if one is under the pointer.
     pub(super) fn grab_path(&mut self, point: Vec2, area: Rect) -> bool {
-        let Some((index, path)) = self.chosen_path() else { return false };
+        let plan = self.view3d.get_mut().as_ref().and_then(|view| view.plan.as_ref()).is_some_and(|panel| panel.handles());
+        let chosen = if plan {
+            self.document.as_ref().zip(self.selected()).and_then(|(document, index)| {
+                Some((index, Path::of(document, index)?))
+            })
+        } else {
+            self.chosen_path()
+        };
+        let Some((index, path)) = chosen else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
         let Some(held) = path.pick(&view.stage.sight(area), point) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: path, before, revision, says: String::new() });
+        if document.entities[index].component(super::floor_plan::PLAN).is_some()
+            && let Some(id) = view.scene.id_of(index)
+        {
+            horizon::components3d::preview_plan(&mut view.scene.world, id);
+        }
         true
     }
 
@@ -383,11 +396,19 @@ impl EngineWorkspaceView {
         let ray = sight.ray(point);
         let physics = view.scene.world.resources.get::<Physics3D>();
         let ground = physics.and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point);
-        let how = How { ray, ground, grid: view.grid.filter(|_| !free), other };
-        let Some((path, says)) = bend.from.pulled(bend.held, how, &sight) else { return true };
+        let floor_plan = document.entities[bend.index].component(super::floor_plan::PLAN).is_some();
+        let how = How {
+            ray, ground: ground.filter(|_| !floor_plan), grid: view.grid.filter(|_| !free), other: other && !floor_plan,
+        };
+        let Some((mut path, says)) = bend.from.pulled(bend.held, how, &sight) else { return true };
+        if floor_plan {
+            for point in &mut path.path.points { point.y = 0.0; }
+        }
         // From the text it began with, so that a point that was gone for a moment is there again.
         document.cancel_edit(bend.before.clone());
-        let result = path.write(&bend.from, document, bend.index);
+        let result = path.write(&bend.from, document, bend.index).and_then(|_| {
+            if floor_plan { remap_plan_openings(document, bend.index, bend, &path) } else { Ok(()) }
+        });
         (bend.says, bend.revision) = (says, document.revision());
         self.hover = Some(point);
         self.result(result);
@@ -396,11 +417,40 @@ impl EngineWorkspaceView {
 
     /// Lets go of the path. The whole drag is one step of undo, or nothing if it is not kept. `false` when there was none.
     pub(super) fn end_bend(&mut self, keep: bool) -> bool {
-        let Some(bend) = self.view3d.get_mut().as_mut().and_then(|view| view.bend.take()) else { return false };
+        let Some(view) = self.view3d.get_mut().as_mut() else { return false };
+        let Some(bend) = view.bend.take() else { return false };
+        horizon::components3d::end_building_preview(&mut view.scene.world);
         if let Some(document) = self.document.as_mut().filter(|document| document.revision() == bend.revision) {
             if keep { document.finish_edit(bend.before) } else { document.cancel_edit(bend.before) }
         }
         true
+    }
+}
+
+fn remap_plan_openings(document: &mut Document, index: usize, old: &Bend, new: &Path) -> Result<(), String> {
+    let before = &old.from.path.points;
+    let after = &new.path.points;
+    let count = before.len();
+    let missing = i32::MAX as u32;
+    match old.held {
+        Held::Point(at) if after.len() < count => {
+            let previous = (at + count - 1) % count;
+            super::floor_plan::remap_openings(document, index, i32::MAX as usize, |wall, distance| {
+                let wall = wall as usize;
+                if wall == at || wall == previous { (missing, distance) }
+                else { ((wall - usize::from(wall > at)) as u32, distance) }
+            })
+        }
+        Held::Between(at) if after.len() > count => {
+            let edge = before[(at + 1) % count] - before[at];
+            let split = (after[at + 1] - before[at]).dot(edge.normalize_or_zero()).clamp(0.0, edge.length());
+            super::floor_plan::remap_openings(document, index, i32::MAX as usize, |wall, distance| {
+                let wall = wall as usize;
+                if wall == at && distance > split { ((at + 1) as u32, distance - split) }
+                else { ((wall + usize::from(wall > at)) as u32, distance) }
+            })
+        }
+        _ => Ok(()),
     }
 }
 

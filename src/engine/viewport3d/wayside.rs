@@ -214,7 +214,7 @@ impl EngineWorkspaceView {
     fn chosen_way(&self) -> Option<usize> {
         let (document, index) = (self.document.as_ref()?, self.selected()?);
         let node = document.entities.get(index)?;
-        let is_way = node.component(path3d::PATH).is_some() && node.component("River3D").is_none();
+        let is_way = node.component(path3d::PATH).is_some() && node.component("River3D").is_none() && node.component("FloorPlan3D").is_none();
         (is_way && self.chosen().len() == 1 && document.is_3d() && !self.running && !node.locked(&document.source)).then_some(index)
     }
 

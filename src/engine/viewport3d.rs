@@ -6,9 +6,11 @@ mod breaking;
 mod ground;
 pub(super) mod measure;
 mod over;
+mod plan;
 mod repeat;
 pub(super) mod scatter;
 mod scattering;
+mod shape_edit;
 mod wayside;
 pub(super) mod surface;
 mod tool_panel;
@@ -478,6 +480,8 @@ enum Hold {
     SlideTool(u8),
     /// Moves that panel, which was so far from the pointer.
     MoveTool(Vec2),
+    Plan,
+    ShapeEdit,
     /// Paints grass.
     Brush,
     /// A marker that is being put down, which turns to the pointer.
@@ -641,6 +645,8 @@ pub(super) struct Viewport3D {
     /// The group that is chosen, if it is one that was scattered.
     scattering: Option<scattering::Scattering>,
     wayside: Option<wayside::Wayside>,
+    pub(super) plan: Option<plan::PlanPanel>,
+    shape_edit: Option<shape_edit::ShapeEdit>,
     breaking: Option<breaking::Breaking>,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
@@ -772,6 +778,8 @@ impl Viewport3D {
             copies: None,
             scattering: None,
             wayside: None,
+            plan: None,
+            shape_edit: None,
             breaking: None,
             baking: None,
             tool_stands: tool_panel::Stands::default(),
@@ -989,6 +997,7 @@ impl Viewport3D {
         }
         // Nothing ticks here, so somebody has to say when the fences follow their paths and the ground.
         show_path_geometry(&mut self.scene.world);
+        horizon::components3d::show_buildings(&mut self.scene.world);
         let waits_for_fences = show_path_meshes(&mut self.scene.world);
         // The strands come from a file, which may be another one at any time.
         if self.scene.world.query::<Hair3D>().next().is_some() {
@@ -1458,7 +1467,7 @@ impl Viewport3D {
 
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
-        self.dragged.is_some() || self.bend.is_some()
+        self.dragged.is_some() || self.bend.is_some() || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit, _)))
     }
 
     /// Something other than the camera is held from here on.
@@ -1838,6 +1847,8 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
+        self.follow_shape();
+        self.follow_plan();
         self.follow_way();
         match self.follow_break(dt) {
             Some(0.0) => {
@@ -2085,7 +2096,8 @@ impl EngineWorkspaceView {
         let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
         let tubes = super::ways::TubePreset::ALL.into_iter().map(|preset| makes("Tube", preset.name()));
         everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes)
-            .chain([super::heading("Path Tubes")]).chain(tubes).collect()
+            .chain([super::heading("Path Tubes")]).chain(tubes)
+            .chain([super::heading("Buildings"), makes("Building", "Floor Plan")]).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2095,6 +2107,18 @@ impl EngineWorkspaceView {
             return true;
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
+        if what == "Building" && name == "Floor Plan" {
+            let at = self.new_spot(false).at;
+            let Some(document) = &mut self.document else { return true };
+            let names = super::floor_plan::outline_fields(&super::floor_plan::rectangle());
+            let result = document.create_with("House", at, None, &[("Path3D", names), (super::floor_plan::PLAN, vec![])]);
+            if result.is_ok() {
+                if let Some(index) = document.entities.len().checked_sub(1) { self.select(index); }
+                self.follow_plan();
+            }
+            self.result(result);
+            return true;
+        }
         if what == "Tube" {
             let Some(preset) = super::ways::TubePreset::ALL.into_iter().find(|preset| preset.name() == name) else { return false };
             self.create_tube(preset);
@@ -2551,6 +2575,8 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
+        self.end_plan(keep);
+        self.end_shape(keep);
         if self.end_area() || self.end_stroke(keep) || self.end_bend(keep) {
             return;
         }
@@ -2689,6 +2715,22 @@ impl EngineWorkspaceView {
                     return true;
                 }
                 let placing = bare && free && !alt && !self.space && p.button == MouseButton::Left && self.places_marks();
+                let editing_plan = bare && free && !alt && !self.space && p.button == MouseButton::Left && !placing;
+                if editing_plan && self.begin_shape(p.position, area) {
+                    if self.view3d.get_mut().as_ref().is_some_and(|view| matches!(view.hold, Some((Hold::ShapeEdit, _)))) {
+                        ctx.capture();
+                    }
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
+                if editing_plan && self.begin_plan(p.position, area, true) {
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
                 let grabbed = bare
                     && free
                     && !placing
@@ -2696,6 +2738,15 @@ impl EngineWorkspaceView {
                     && p.button == MouseButton::Left
                     && !self.space
                     && self.grab_3d(p.position, area, alt && shift);
+                if editing_plan && !grabbed && self.begin_plan(p.position, area, false) {
+                    if self.view3d.get_mut().as_ref().is_some_and(|view| matches!(view.hold, Some((Hold::Plan, _)))) {
+                        ctx.capture();
+                    }
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
                 let painting = bare
                     && free
                     && !grabbed
@@ -2785,6 +2836,8 @@ impl EngineWorkspaceView {
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
                     Hold::MoveTool(from) => view.tool_stands.away = p.position + from,
+                    Hold::Plan => self.drag_plan(p.position, area, event.modifiers.primary(), None),
+                    Hold::ShapeEdit => self.drag_shape(p.position, area, event.modifiers.primary(), None),
                     Hold::Frame(_) => {}
                     Hold::Mark => {
                         let ray = view.stage.ray(p.position, area);
@@ -2814,6 +2867,8 @@ impl EngineWorkspaceView {
                 }
                 self.let_mark_go(p.phase == Phase::Up);
                 self.end_way(p.phase == Phase::Up);
+                self.end_plan(p.phase == Phase::Up);
+                self.end_shape(p.phase == Phase::Up);
                 self.end_break(p.phase == Phase::Up);
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
@@ -2827,6 +2882,16 @@ impl EngineWorkspaceView {
                 }
                 let scene = &view.scene;
                 view.stage.event_in(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing
+            }
+            InputEvent::Key { key, down: true, .. }
+                if let Some((hold @ (Hold::Plan | Hold::ShapeEdit), at)) = self.view3d.get_mut().as_ref().and_then(|view| view.hold)
+                    && !event.modifiers.primary() && (figure(*key).is_some() || *key == Key::Backspace) =>
+            {
+                let key = figure(*key).or(Some('\u{8}'));
+                if matches!(hold, Hold::Plan) { self.drag_plan(at, area, false, key); }
+                else { self.drag_shape(at, area, false, key); }
+                ctx.redraw();
+                true
             }
             InputEvent::Key { key, down: true, .. } if self.mark_key(*key, event.modifiers.primary(), open) => true,
             InputEvent::Key { key, down, .. } => {

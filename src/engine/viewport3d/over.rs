@@ -233,6 +233,10 @@ impl EngineWorkspaceView {
             over.shapes.push(gizmos3d::edges(cut, theme));
         }
         self.lay_handles(over, theme, view, sight);
+        if let (Some(document), Some(index)) = (&self.document, self.selected()) {
+            for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
+            for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
+        }
         over.notices.extend(notice(view));
         self.lay_brush(over, theme, view, sight, rows, pointer);
         if let (Some(open), Some(document)) = (&view.scattering, &self.document) {
@@ -284,7 +288,12 @@ impl EngineWorkspaceView {
         if let Some(at) = corner {
             over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(theme.accent));
         }
-        if let Some((_, path)) = self.chosen_path() {
+        let path = match &view.plan {
+            Some(panel) if panel.handles() => super::super::path3d::Path::of(document, index),
+            Some(_) => None,
+            None => self.chosen_path().map(|(_, path)| path),
+        };
+        if let Some(path) = path {
             for shape in path.shapes(theme) {
                 over.shapes.push(shape);
             }

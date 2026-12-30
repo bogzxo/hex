@@ -330,7 +330,7 @@ impl Viewport3D {
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
         let scattered = || self.scattering.as_ref().map(Scattering::lines);
         let breaking = || self.breaking.as_ref().map(super::breaking::Breaking::lines);
-        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.wayside.as_ref().map(Wayside::lines))
+        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.shape_edit.as_ref().filter(|edit| edit.visible()).map(super::shape_edit::ShapeEdit::lines)).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(Wayside::lines))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -345,6 +345,10 @@ impl Viewport3D {
             scattering.tracks = tracks;
         } else if let Some(breaking) = &mut self.breaking {
             breaking.tracks = tracks;
+        } else if let Some(edit) = self.shape_edit.as_mut().filter(|edit| edit.visible()) {
+            edit.tracks = tracks;
+        } else if let Some(plan) = &mut self.plan {
+            plan.tracks = tracks;
         } else if let Some(wayside) = &mut self.wayside {
             wayside.tracks = tracks;
         }
