@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use super::HexApp;
 use super::shell::{NoticeAction, NoticeSeverity, WorkspaceMode};
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::editor::write_atomic;
+use crate::editor::write_atomic_if;
 use crate::hidl_project::values::{Change, Help, Place, Trouble, file, in_short};
 use crate::settings::SettingsPanelTab;
 
@@ -91,8 +91,7 @@ impl HexApp {
         }
         self.engine_code_to_front();
         self.subwindows_open_settings(SettingsPanelTab::Preferences);
-        self.project_page.shown = None;
-        self.project_page_look();
+        self.project_page_look(true);
         if let Some(panel) = self.settings_window() {
             panel.open_project(place);
         }
@@ -103,12 +102,15 @@ impl HexApp {
     }
 
     /// Shows what the file says now, if that is something else than before.
-    fn project_page_look(&mut self) {
+    fn project_page_look(&mut self, refresh: bool) {
         self.project_page.look_due = Some(Instant::now() + LOOK_EVERY);
+        if self.settings_window().is_some_and(|panel| panel.has_project_changes()) {
+            return;
+        }
         let Some(path) = self.project_page_file() else { return };
         let text = fs::read_to_string(&path).ok();
         let now = Some((path, text));
-        if self.project_page.shown == now {
+        if !refresh && self.project_page.shown == now {
             return;
         }
         let trouble = now.as_ref().and_then(|(_, text)| file::trouble(text.as_deref()?));
@@ -125,7 +127,7 @@ impl HexApp {
         self.engine_publish_values_changed();
     }
 
-    /// Once a frame, before the interface goes on, so that the settings draw what is new in the same frame.
+    /// Looks at the file after the settings panel has handed over the changes from this frame.
     pub(super) fn project_page_tick(&mut self) {
         let is_open = self.subwindows_settings_is_open();
         if !is_open && self.project_page.said.is_none() {
@@ -139,13 +141,24 @@ impl HexApp {
             }
         }
         if self.project_page.look_due.is_none_or(|due| Instant::now() >= due) {
-            self.project_page_look();
+            self.project_page_look(false);
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn project_page_look_is_due(&mut self) {
+        self.project_page.look_due = Some(Instant::now() - LOOK_EVERY);
     }
 
     /// Writes what was changed on the page.
     pub(super) fn project_page_change(&mut self, changes: &[Change]) {
-        if let Err(why) = self.project_page_write(|text| Ok((file::put(text, changes)?, String::new())))
+        let result = if self.project_page.shown.as_ref().is_some_and(|(path, _)| self.project_page_file().as_ref() != Some(path)) {
+            self.project_page_look(true);
+            Err("another project was opened before these settings could be saved".into())
+        } else {
+            self.project_page_write(|text| Ok((file::put(text, changes)?, String::new())))
+        };
+        if let Err(why) = result
             && let Some(panel) = self.settings_window()
         {
             panel.say_project_stays(&why);
@@ -153,24 +166,17 @@ impl HexApp {
     }
 
     /// Puts a change into the file as it is now. What is open and not saved is never written over.
-    fn project_page_write(&mut self, change: impl FnOnce(&str) -> Result<(String, String), String>) -> Result<String, String> {
+    fn project_page_write(&mut self, change: impl Fn(&str) -> Result<(String, String), String>) -> Result<String, String> {
         let path = self.project_page_file().ok_or("no folder is open")?;
         let is_unsaved = self.with_editor(|editor| editor.tabs().iter().any(|tab| tab.is_dirty() && tab.path() == Some(&path)));
         self.mount_active_editor();
         let written = if is_unsaved {
             Err("it has unsaved changes. Save it first".to_owned())
         } else {
-            fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|text| {
-                let (new, said) = change(&text)?;
-                if new != text {
-                    write_atomic(&path, new.as_bytes()).map_err(|error| error.to_string())?;
-                }
-                Ok(said)
-            })
+            write_project(&path, change)
         };
         // Also after a mistake, for the page shows the value that was meant.
-        self.project_page.shown = None;
-        self.project_page_look();
+        self.project_page_look(true);
         written
     }
 
@@ -238,8 +244,40 @@ impl HexApp {
     }
 }
 
+/// Rebases the requested fields when another writer changes the file while the replacement is prepared.
+fn write_project(path: &Path, change: impl Fn(&str) -> Result<(String, String), String>) -> Result<String, String> {
+    for _ in 0..3 {
+        let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let (new, said) = change(&text)?;
+        if new == text || write_atomic_if(path, new.as_bytes(), |target| {
+            Ok(fs::read(target)? == text.as_bytes())
+        }).map_err(|error| error.to_string())? {
+            return Ok(said);
+        }
+    }
+    Err("another program kept changing the file. Try again".into())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_write_reapplies_the_field_after_an_outside_write() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("project.hor");
+        let original = "project { typing: checked }\n";
+        let outside = "project { typing: checked, tags: [player] }\n";
+        std::fs::write(&path, original).unwrap();
+        let first = std::cell::Cell::new(true);
+        super::write_project(&path, |text| {
+            if first.replace(false) {
+                assert_eq!(text, original);
+                std::fs::write(&path, outside).unwrap();
+            }
+            Ok((text.replace("checked", "strict"), String::new()))
+        }).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), outside.replace("checked", "strict"));
+    }
+
     use super::*;
     use crate::app::args::LaunchOptions;
     use crate::app::shortcut_tests::app;

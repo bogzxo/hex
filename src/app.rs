@@ -3760,10 +3760,6 @@ impl HexApp {
         }
         self.forget_press(c.input);
         self.shell_drag_engine_out(c.input);
-        if self.startup_frames >= 2 && self.module_enabled(crate::modules::ModuleId::Hidl) {
-            let _slow = SlowRender::scope("the page of the project", "follow");
-            self.project_page_tick();
-        }
         {
             let _slow = SlowRender::scope("the interface of Hex", "take what was pressed");
             c.update_ui(&mut self.ui, dt);
@@ -3805,6 +3801,9 @@ impl HexApp {
         timed("a question", "follow", || self.ask_tick());
         timed("the value under the pointer", "show", || self.data_tip_poll());
         timed("the settings", "follow", || self.preferences_tick(dt));
+        if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
+            timed("the page of the project", "follow", || self.project_page_tick());
+        }
         if after_first_frame {
             self.sync_modules_from_settings();
         }

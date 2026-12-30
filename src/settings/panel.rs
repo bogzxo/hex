@@ -213,6 +213,10 @@ impl SettingsPanel {
         }
     }
 
+    pub fn has_project_changes(&self) -> bool {
+        self.project_file.borrow().has_changes()
+    }
+
     /// `project.hor` couldn't be changed, and why.
     pub fn say_project_stays(&mut self, why: &str) {
         self.project_file.borrow_mut().refuse(format!("Can't change project.hor: {why}"));

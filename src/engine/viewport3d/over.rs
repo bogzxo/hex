@@ -635,6 +635,27 @@ mod tests {
     }
 
     #[test]
+    fn the_quality_plate_accepts_a_click_while_the_scene_is_loading() {
+        let mut shown = shown();
+        let quality = shown.area(|hit| *hit == Hit::View3D(Chip::Qualities));
+        // There is no GPU in Shown, so another draw still has no rendered scene.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        settings(&shown);
+        {
+            let mut held = shown.view().view3d.borrow_mut();
+            let view = held.as_deref_mut().unwrap();
+            assert!(view.stage.shows_loading(&view.path), "the loading screen is up");
+        }
+        shown.frame();
+        shown.send(InputEvent::moved(quality.center()));
+        shown.click(quality.center());
+        assert!(matches!(shown.view().popup, Some(Popup::Qualities)));
+        let mut held = shown.view().view3d.borrow_mut();
+        let view = held.as_deref_mut().unwrap();
+        assert!(view.stage.shows_loading(&view.path), "the menu opened during loading");
+    }
+
+    #[test]
     fn a_viewport_is_drawn_with_a_quality_of_its_own() {
         let mut shown = shown();
         let before = shown.source();

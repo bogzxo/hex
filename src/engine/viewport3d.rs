@@ -1820,16 +1820,18 @@ impl EngineWorkspaceView {
         view.stage.paint_in(ctx, area);
         view.navigation.set_ink(ctx.theme.info());
         view.tool_warning = ctx.theme.warning();
-        // Nothing of the scene belongs over its loading screen.
-        if view.stage.shows_loading(&view.path) {
-            return;
-        }
         let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
         let (tools, more_tools) = self.tools_3d(view, &snap, ctx.font, area.width);
         view.more_tools = more_tools;
         let (looks, more_looks) = self.looks_3d(view, ctx.font, area.width);
         view.more_looks = more_looks;
         let plates = Plates::new(ctx.font, area, &tools, &looks);
+        // The viewport's controls stay available while the scene is on its way.
+        if view.stage.shows_loading(&view.path) {
+            view.panels.clear();
+            self.paint_plates(ctx, &plates, hits);
+            return;
+        }
         plates.cover(hits);
         view.top = plates.below - area.y;
         let status = view.scene.isolation_counts().map(|(shown, total)| format!("Isolated: {shown} of {total} entities"));
