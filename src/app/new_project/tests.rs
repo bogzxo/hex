@@ -285,7 +285,7 @@ fn only_types_that_were_tried_are_there() {
 /// Whoever finds a sample in a menu, a command or the installer comes to New Project, and it has to be there.
 #[test]
 fn new_project_offers_every_sample_that_hex_names() {
-    use crate::hidl_project::samples::{SAMPLES, find_sample_by_command, listed};
+    use crate::hidl_project::samples::{SAMPLES, find_sample_by_command};
 
     let shown = projects::table().shown();
     let commands = HexApp::engine_commands();
@@ -294,24 +294,24 @@ fn new_project_offers_every_sample_that_hex_names() {
     let modules: serde_json::Value = serde_json::from_str(include_str!("../../../packaging/modules.json")).expect("the list of the release");
     let modules: Vec<_> = modules["modules"].as_array().expect("its modules").iter().filter_map(|module| module["id"].as_str()).collect();
     let by_module = SAMPLES.iter().filter(|sample| modules.contains(&sample.module_id));
-    let named: Vec<_> = listed().chain(by_command).chain(by_module).map(|sample| sample.slug).collect();
-    assert!(named.contains(&"forest") && named.contains(&"super_solstice"), "{named:?}");
+    let named: Vec<_> = SAMPLES.iter().chain(by_command).chain(by_module).map(|sample| sample.slug).collect();
+    assert!(named.contains(&"forest") && named.contains(&"super_solstice") && named.contains(&"bistro"), "{named:?}");
     for slug in named {
         assert!(shown.find("hidl", slug).is_some(), "New Project hides {slug}: its `proven` in table.json is empty");
     }
 }
 
-/// The entry of the Bistro sample is in Hex before its module exists.
+/// The large sample has a command even before its module can be downloaded.
 #[test]
-fn a_sample_that_no_list_names_is_nowhere() {
+fn bistro_has_a_command_before_its_module_is_available() {
     let mut desk = Desk::new("no-list");
     desk.app().new_project_state.shows_all = false;
     assert!(!is_installed("bistro") && projects::table().shown().find("hidl", "bistro").is_some());
     assert!(desk.app().new_project_table().find("hidl", "bistro").is_none());
-    assert!(!HexApp::engine_commands().iter().any(|command| command.id == "sample.open_bistro"));
+    assert!(HexApp::engine_commands().iter().any(|command| command.id == "sample.open_bistro"));
     let app = desk.app();
     let offered = crate::menus::palette_commands(&app.shell_menu_state(), &app.shell_menu_keys());
-    assert!(!offered.iter().any(|command| command.label.contains("Bistro")));
+    assert!(offered.iter().any(|command| command.label.contains("Bistro")));
 }
 
 /// Its size stands beside the button, and creating the project asks the installer for the module first.

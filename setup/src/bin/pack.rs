@@ -6,13 +6,16 @@ use std::path::PathBuf;
 use hexrs_setup::keys;
 use hexrs_setup::list::PLATFORM;
 use hexrs_setup::names::Name;
-use hexrs_setup::release::{Order, RELEASES, finish, list, published};
+use hexrs_setup::release::{Order, RELEASES, check_credits, finish, list, published};
 
 const HELP: &str = "\
 hexrs-pack list --plan packaging/modules.json --changes CHANGELOG.md --version 5.0.0 --date 2027-01-03
            --files FOLDER [--files FOLDER]... --kept FOLDER --to FOLDER [--platform linux-x64] [--level 19] [--trial yes]
     packs the files and writes the list, which then has to be signed. A trial has its downloads beside the list.
     Each system has folders of its own for --kept and --to
+
+hexrs-pack credits --files FOLDER
+    checks the asset credits in one unpacked module
 
 hexrs-pack sign --to FOLDER --kept FOLDER --keys FOLDER [--name spare]
     looks for private keys in everything that was packed and signs the list. A release for the public takes only a key that is
@@ -64,6 +67,11 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let name = all("--name").pop().unwrap_or(keys::NAMES[0]);
     match what.as_str() {
+        "credits" => {
+            let folder = path("--files")?;
+            check_credits(&folder)?;
+            println!("The credits in {} cover its files", folder.display());
+        }
         "list" => {
             let is_trial = !all("--trial").is_empty();
             let platform = all("--platform").pop().unwrap_or(PLATFORM);

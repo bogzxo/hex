@@ -68,6 +68,7 @@ struct Part {
     always: bool,
     #[serde(default)]
     restart: bool,
+    credits: Option<Name>,
     files: Vec<Wanted>,
 }
 
@@ -142,7 +143,7 @@ pub(crate) fn refused<T>(why: impl Into<String>) -> io::Result<T> {
 }
 
 /// Says which file it was.
-fn at<T>(path: &Path, result: io::Result<T>) -> io::Result<T> {
+pub(crate) fn at<T>(path: &Path, result: io::Result<T>) -> io::Result<T> {
     result.map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
@@ -173,6 +174,7 @@ pub fn list(order: &Order) -> io::Result<List> {
     let plan: Plan = serde_json::from_str(&at(&order.plan, fs::read_to_string(&order.plan))?)?;
     let plan = plan.on(&order.platform)?;
     let mut modules = Vec::new();
+    let mut credit_files = Vec::new();
     let mut taken = HashSet::new();
     for part in plan.modules {
         let mut items = Vec::new();
@@ -184,8 +186,20 @@ pub fn list(order: &Order) -> io::Result<List> {
                 items.push(item);
             }
         }
-        let Part { id, name, about, needs, always, restart, .. } = part;
+        let Part { id, name, about, needs, always, restart, credits, .. } = part;
+        credit_files.push(credits);
         modules.push((Module { id, name, about, needs, always, restart, files: vec![] }, items));
+    }
+    if credit_files.iter().any(Option::is_some) {
+        let notice = modules.iter().flat_map(|(_, items)| items).find(|item| {
+            !item.top && item.name.as_str() == "THIRD_PARTY.md"
+        }).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "THIRD_PARTY.md is needed for module credits"))?;
+        let notices = at(&notice.from, fs::read_to_string(&notice.from))?;
+        for ((_, items), credits) in modules.iter().zip(credit_files) {
+            if let Some(credits) = credits {
+                crate::credits::check(&credits, items, Some(&notices))?;
+            }
+        }
     }
     if order.platform == WINDOWS {
         has_compiler(&modules)?;
@@ -285,9 +299,24 @@ fn find(wanted: &Wanted, folders: &[PathBuf], is_windows: bool) -> io::Result<Ve
         return refused(format!("{} is in none of the folders", wanted.from));
     };
     let to = wanted.to.as_ref().unwrap_or(&wanted.from);
+    items_at(from, to, wanted.top, is_windows)
+}
+
+/// Checks the credits of a single unpacked module before it is staged for a release.
+pub fn check_credits(folder: &Path) -> io::Result<()> {
+    if !folder.is_dir() {
+        return refused(format!("{} isn't a module folder", folder.display()));
+    }
+    let root = Name::new("module").or_else(refused)?;
+    let credits = Name::new(format!("{root}/{}", crate::credits::CREDITS)).or_else(refused)?;
+    let items = items_at(folder.to_path_buf(), &root, false, cfg!(windows))?;
+    crate::credits::check(&credits, &items, None)
+}
+
+fn items_at(from: PathBuf, to: &Name, top: bool, is_windows: bool) -> io::Result<Vec<Item>> {
     let item = |name: Name, from: PathBuf| -> io::Result<Item> {
         let run = if is_windows { name.key().ends_with(".exe") } else { is_program(&from)? };
-        Ok(Item { run, name, from, top: wanted.top })
+        Ok(Item { run, name, from, top })
     };
     if from.is_file() {
         return Ok(vec![item(to.clone(), from)?]);
@@ -325,7 +354,7 @@ fn is_program(path: &Path) -> io::Result<bool> {
     Ok(start.starts_with(b"#!") || start == *b"\x7fELF" || start == [0xcf, 0xfa, 0xed, 0xfe])
 }
 
-fn is_day(text: &str) -> bool {
+pub(crate) fn is_day(text: &str) -> bool {
     let parts: Vec<_> = text.split('-').map(|part| (part.len(), part.parse::<u32>().unwrap_or(0))).collect();
     matches!(parts[..], [(4, 2026..), (2, 1..=12), (2, 1..=31)])
 }
@@ -480,13 +509,24 @@ mod tests {
     }
 
     /// The files that are the same on every system.
-    const PLAIN: [&str; 10] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor"];
+    const PLAIN: [&str; 11] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor", "bistro/project.hor"];
+
+    fn module_credits(build: &Path) {
+        let name = "packaging/credits/bistro.json";
+        write(build, name);
+        let credits = serde_json::json!({
+            "about": "Sample release test",
+            "works": [{ "name": "Project", "files": ["project.hor"], "by": "Hex", "license": "CC0-1.0", "ours": true }],
+        });
+        fs::write(build.join(name), serde_json::to_vec(&credits).unwrap()).unwrap();
+    }
 
     /// A small file for each that a build makes.
     fn build(folder: &Path) -> PathBuf {
         let build = folder.join("build");
         let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil"];
         files.iter().chain(&PLAIN).for_each(|name| write(&build, name));
+        module_credits(&build);
         build
     }
 
@@ -508,6 +548,7 @@ mod tests {
                 write(&build, "HexRS.app/Contents/Info.plist");
             }
             PLAIN.iter().for_each(|name| write(&build, name));
+            module_credits(&build);
             let order = |kept: &str, to: &str, platform: &str, version: &str| Order {
                 platform: platform.into(),
                 plan: Path::new(PACKAGING).join("modules.json"),
@@ -522,7 +563,8 @@ mod tests {
             };
             let to = format!("{platform}-to");
             let made = list(&order(&format!("{platform}-kept"), &to, platform, "5.2.0")).unwrap();
-            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 7));
+            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 8));
+            check_sample_modules(&made);
             assert!(place(&to).join(format!("hexrs-files-{platform}.json")).is_file());
             let mut programs: Vec<_> = made.modules.iter().flat_map(|module| &module.files).filter(|entry| entry.run).map(|entry| entry.kept().to_string()).collect();
             programs.sort();
@@ -556,7 +598,8 @@ mod tests {
         };
         fs::write(folder.path().join("changes.md"), "## HexRS 5.0.2\n### New\n- Three.\n## HexRS 5.0.1\n### New\n- Two.\n## HexRS 5.0\n### New\n- One.\n").unwrap();
         let first = list(&order("5.0.0", "a")).unwrap();
-        assert_eq!((first.serial, first.modules.len()), (1, 7));
+        assert_eq!((first.serial, first.modules.len()), (1, 8));
+        check_sample_modules(&first);
         assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published(WINDOWS)).is_file());
         assert!(list(&order("5.0.0", "b")).unwrap_err().to_string().contains("there already"));
         assert!(list(&order("5.0.1", "a")).unwrap_err().to_string().contains("isn't empty"));
@@ -570,6 +613,13 @@ mod tests {
         write(&build, "dxcompiler.dll");
         fs::remove_file(build.join("horizon-app.exe")).unwrap();
         assert!(list(&order("5.0.2", "c")).unwrap_err().to_string().contains("horizon-app.exe is in none"));
+    }
+
+    fn check_sample_modules(list: &List) {
+        let module = list.modules.iter().find(|module| module.id == "bistro").unwrap();
+        assert!(!module.always && module.needs.iter().any(|need| need == "engine"));
+        let files = ["samples/bistro/project.hor", "samples/bistro/credits.json", "samples/bistro/LICENSE"];
+        assert!(files.iter().all(|name| module.files.iter().any(|file| !file.top && file.name.as_str() == *name)));
     }
 
     /// A file that the plan doesn't name is missing from an installation without anybody being told, as the skills once were.

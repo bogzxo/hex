@@ -18,6 +18,7 @@ cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs
 
    - `<kept>` stores files from previous versions to generate delta updates from the last two releases, so back it up safely.
    - Repeat with `--platform macos-arm64` and `--platform linux-x64`. Each system needs its own `--kept` and `--to`, and as its first `--files` the unpacked `HexRS-<version>-<system>-files.tar` from steps 11 and 13. The other `--files` are the same. `modules.json` names programs as on Windows, and `hexrs-pack` drops `.exe` for the other systems.
+   - An extra file root supplies `bistro/project.hor`. The plan adds the Bistro credits and MIT notice from this repository. `hexrs-pack credits --files FOLDER` checks an unpacked module's credits before staging. The release checks the credits against `THIRD_PARTY.md`.
 6. Sign each manifest: `hexrs-pack sign --to publish --kept <kept> --keys <keys>` (scans packed artifacts for private keys or passwords first; public releases must use a key embedded in the installer, never a test key).
 7. Build the installers: `hexrs-pack finish --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe` (verifies signatures and downloads identically to the installer). For the other systems pass their `hexrs-setup-window` and no `--starter`:
    - Linux: `HexRS-<version>-linux-x64.tar.gz` with the installer, `HexRS-<version>-offline-linux-x64`, `HexRS-Setup-linux-x64`, and the version file `hexrs-linux-x64.json`.

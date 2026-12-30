@@ -13,6 +13,8 @@
 compile_error!("the feature testing takes keys and orders from the environment and is never for a release");
 
 pub mod cli;
+#[cfg(feature = "make")]
+mod credits;
 mod disk;
 pub mod earlier;
 pub mod fault;
