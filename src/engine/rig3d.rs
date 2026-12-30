@@ -29,6 +29,7 @@ mod desk;
 #[allow(dead_code)]
 mod hair;
 mod humanoid;
+mod material_tab;
 mod motion;
 mod outfit;
 mod page;

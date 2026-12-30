@@ -1,4 +1,4 @@
-//! The thumbnails of the garments, each in its fabric. One thread makes them, those that were asked
+//! The thumbnails of the garments, each in its fabric, and of the materials, each on a ball. One thread makes them, those that were asked
 //! for last first, and keeps them for the next time. What looks different now shows its old one until the new one is there.
 
 use std::cell::RefCell;
@@ -22,6 +22,7 @@ use super::super::thumbs::{self, Shot};
 enum MadeOf {
     /// What counts of a garment, and what its fabric is like.
     Garment(Box<GarmentFile>, Option<Arc<Material3D>>),
+    Ball(Arc<Material3D>),
     /// It has to be made again.
     Old,
 }
@@ -60,10 +61,11 @@ fn as_seen(model: AssetPath, fabric: AssetPath) -> GarmentFile {
 }
 
 /// Under which name a thumbnail is kept. Another material gives another one, so that one step back finds the one before.
-fn name_of(root: &Path, of: &MadeOf) -> PathBuf {
+fn name_of(root: &Path, name: &str, of: &MadeOf) -> PathBuf {
     let mut hash = DefaultHasher::new();
     let (file, looks) = match of {
         MadeOf::Garment(garment, fabric) => (garment.model.file().to_owned(), format!("{fabric:?}")),
+        MadeOf::Ball(material) => (name.to_owned(), format!("{material:?}")),
         MadeOf::Old => Default::default(),
     };
     looks.hash(&mut hash);
@@ -72,14 +74,15 @@ fn name_of(root: &Path, of: &MadeOf) -> PathBuf {
     name.into()
 }
 
-fn make(root: &Path, store: &ThumbnailStore, (_, of, materials): &Wanted) -> Result<Image, String> {
-    let name = name_of(root, of);
+fn make(root: &Path, store: &ThumbnailStore, (name, of, materials): &Wanted) -> Result<Image, String> {
+    let name = name_of(root, name, of);
     if let Some((image, _)) = store.get(&name) {
         return Ok(image);
     }
     let draw = || {
         let (scene, files) = match of {
             MadeOf::Garment(garment, _) => ThumbnailScene::of_garment(thumbs::LARGE, root, garment, materials)?,
+            MadeOf::Ball(material) => ThumbnailScene::of_material(thumbs::LARGE, root, material)?,
             MadeOf::Old => return Err("the file changed".to_owned()),
         };
         Ok((scene.draw().ok_or("the model has no surface")?, files))
@@ -99,6 +102,11 @@ impl Shots {
     pub fn garment(&self, garment: &AssetPath, file: &GarmentFile, materials: &Arc<Materials3D>) -> Shown {
         let seen = as_seen(file.model.clone(), file.fabric.clone());
         self.of(garment.as_str(), MadeOf::Garment(Box::new(seen), materials.get(&file.fabric).cloned()), materials)
+    }
+
+    /// The same for a material. `name` is its file, or what else there is only one of.
+    pub fn ball(&self, name: &str, material: &Arc<Material3D>, materials: &Arc<Materials3D>) -> Shown {
+        self.of(name, MadeOf::Ball(material.clone()), materials)
     }
 
     fn of(&self, name: &str, of: MadeOf, materials: &Arc<Materials3D>) -> Shown {

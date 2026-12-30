@@ -20,6 +20,7 @@ const TINT: &str = "tint";
 const DENIER: &str = "denier";
 /// How worn it is.
 const WEARS: &str = "wear amount";
+const EDIT: &str = "edit material";
 pub(super) const COVERS: &str = "covers";
 /// Before the name of a part of the body.
 const SUPPORT: &str = "support ";
@@ -126,10 +127,13 @@ impl Outfit {
     fn fabric_rows(&self, garment: &AssetPath, file: &GarmentFile, known: &GarmentFile, blocks: &mut Vec<Block>) {
         const NONE: &str = "From the model";
         let mut names = vec![NONE.to_owned()];
-        names.extend(self.material_texts.keys().map(|path| short(path.as_str(), MATERIALS).to_owned()));
-        let chosen = self.material_texts.keys().position(|path| *path == file.fabric).map_or(0, |at| at + 1);
+        names.extend(self.now.materials.keys().map(|path| short(path.as_str(), MATERIALS).to_owned()));
+        let chosen = self.now.materials.keys().position(|path| *path == file.fabric).map_or(0, |at| at + 1);
         let before = Some(short(known.fabric.as_str(), MATERIALS)).filter(|name| !name.is_empty()).unwrap_or(NONE);
         blocks.push(row(PageRow::new(FABRIC, "Material", Holds::Choice { names, chosen }), known.fabric != file.fabric, before));
+        let why = if chosen == 0 { "Choose a material first" } else { "" };
+        let edit = Tool::new(EDIT, "Edit Material").with_variant(Variant::Secondary).off_because(why);
+        blocks.push(Block::Tools(vec![edit.with_tip("Color, maps, weave and wear of the material")]));
         let Some(worn) = self.now.worn.iter().find(|own| own.garment == *garment) else { return };
         let tint = Holds::Color { color: worn.tint, usual: String::new(), has_opacity: false, offers: vec![], title: "Tint".to_owned() };
         blocks.push(row(PageRow::new(TINT, "Tint", tint).tipped("Multiplies the color of the fabric. Belongs to the entity, not to the garment file."), worn.tint != Color::WHITE, "white"));
@@ -175,6 +179,7 @@ impl Outfit {
         match of {
             DetailsEvent::Pressed(id) if id == WEAR => self.toggle(&garment),
             DetailsEvent::Pressed(id) if id == COVERS => self.find_covers(&garment),
+            DetailsEvent::Pressed(id) if id == EDIT => self.edit_fabric(&garment),
             DetailsEvent::Pressed(id) => {
                 if let Some(id) = id.strip_prefix(RESET) {
                     self.reset(&garment, id);
@@ -191,7 +196,7 @@ impl Outfit {
                 }
             }
             DetailsEvent::Chose(id, at) if id == FABRIC => {
-                let fabric = at.checked_sub(1).and_then(|at| self.material_texts.keys().nth(at)).cloned().unwrap_or_default();
+                let fabric = at.checked_sub(1).and_then(|at| self.now.materials.keys().nth(at)).cloned().unwrap_or_default();
                 self.change(&garment, FABRIC, |file| file.fabric = fabric);
             }
             DetailsEvent::Typed(id, text) if id == BONE => self.change(&garment, BONE, |file| file.bone = text.trim().to_owned()),

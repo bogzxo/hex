@@ -130,7 +130,8 @@ pub(super) fn choices(component: &str, name: &str) -> Option<&'static [&'static 
     })?
 }
 
-fn written(value: &Value, kind: PropertyKind) -> String {
+/// A value as a file has it.
+pub(super) fn written(value: &Value, kind: PropertyKind) -> String {
     match value {
         Value::Null => "null".into(),
         Value::Bool(on) => on.to_string(),

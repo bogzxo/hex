@@ -18,7 +18,7 @@ use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Color;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::controls::Tool;
-use horizon_ui::lists::{CardSource, CarriedCard, LineSign, LineSource, LineTool, ListLine, Taken};
+use horizon_ui::lists::{CardSource, CarriedCard, Landing, LineSign, LineSource, LineTool, ListLine, Taken};
 use horizon_ui::look::files::kind_of;
 use horizon_ui::look::parts::Variant;
 use horizon_ui::look::Icon;
@@ -27,8 +27,9 @@ use horizon_ui::theme::Tone;
 use horizon_ui::view::{Cards, Field, Parts, Rows, Said};
 
 use super::super::clips::write_beside;
-use super::super::material3d::file::{ENDING as MATERIALS, Texts, read};
+use super::super::material3d::file::{ENDING as MATERIALS, Texts, name_of};
 use super::super::material3d::shots::{Shots, Shown};
+use super::super::material3d::{Bench, Done, User};
 use super::super::project_names::{Index, Looks};
 use super::super::thumbs::kept;
 use super::page::{PageModel, Side};
@@ -61,6 +62,7 @@ const MOST_STEPS: usize = 200;
 struct State {
     files: BTreeMap<AssetPath, Rc<GarmentFile>>,
     worn: Vec<Garment3D>,
+    materials: Texts,
 }
 
 #[derive(Default)]
@@ -71,8 +73,9 @@ pub(super) struct Outfit {
     /// The garment that is compared with the body on a thread.
     finds: Option<(AssetPath, Receiver<Result<BodyZones, String>>)>,
     looks: Option<Looks>,
-    material_texts: Texts,
-    materials: Arc<Materials3D>,
+    /// What edits the materials, and the garment that it was opened from while it is in front.
+    bench: Bench,
+    edits: Option<AssetPath>,
     /// The garments that can't be read, each with what is wrong.
     wrong: Vec<(String, String)>,
     now: State,
@@ -150,7 +153,8 @@ const MENU_RESET: u32 = 3;
 impl Outfit {
     pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
         let shots = Rc::new(Shots::new(root.clone(), kept()));
-        Self { root, body: Some((cooks, body)), shots: Some(shots), ..Self::default() }
+        let bench = Bench::new(root.clone(), shots.clone());
+        Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
     }
 
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
@@ -217,7 +221,7 @@ impl Outfit {
 
     /// The material file that a garment has.
     fn fabric(&self, file: &GarmentFile) -> Option<&Arc<Material3D>> {
-        self.materials.get(&file.fabric)
+        self.bench.materials(false).get(&file.fabric)
     }
 
     /// `outer · leather`
@@ -227,7 +231,7 @@ impl Outfit {
     }
 
     fn shot(&self, garment: &AssetPath, file: &GarmentFile) -> Shown {
-        self.shots.as_ref().map_or_else(Shown::default, |shots| shots.garment(garment, file, &self.materials))
+        self.shots.as_ref().map_or_else(Shown::default, |shots| shots.garment(garment, file, self.bench.materials(false)))
     }
 
     fn lines(&self) -> Vec<ListLine> {
@@ -403,7 +407,67 @@ impl Outfit {
             })
             .collect();
         stands.sort_by(|a, b| (a.file.slot, &a.name).cmp(&(b.file.slot, &b.name)));
-        Rc::new(Shelf { stands, shots: self.shots.clone(), materials: self.materials.clone() })
+        Rc::new(Shelf { stands, shots: self.shots.clone(), materials: self.bench.materials(false).clone() })
+    }
+}
+
+/// The material of a garment, edited in the place of the page.
+impl Outfit {
+    fn edit_fabric(&mut self, garment: &AssetPath) {
+        let Some(fabric) = self.now.files.get(garment).map(|file| file.fabric.clone()).filter(|fabric| self.now.materials.contains_key(fabric)) else { return };
+        self.bench.choose(fabric);
+        (self.edits, self.about) = (Some(garment.clone()), None);
+        self.changed();
+    }
+
+    /// The garments that have the material in front.
+    fn users(&self) -> Vec<(&AssetPath, &GarmentFile)> {
+        let of = self.bench.chosen();
+        self.now.files.iter().filter(|(_, file)| of == Some(&file.fabric)).map(|(path, file)| (path, &**file)).collect()
+    }
+
+    fn build_material(&self, side: Side, parts: &mut Parts<'_>) {
+        let now = &self.now.materials;
+        match side {
+            Side::Left => {
+                let user = |(path, file): (&AssetPath, &GarmentFile)| {
+                    let worn = if self.is_worn(path) { " \u{b7} worn" } else { "" };
+                    User { name: spoken(path), says: format!("{}{worn}", file.slot.name()), shot: self.shot(path, file).shot }
+                };
+                let users: Vec<_> = self.users().into_iter().map(user).collect();
+                let uses = |material: &AssetPath| self.now.files.values().filter(|file| file.fabric == *material).count();
+                self.bench.build_family(now, &users, uses, parts);
+            }
+            Side::Cards => self.bench.build_wear(parts),
+            Side::Right => self.bench.build_values(now, parts),
+        }
+    }
+
+    /// Takes what came of something in the panels of the material.
+    fn material_done(&mut self, before: State, done: Done) {
+        let is_other = before.materials != self.now.materials;
+        let about = |of: &Self, word: String| of.bench.chosen().map(|material| (material.clone(), word));
+        match done {
+            Done::Changed(word) if is_other => {
+                let about = word.and_then(|word| about(self, word));
+                self.keep(before, about);
+            }
+            // The next change is a step of its own.
+            Done::Changed(_) => self.about = None,
+            Done::Made(material) => {
+                self.keep(before, None);
+                // A variant is made for the garment that somebody came from.
+                if let Some(file) = self.edits.as_ref().and_then(|garment| self.now.files.get_mut(garment)) {
+                    Rc::make_mut(file).fabric = material;
+                }
+            }
+            Done::Shows(user) => {
+                self.chosen = self.users().get(user).map(|(path, _)| (*path).clone());
+                self.edits = None;
+                self.changed();
+            }
+            Done::Looked => self.changed(),
+        }
     }
 }
 
@@ -418,6 +482,9 @@ fn capital(word: &str) -> String {
 
 impl PageModel for Outfit {
     fn build(&self, side: Side, parts: &mut Parts<'_>) {
+        if self.edits.is_some() {
+            return self.build_material(side, parts);
+        }
         match side {
             Side::Left => self.build_worn(parts),
             Side::Cards => self.build_shelf(parts),
@@ -433,6 +500,9 @@ impl PageModel for Outfit {
     }
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
+        if self.edits.is_some() {
+            return self.bench.tip(&self.now.materials, list, line);
+        }
         if list == CARDS {
             return CardSource::tip(&*self.shelf(), line);
         }
@@ -441,6 +511,11 @@ impl PageModel for Outfit {
     }
 
     fn heard(&mut self, _: Side, part: &'static str, said: Said) {
+        if self.edits.is_some() {
+            let before = self.now.clone();
+            let done = self.bench.heard(&mut self.now.materials, part, said);
+            return self.material_done(before, done);
+        }
         match said {
             Said::Typed(text) => {
                 self.search = text;
@@ -481,7 +556,7 @@ impl PageModel for Outfit {
 
     fn menu(&self, list: &'static str, line: usize) -> MenuEntries<u32> {
         let mut menu = MenuEntries::new();
-        let garment = self.at(list, line);
+        let garment = self.at(list, line).filter(|_| self.edits.is_none());
         if let Some(garment) = &garment {
             let is_worn = self.is_worn(garment);
             menu.add(if is_worn { "Take Off" } else { "Wear" }, MENU_WEAR);
@@ -515,7 +590,26 @@ impl PageModel for Outfit {
     }
 
     fn carries(&self, list: &'static str, line: usize) -> Option<String> {
+        if self.edits.is_some() {
+            return self.bench.carries(list, line);
+        }
         self.at(list, line).filter(|_| list == CARDS).map(|garment| spoken(&garment))
+    }
+
+    fn lands(&self, list: &'static str, over: Option<(usize, f32)>) -> Option<Landing> {
+        self.edits.as_ref().and_then(|_| self.bench.lands(list, over))
+    }
+
+    fn back(&self) -> Option<&'static str> {
+        self.edits.as_ref().map(|_| "Outfit")
+    }
+
+    fn go_back(&mut self) {
+        if let Some(garment) = self.edits.take() {
+            self.chosen = Some(garment);
+            self.about = None;
+            self.changed();
+        }
     }
 
     fn held(&self) -> Option<CarriedCard> {
@@ -562,8 +656,15 @@ impl PageModel for Outfit {
         if !is_clicked {
             return;
         }
-        self.chosen = self.over.clone();
-        self.changed();
+        match (self.over.clone(), self.edits.is_some()) {
+            (Some(garment), true) => self.edit_fabric(&garment),
+            // The material stays open, what is beside the clothes isn't about it.
+            (None, true) => {}
+            (over, false) => {
+                self.chosen = over;
+                self.changed();
+            }
+        }
     }
 
     fn note(&self) -> Option<String> {
@@ -571,6 +672,18 @@ impl PageModel for Outfit {
     }
 
     fn key(&mut self, key: Key, held: Modifiers) -> bool {
+        if self.edits.is_some() {
+            match key {
+                Key::Escape => self.go_back(),
+                Key::Delete if held == Modifiers::default() => {
+                    let before = self.now.clone();
+                    let done = self.bench.remove_effect(&mut self.now.materials);
+                    self.material_done(before, done);
+                }
+                _ => return false,
+            }
+            return true;
+        }
         let Some(garment) = self.chosen.clone().filter(|garment| self.is_worn(garment)) else { return false };
         match key {
             Key::Delete if held == Modifiers::default() => self.toggle(&garment),
@@ -581,6 +694,7 @@ impl PageModel for Outfit {
     }
 
     fn files_changed(&mut self, files: &[PathBuf]) {
+        self.bench.files_changed(files);
         let is_model = |file: &PathBuf| {
             let end = file.extension().and_then(|end| end.to_str()).unwrap_or_default().to_ascii_lowercase();
             matches!(&*end, "glb" | "gltf" | "bin" | "obj" | "png" | "jpg" | "jpeg")
@@ -611,11 +725,11 @@ impl PageModel for Outfit {
         }
         self.looks = Some(names.looks.clone());
         self.revision += 1;
-        if self.material_texts != materials {
-            self.materials = read(&materials).0;
-            self.material_texts = materials;
+        let is_known = self.bench.knows(&materials);
+        if !is_known {
+            self.bench.learn(materials, &mut self.now.materials);
         }
-        if files == self.saved {
+        if is_known && files == self.saved {
             return;
         }
         // What was changed here and isn't saved stays, and is still known by what the file had before. If that is something else now, it
@@ -664,7 +778,7 @@ impl PageModel for Outfit {
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool) {
         if is_in_front {
             // As they are here, which no file says yet.
-            self.materials.as_ref().clone().provide(world);
+            Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
             let files = if self.shows_saved { &self.saved } else { &self.now.files };
             Garments3D::new(files.iter().map(|(path, file)| (path.clone(), (**file).clone()))).provide(world);
         }
@@ -693,7 +807,9 @@ impl PageModel for Outfit {
         if self.shots.as_ref().is_some_and(|shots| shots.poll()) {
             self.revision += 1;
         }
-        let draws = self.shots.as_ref().is_some_and(|shots| shots.is_busy());
+        let (has_images, finds_images) = self.bench.poll();
+        self.revision += u64::from(has_images);
+        let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy());
         let Some((garment, answer)) = self.finds.take() else { return draws };
         match answer.try_recv() {
             Err(TryRecvError::Empty) => self.finds = Some((garment, answer)),
@@ -707,16 +823,24 @@ impl PageModel for Outfit {
         if let Some(said) = &self.said {
             return said.clone();
         }
+        if self.edits.is_some() {
+            let count = self.bench.unsaved(&self.now.materials).len();
+            return (if count == 0 { "No changes".to_owned() } else { format!("{} changed", counted(count, "material")) }, false);
+        }
         let count = counted(self.now.files.len(), "garment");
         (format!("{count}, {} worn", self.now.worn.len()), false)
     }
 
     fn title(&self) -> String {
+        if let Some((garment, material)) = self.edits.as_ref().zip(self.bench.chosen()) {
+            return format!("{}, opened from {}", name_of(material), spoken(garment));
+        }
         self.chosen.as_ref().map(|path| path.as_str().rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default()
     }
 
     fn unsaved(&self) -> Vec<PathBuf> {
-        self.changes().map(|path| self.root.join(path.as_str())).collect()
+        let garments = self.changes().map(|path| self.root.join(path.as_str()));
+        garments.chain(self.bench.unsaved(&self.now.materials)).collect()
     }
 
     fn steps(&self) -> [bool; 2] {
@@ -727,6 +851,16 @@ impl PageModel for Outfit {
         let (from, to) = if redo { (&mut self.forth, &mut self.back) } else { (&mut self.back, &mut self.forth) };
         let Some(state) = from.pop() else { return };
         let before = std::mem::replace(&mut self.now, state);
+        if before.materials != self.now.materials {
+            self.bench.read_again(&self.now.materials);
+            // The variant that was in front is gone, and what the garment has now takes its place.
+            if self.bench.chosen().is_none() {
+                match self.edits.as_ref().and_then(|garment| self.now.files.get(garment)).filter(|file| self.now.materials.contains_key(&file.fabric)) {
+                    Some(file) => self.bench.choose(file.fabric.clone()),
+                    None => self.edits = None,
+                }
+            }
+        }
         to.push(before);
         self.about = None;
         self.changed();
@@ -740,7 +874,7 @@ impl PageModel for Outfit {
             self.write(path)?;
         }
         self.asks = clash;
-        let count = changes.len();
+        let count = changes.len() + self.bench.save(&self.now.materials)?;
         if count > 0 {
             self.changed();
             self.about = None;
@@ -750,10 +884,15 @@ impl PageModel for Outfit {
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
-        self.asks.drain(..).map(|path| self.root.join(path.as_str())).collect()
+        let garments: Vec<_> = std::mem::take(&mut self.asks).iter().map(|path| self.root.join(path.as_str())).collect();
+        garments.into_iter().chain(self.bench.asks()).collect()
     }
 
     fn keep_mine(&mut self, file: &Path) -> Result<(), String> {
+        if let Some(material) = self.bench.material_in(&self.now.materials, file) {
+            self.changed();
+            return self.bench.keep_mine(&self.now.materials, &material);
+        }
         let path = self.garment_in(file)?;
         self.write(&path)?;
         self.changed();
@@ -761,6 +900,10 @@ impl PageModel for Outfit {
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
+        if let Some(material) = self.bench.material_in(&self.now.materials, file) {
+            self.step(None);
+            return self.bench.take_other(&mut self.now.materials, &material);
+        }
         let path = self.garment_in(file)?;
         let text = std::fs::read_to_string(file).map_err(|why| format!("Can't read {}: {why}", path.as_str()))?;
         let other = Rc::new(GarmentFile::read(&text).map_err(|why| format!("{}: {why}", path.as_str()))?);
@@ -771,7 +914,10 @@ impl PageModel for Outfit {
     }
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
-        let text = self.now.files[&self.garment_in(file)?].write()?;
+        let text = match self.bench.material_in(&self.now.materials, file) {
+            Some(material) => self.now.materials[&material].to_string(),
+            None => self.now.files[&self.garment_in(file)?].write()?,
+        };
         crate::editor::write_note(target, text.as_bytes()).map_err(|why| format!("Can't write {}: {}", target.display(), std::io::Error::from(why)))?;
         self.take_other(file)
     }
@@ -956,23 +1102,58 @@ mod tests {
         assert!(own.now.worn.is_empty(), "a menu beside the garments does nothing");
     }
 
-    /// A figure wearing a linen shirt.
+    /// A shirt of linen, which is in front as the material of it.
     fn sewn() -> Outfit {
         let mut own = outfit(&[]);
         let text = "let garment = { slot: \"top\", model: \"clothes/shirt.glb\", fabric: \"materials/linen.material.hor\" };";
         own.now.files.insert(path("shirt"), Rc::new(GarmentFile::read(text).unwrap()));
         own.saved = own.now.files.clone();
         let linen = (AssetPath::new("materials/linen.material.hor"), Rc::from("material Linen {\n    roughness: 0.8,\n}\n"));
-        own.material_texts = Texts::from([linen]);
-        own.materials = read(&own.material_texts).0;
+        own.bench.learn(Texts::from([linen]), &mut own.now.materials);
         own.toggle(&path("shirt"));
         own.chosen = Some(path("shirt"));
+        own.edit_fabric(&path("shirt"));
         own
+    }
+
+    #[test]
+    fn a_material_and_the_garments_have_the_same_steps_back() {
+        let mut own = sewn();
+        assert_eq!((own.back(), own.title().as_str()), (Some("Outfit"), "linen, opened from Shirt"));
+        let of_linen = |own: &Outfit| own.fabric(&own.now.files[&path("shirt")]).unwrap().roughness;
+        for value in [0.7, 0.6, 0.5] {
+            own.heard(Side::Right, "material", Said::Details(DetailsEvent::Number("roughness".into(), value)));
+        }
+        assert_eq!((of_linen(&own), own.steps(), own.back.len()), (0.5, [true, false], 2));
+        assert_eq!(own.unsaved(), [PathBuf::from("materials/linen.material.hor")]);
+        assert!(own.key(Key::Escape, Modifiers::default()) && own.back().is_none());
+        assert_eq!(own.chosen, Some(path("shirt")));
+        own.wants(DetailsEvent::Number("support chest".into(), 0.4));
+        assert_eq!(own.unsaved().len(), 2);
+        own.history(false);
+        own.history(false);
+        assert_eq!(of_linen(&own), 0.8);
+        assert!(!own.is_changed() && own.is_worn(&path("shirt")));
+        own.history(true);
+        assert_eq!(of_linen(&own), 0.5);
+    }
+
+    #[test]
+    fn a_variant_that_is_made_from_a_garment_becomes_its_fabric_in_one_step() {
+        let mut own = sewn();
+        own.heard(Side::Left, "makes", Said::Pressed("new".into()));
+        own.heard(Side::Left, "name", Said::Typed("linen_red".into()));
+        own.heard(Side::Left, "name", Said::Entered);
+        assert_eq!(own.now.files[&path("shirt")].fabric.as_str(), "materials/linen_red.material.hor");
+        assert_eq!((own.unsaved().len(), own.users().len()), (2, 1));
+        own.history(false);
+        assert!(!own.is_changed() && own.now.files[&path("shirt")].fabric.as_str() == "materials/linen.material.hor");
     }
 
     #[test]
     fn a_click_on_the_figure_selects_the_garment_that_was_hit() {
         let mut own = sewn();
+        own.go_back();
         let mut world = World::new();
         let figure = world.spawn("Figure");
         own.show(&mut world, figure, true);

@@ -348,7 +348,11 @@ impl EngineWorkspaceView {
                             .as_ref()
                             .map_or(path.clone(), |root| root.join(&path))
                     };
-                    self.files_to_open.push((full, None));
+                    if Category::path(&full) == Some(Category::Materials) {
+                        self.open_material(&full);
+                    } else {
+                        self.files_to_open.push((full, None));
+                    }
                 }
                 (self.popup, self.edit) = (None, None);
                 return;

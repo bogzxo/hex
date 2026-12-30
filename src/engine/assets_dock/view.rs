@@ -1,6 +1,6 @@
 //! The dock as a view: its tabs with the tools of each in one line, and below them what the tab shows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use glam::Vec2;
 use horizon_input::{Key, Modifiers};
@@ -51,6 +51,7 @@ pub(in crate::engine) enum Pick {
     Kind(Category),
     /// Whether the files of the folders below stand among the others.
     Deep,
+    OpenMaterialSource(PathBuf),
     Mark(panel::Pick),
 }
 
@@ -287,6 +288,11 @@ impl ViewModel for AssetsDock {
             }
             menu.add_separator();
             menu.add("Include Subfolders", Pick::Deep).checked = self.is_deep;
+        } else if self.tab == Tab::Assets && part == CARDS
+            && let Some(path) = at.and_then(|at| self.file_at(at)).and_then(|file| self.files.get(file))
+            && Category::path(path) == Some(Category::Materials)
+        {
+            menu.add("Open as Text", Pick::OpenMaterialSource(path.clone()));
         }
         menu
     }
@@ -295,6 +301,7 @@ impl ViewModel for AssetsDock {
         match pick {
             Pick::Kind(category) => self.category = category,
             Pick::Deep => self.is_deep = !self.is_deep,
+            Pick::OpenMaterialSource(path) => return self.wish(Wish::OpenAt(path, None)),
             Pick::Mark(pick) => {
                 let press = self.marks.picked(pick, &mut self.asks);
                 return self.wish_marks(press);
