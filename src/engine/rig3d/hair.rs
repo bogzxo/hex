@@ -395,6 +395,7 @@ impl HairPage {
                 }
                 let count = marks.len();
                 let guides = if count == 1 { "guide" } else { "guides" };
+                let count = grouped(count);
                 let name = match kind {
                     HairHint::Skin => format!("Inside scalp · {count} {guides}"),
                     HairHint::Clothes => format!("Inside clothing · {count} {guides}"),
@@ -570,6 +571,15 @@ impl HairPage {
             text.push_str(&format!(" \u{b7} {:.1} ms GPU", tenths as f32 / 10.0));
         }
         Some(text)
+    }
+
+    fn visible_guides(&self, region: Option<HairRegion>) -> Vec<HairRegionPoint> {
+        let Some(open) = &self.open else { return Vec::new() };
+        if self.shows_saved {
+            open.edit.region_points_in(open.edit.saved_style(), region)
+        } else {
+            open.edit.region_points(region)
+        }
     }
 
     fn choose_tool(&mut self, index: usize) -> bool {
@@ -1502,7 +1512,7 @@ impl PageModel for HairPage {
     }
 
     fn region_points(&self) -> Vec<HairRegionPoint> {
-        self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_points(Some(region)))
+        self.region.map_or_else(Vec::new, |region| self.visible_guides(Some(region)))
     }
 
     fn selected_region(&self) -> Option<usize> { self.region.filter(|_| !self.hides_regions).map(|region| region as usize) }
@@ -1521,7 +1531,7 @@ impl PageModel for HairPage {
     }
 
     fn guide_points(&self) -> Vec<HairRegionPoint> {
-        self.open.as_ref().filter(|_| self.shows_guides).map_or_else(Vec::new, |open| open.edit.region_points(self.region))
+        if self.shows_guides { self.visible_guides(self.region) } else { Vec::new() }
     }
 
     fn viewport_stats(&self) -> Option<String> { self.view_stats_text() }
@@ -1860,6 +1870,7 @@ mod tests {
 
     #[test]
     fn hair_stats_use_the_drawn_count_and_the_measured_gpu_time() {
+        assert_eq!(grouped(30_000), "30,000");
         let (_, mut page, ..) = page("view-stats");
         let now = Instant::now();
         let revision = page.revision();
@@ -1923,7 +1934,9 @@ mod tests {
         };
         assert!(page.grab(&look, Modifiers { alt: true, ..Modifiers::default() }));
         assert_eq!(page.region, Some(region));
-        assert!(!page.region_points().is_empty());
+        let outline = |page: &HairPage| page.region_points().into_iter().map(|point| point.place).collect::<Vec<_>>();
+        let original = outline(&page);
+        assert!(!original.is_empty());
         look.ray.0 += Vec3::Y * 0.04;
         page.drag(&look);
         look.ray.0 += Vec3::Y * 0.04;
@@ -1932,6 +1945,10 @@ mod tests {
         assert_eq!(page.steps(), [true, false]);
         let after = page.open.as_ref().unwrap().edit.region_amounts(region).unwrap();
         assert!(after.0 > before.0 && after.1 == before.1);
+        assert_ne!(outline(&page), original);
+        page.compare(true);
+        assert_eq!(outline(&page), original);
+        page.compare(false);
         page.history(false);
         assert_eq!(page.open.as_ref().unwrap().edit.region_amounts(region), Some(before));
         assert!(!page.is_changed());
