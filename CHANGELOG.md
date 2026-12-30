@@ -4,8 +4,6 @@ Changes in Hex, by version.
 
 ## HexRS 5.1
 
-Not yet released.
-
 ### Updates
 
 - **Every third start** checks for updates, and once a day if Hex stays open. Before, it was once a day. A failed check is repeated at the next start.
@@ -34,6 +32,8 @@ Not yet released.
 
 ### Debugging
 
+- **HIDL desktop apps:** F5 opens the window of the app with the debugger attached. Before, the app ended with "No window available" and Hex reported a missing library file.
+- **Engine workspace:** F5 also starts a program that is not a game while the Engine workspace is open.
 - **Web pages:** F5 on a page starts the server, opens Chrome or Edge and stops at breakpoints in the code of the page. The browser uses a separate profile. Firefox isn't supported.
 - **Java:** programs and single tests with Gradle and Maven, including Spring Boot and JavaFX. The debugger and its language server are downloaded on a click (54 MB).
 - **Addresses:** the address of a running server is shown and opens with a click.

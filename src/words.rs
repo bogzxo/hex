@@ -83,8 +83,9 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 37] = [
+    const TITLES: [(&str, &str); 38] = [
         ("CHANGELOG.md", "HexRS 5.0"),
+        ("CHANGELOG.md", "HexRS 5.1"),
         ("README.md", "# HexRS 5.0"),
         ("README.md", "HexRS-5.0."),
         ("README.md", "drag HexRS into Applications"),
@@ -125,8 +126,9 @@ mod tests {
 
     /// The folder with the settings has this name too, in a path or where it is put together. So have the program that
     /// starts an installed Hex and the installer.
-    const FOLDER: [&str; 9] = [
+    const FOLDER: [&str; 10] = [
         "HexRS.exe",
+        "HexRS.cmd",
         "HexRS-Setup",
         "/HexRS",
         "\\HexRS",

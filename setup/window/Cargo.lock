@@ -1224,7 +1224,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hexrs-setup"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "aho-corasick",
  "ctrlc",
@@ -1249,7 +1249,7 @@ dependencies = [
 
 [[package]]
 name = "hexrs-setup-window"
-version = "5.0.1"
+version = "5.1.0"
 dependencies = [
  "hexrs-setup",
  "horizon",
@@ -1289,6 +1289,7 @@ dependencies = [
  "horizon-layout",
  "horizon-macos",
  "horizon-nature",
+ "horizon-scatter",
  "horizon-scene",
  "horizon-text",
  "horizon-ui",
@@ -1435,6 +1436,13 @@ dependencies = [
  "libm",
  "rustfft",
  "serde",
+]
+
+[[package]]
+name = "horizon-scatter"
+version = "0.1.0"
+dependencies = [
+ "glam",
 ]
 
 [[package]]
