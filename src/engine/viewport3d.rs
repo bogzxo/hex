@@ -31,7 +31,7 @@ use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene_view::{CLICK, CameraInput, CameraSight, LOADING, SceneView, join, paint_layer, wake};
-use horizon::scene3d::Detail3D;
+use horizon::scene3d::{Detail3D, HairFault};
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::overlay::{Notice, Plate, PlateCorner, PlateSign, SceneOverlay, Snap, Span, corner_at, corners_of, plane_meets, stepped};
@@ -681,8 +681,8 @@ pub(super) struct Viewport3D {
     copied: Option<Vec3>,
     /// What there is to say about the size of the model that landed last.
     odd: Option<String>,
-    /// What the console has been told about strands of hair that can't be drawn.
-    hair_faults: Vec<String>,
+    /// What the console and the list of problems have been told about strands of hair that can't be drawn.
+    hair_faults: Vec<HairFault>,
     /// V is held, and what is dragged goes with one of its corners.
     by_corner: bool,
     /// Metres.
@@ -1890,7 +1890,7 @@ impl EngineWorkspaceView {
         if let Some(view) = self.view3d.get_mut() {
             let now = view.stage.extractor.hair_faults(&view.scene.world);
             if now != view.hair_faults {
-                problems.extend(now.iter().filter(|fault| !view.hair_faults.contains(fault)).cloned());
+                problems.extend(now.iter().filter(|fault| !view.hair_faults.contains(fault)).map(|fault| fault.message.clone()));
                 view.hair_faults = now;
             }
         }
@@ -1914,7 +1914,11 @@ impl EngineWorkspaceView {
 
     /// What of the open 3D document can't be read, for the list of problems and the count in the status bar.
     pub(crate) fn unreadable_places(&self) -> Vec<crate::bridge::DiagnosticItem> {
-        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.scene.faults(&view.path))
+        let text = self.document.as_ref().map_or("", |document| document.source.as_str());
+        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| {
+            let hair = view.hair_faults.iter().map(|fault| hair_problem(&view.path, text, fault));
+            view.scene.faults(&view.path).into_iter().chain(hair).collect()
+        })
     }
 
     /// A 3D game without a camera shows nothing and one without a light is black, which looks like a fault.
@@ -2871,6 +2875,17 @@ impl EngineWorkspaceView {
 
 /// The place of a [`Viewport3D`] in the view, empty until it is needed. Drawing has only a shared hold of the view.
 pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
+
+/// A fault of hair as the list of problems has it, at the first place in the scene that names the file. A figure from a prefab has none
+/// there, and the fault then stands at the beginning.
+fn hair_problem(path: &Path, text: &str, fault: &HairFault) -> crate::bridge::DiagnosticItem {
+    use crate::bridge::{DiagnosticItem, Severity};
+    let named = format!("\"{}\"", fault.path.as_str());
+    let place = text.lines().enumerate().find_map(|(line, text)| Some((line, text[..text.find(&named)?].chars().count(), named.chars().count())));
+    let (line, column, length) = place.unwrap_or_default();
+    let severity = if fault.is_unreadable { Severity::Error } else { Severity::Warning };
+    DiagnosticItem { path: path.to_owned(), line, column, length, message: fault.message.clone(), severity, source: String::new() }
+}
 
 #[cfg(test)]
 mod tests {
