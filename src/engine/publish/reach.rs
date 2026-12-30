@@ -86,6 +86,10 @@ impl Inventory {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
                 let kind = entry.file_type()?;
+                if kind.is_file() && name == ".landscape-saving" {
+                    let folder = dir.strip_prefix(root).unwrap_or(&dir).display();
+                    return Err(io::Error::other(format!("An unfinished landscape save in {folder} must be resolved before publishing.")));
+                }
                 if kind.is_dir() {
                     if !script_files::is_left_out(&name) && !skip.contains(&path) {
                         todo.push(path);
@@ -394,9 +398,7 @@ impl<'a> Index<'a> {
             if !places.iter().any(|place| place == folder) {
                 return None;
             }
-            let journal = name == ".landscape-saving";
-            let backup = name.ends_with(".tile-before-save") && self.by_path.contains_key(&format!("{folder}/.landscape-saving"));
-            (name.ends_with(".tile") || journal || backup).then_some(*file)
+            (!name.starts_with('.') && name.ends_with(".tile")).then_some(*file)
         }).collect()
     }
 
@@ -894,6 +896,19 @@ mod tests {
     }
 
     #[test]
+    fn a_project_with_an_interrupted_landscape_save_cannot_be_published() {
+        let root = tempfile::tempdir().unwrap();
+        let tiles = root.path().join("landscape/Valley");
+        fs::create_dir_all(&tiles).unwrap();
+        fs::write(tiles.join(".landscape-saving"), b"[[[0,0],true]]").unwrap();
+        fs::write(tiles.join("0_0.tile"), b"some of the next stroke").unwrap();
+        fs::write(tiles.join(".0_0.tile-before-save"), b"the previous stroke").unwrap();
+        let error = Inventory::scan(root.path(), &[]).err().expect("the interrupted save must be refused");
+        assert!(error.to_string().contains("unfinished landscape save"), "{error}");
+        assert_eq!(fs::read(tiles.join("0_0.tile")).unwrap(), b"some of the next stroke");
+    }
+
+    #[test]
     fn a_landscape_ships_with_what_was_changed_by_hand() {
         let kept = kept("landscape", &[
             ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
@@ -916,10 +931,10 @@ mod tests {
             ("landscape/Valley2/0_0.tile", ""),
             ("landscape/Old/0_0.tile", ""),
         ]);
-        for path in ["landscape/Valley/-3_12.tile", "landscape/Hills/0_0.tile", "landscape/Hills/.landscape-saving", "landscape/Hills/.0_0.tile-before-save", "models/fern.glb"] {
+        for path in ["landscape/Valley/-3_12.tile", "landscape/Hills/0_0.tile", "models/fern.glb"] {
             assert!(kept.contains(path), "{path} is missing in {kept:?}");
         }
-        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/.landscape.lock", "landscape/Valley/.0_0.tile-before-save", "landscape/Valley2/0_0.tile", "landscape/Old/0_0.tile"] {
+        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/.landscape.lock", "landscape/Hills/.landscape-saving", "landscape/Hills/.0_0.tile-before-save", "landscape/Valley/.0_0.tile-before-save", "landscape/Valley2/0_0.tile", "landscape/Old/0_0.tile"] {
             assert!(!kept.contains(path), "nothing names {path}");
         }
     }

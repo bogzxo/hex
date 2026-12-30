@@ -1319,6 +1319,7 @@ impl EngineWorkspaceView {
             return false;
         }
         *looked = Some(Instant::now());
+        self.look_at_landscape_files();
         self.remember_choice();
         if let Some(unread) = self.unread.take_if(|unread| self.document.is_none() && modified(&unread.path) != unread.written)
         {

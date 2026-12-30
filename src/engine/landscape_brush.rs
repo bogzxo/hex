@@ -54,7 +54,8 @@ pub(super) struct Stroke {
 pub(super) fn new_path(root: &Path, doc: &Document) -> String {
     let file = doc.path.file_stem().and_then(|file| file.to_str()).unwrap_or("Scene");
     let file = file.strip_suffix(".scene").unwrap_or(file);
-    let first = format!("landscape/{file}");
+    let parent = doc.path.strip_prefix(root).ok().and_then(Path::parent).unwrap_or(Path::new(""));
+    let first = Path::new("landscape").join(parent).join(file).to_string_lossy().replace('\\', "/");
     let available = |name: &str| !root.join(name).exists() && !doc.landscapes.contains_key(name);
     std::iter::once(first.clone()).chain((2..).map(|number| format!("{first}-{number}")))
         .find(|name| available(name)).expect("a landscape folder name")
@@ -68,7 +69,7 @@ impl Stroke {
             old.clone()
         } else {
             let store = ContentStore::new(Arc::new(DiskSource::with_root(root)));
-            Edits::open(&store, &path).map_err(|why| format!("Can't read landscape edits: {why}"))?
+            Edits::open_shared(&store, &path).map_err(|why| format!("Can't read landscape edits: {why}"))?
         };
         let model = if let Target::Trees(at) = target {
             stream.names.get(at).cloned().ok_or("This tree is no longer in the landscape biome")?
@@ -209,7 +210,12 @@ fn mixed(mut current: Paint, target: Target, wanted: f32, share: f32, erase: boo
     let toward = |old, new| (f32::from(old) + (f32::from(new) - f32::from(old)) * share).round() as u8;
     match target {
         Target::Layer(layer) => {
-            let mut left = 255_u8;
+            let mix = toward(current.layers.map_or(0, |_| current.layer_mix), 255);
+            if mix == 0 {
+                return current;
+            }
+            current.layer_mix = mix;
+            let mut left = mix;
             let old = current.layers.unwrap_or([0; 3]);
             current.layers = Some([GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue].map(|part| {
                 let value = toward(old[part as usize - 1], if part == layer { desired } else { 0 }).min(left);
@@ -217,7 +223,13 @@ fn mixed(mut current: Paint, target: Target, wanted: f32, share: f32, erase: boo
                 value
             }));
         }
-        Target::Grass => current.grass = Some(toward(current.grass.unwrap_or(if erase { 255 } else { 0 }), desired)),
+        Target::Grass => {
+            let mix = toward(current.grass.map_or(0, |_| current.grass_mix), 255);
+            if mix > 0 {
+                current.grass_mix = mix;
+                current.grass = Some(toward(current.grass.unwrap_or(0), desired).min(mix));
+            }
+        }
         Target::Trees(_) => {}
     }
     current
@@ -235,6 +247,59 @@ mod tests {
         fn roots(&self) -> Vec<Node> { vec![] }
         fn count(&self) -> u64 { 0 }
         fn load(&self, _: Node, _: Detail) -> Cell { Cell::default() }
+    }
+
+    #[test]
+    fn a_faint_stroke_preserves_procedural_grass_and_layers_at_the_rim() {
+        let natural = [93, 141, 12, 190];
+        let grass = mixed(Paint::default(), Target::Grass, 0.0, 0.01, true);
+        let layers = mixed(grass, Target::Layer(GroundPart3D::Red), 1.0, 0.01, false);
+        assert!(layers.on(natural).into_iter().zip(natural).all(|(painted, original)| painted.abs_diff(original) <= 3));
+        let all = mixed(layers, Target::Layer(GroundPart3D::Red), 1.0, 1.0, false);
+        assert_eq!(&all.on(natural)[..3], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn painting_and_saving_twice_keeps_both_strokes_in_one_tile() {
+        use super::super::EngineWorkspaceView;
+
+        for existing in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join("Country.scene.hor");
+            let directory = "landscape/Country";
+            let store = ContentStore::new(Arc::new(DiskSource::with_root(root.path())));
+            let field = if existing { format!("edits: \"{directory}\"") } else { String::new() };
+            std::fs::write(&file, format!("scene 3d\nentity Country {{ Landscape3D land {{ {field} }} }}\n")).unwrap();
+            if existing {
+                let stored = Edits::open(&store, directory).unwrap();
+                stored.apply(Records(vec![Record::Paint { vertex: [16, 4], value: Paint { grass: Some(10), ..Paint::default() } }])).unwrap();
+                stored.save().unwrap();
+            }
+
+            let stream = Streaming3D { active: Default::default(), names: vec![], source: Arc::new(TestCells) };
+            let mut view = EngineWorkspaceView::new();
+            view.set_workspace_data(Some(root.path().to_path_buf()), None);
+            view.load(file.clone());
+            for (x, part) in [(8., GroundPart3D::Red), (16., GroundPart3D::Green)] {
+                let doc = view.document.as_mut().unwrap();
+                let before = doc.source.clone();
+                let edits = if before.contains(directory) { directory } else { "" };
+                let land = Landscape3D { edits: AssetPath::new(edits), ..Landscape3D::default() };
+                let mut brush = Stroke::begin(doc, root.path(), (0, 0), &land, &stream, Target::Layer(part)).unwrap();
+                brush.dab(&stream, &[Vec3::new(x, 0.0, 8.0)], 4.0, 1.0, 1.0, false).unwrap();
+                brush.finish(doc, before, true).unwrap();
+                assert!(view.save());
+            }
+            assert!(!view.document.as_ref().unwrap().dirty());
+            drop(view);
+
+            let fresh = Document::load(&file).unwrap();
+            assert!(fresh.source.contains(directory));
+            let loaded = Edits::open(&store, directory).unwrap();
+            assert_eq!(loaded.paint([4, 4]).layers, Some([255, 0, 0]));
+            assert_eq!(loaded.paint([8, 4]).layers, Some([0, 255, 0]));
+            assert_eq!(loaded.paint([16, 4]).grass, existing.then_some(10));
+        }
     }
 
     #[test]

@@ -21,14 +21,15 @@ pub(crate) type Answer = Result<Option<FileStamp>, EditorError>;
 
 struct Job {
     target: PathBuf,
-    bytes: Vec<u8>,
+    bytes: Option<Vec<u8>>,
     /// The texts the file may have now. Another program wrote anything else, and that stays.
     known: Option<Vec<String>>,
+    beside: Option<Box<dyn FnOnce() -> std::io::Result<()> + Send>>,
     tell: Sender<Answer>,
 }
 
 impl Job {
-    fn write(&self) -> Answer {
+    fn write(&mut self) -> Answer {
         let failed = |source| EditorError::Io { path: self.target.clone(), source };
         if let Some(known) = &self.known {
             match std::fs::read_to_string(&self.target) {
@@ -38,7 +39,13 @@ impl Job {
                 _ => return Err(EditorError::Changed(self.target.clone())),
             }
         }
-        write_atomic(&self.target, &self.bytes).map(|()| FileStamp::from_path(&self.target))
+        if let Some(beside) = self.beside.take() {
+            beside().map_err(failed)?;
+        }
+        if let Some(bytes) = &self.bytes {
+            write_atomic(&self.target, bytes)?;
+        }
+        Ok(FileStamp::from_path(&self.target))
     }
 }
 
@@ -71,11 +78,12 @@ impl Disk {
         #[cfg(test)]
         let hold = self.hold.clone();
         let thread = std::thread::Builder::new().name("hex-save".to_owned()).spawn(move || {
-            for job in todo {
+            for mut job in todo {
                 #[cfg(test)]
                 let _held = hold.lock();
                 // Nobody listens any more when Hex closes. The file still has to be written.
-                let _ = job.tell.send(job.write());
+                let written = job.write();
+                let _ = job.tell.send(written);
             }
         })?;
         Ok(Writer { jobs: Some(jobs), thread: Some(thread) })
@@ -135,8 +143,20 @@ impl<T> OnTheirWay<T> {
         bytes: Vec<u8>,
         known: Option<Vec<String>>,
     ) -> Result<(), EditorError> {
+        self.hand_over_with(save, target, Some(bytes), known, None)
+    }
+
+    /// Runs additional writes on the same worker after checking the text and before writing it.
+    pub fn hand_over_with(
+        &mut self,
+        save: T,
+        target: PathBuf,
+        bytes: Option<Vec<u8>>,
+        known: Option<Vec<String>>,
+        beside: Option<Box<dyn FnOnce() -> std::io::Result<()> + Send>>,
+    ) -> Result<(), EditorError> {
         let (tell, answer) = channel();
-        let job = Job { target: target.clone(), bytes, known, tell };
+        let job = Job { target: target.clone(), bytes, known, beside, tell };
         match self.disk.hand_over(job) {
             Ok(()) => {
                 self.waiting.push_back((save, target, answer));

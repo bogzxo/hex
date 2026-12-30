@@ -434,13 +434,22 @@ impl DocumentWorld3D {
             self.land_due = None;
             let path = self.source.text.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
             let scope = SceneAssets::new(&self.assets, &path);
-            let edits = landscape::wanted(&self.world).and_then(|landscape| document.landscapes.get(landscape.edits.as_str()));
-            match landscape::start_with_edits(&mut self.world, &self.registry, &scope, edits) {
+            let edits = landscape::wanted(&self.world).filter(|landscape| !landscape.edits.is_empty()).map(|landscape| {
+                let path = landscape.edits.as_str();
+                document.landscapes.get(path).cloned().map_or_else(|| {
+                    horizon::scene3d::streaming::edits::Edits::open_shared(scope.assets().store(), path)
+                        .map_err(|why| format!("Can't read landscape edits in {path}: {why}"))
+                }, Ok)
+            }).transpose();
+            match edits.and_then(|edits| landscape::start_with_edits(&mut self.world, &self.registry, &scope, edits.as_ref())) {
                 Ok(_) => self.light_landscape(),
-                Err(why) => self.problems.push(why),
+                Err(why) => {
+                    landscape::stop(&mut self.world);
+                    self.problems.push(why);
+                }
             }
             if let Some(warning) = landscape::take_warning(&mut self.world) {
-                self.problems.push(warning.to_owned());
+                self.problems.push(warning);
             }
         }
         // The models of a landscape are cooked for it, so this comes before anybody asks for them.
@@ -1203,8 +1212,10 @@ mod tests {
         let tree = "Mesh3D mesh { asset: \"models/tree.glb\" }";
         let forest = format!("prefab 3d\nentity Forest {{\n    entity Ground {{ Terrain3D ground {{}} }},\n    entity Wood {{ TreeStand3D stand {{}}, entity Tree {{ {tree} }} }},\n}}\n");
         std::fs::write(root.join("prefabs/forest.prefab.hor"), forest).unwrap();
+        std::fs::create_dir_all(root.join("landscape/Valley")).unwrap();
+        std::fs::write(root.join("landscape/Valley/0_0.paint"), b"old files are never opened").unwrap();
         let sky = "entity Sky { Environment3D sky {}, DirectionalLight3D sun {} }\n";
-        let land = |seed: u32| format!("entity Land {{ Landscape3D land {{ biome: \"prefabs/forest.prefab.hor\", size: 256, seed: {seed} }} }}\n");
+        let land = |seed: u32| format!("entity Land {{ Landscape3D land {{ biome: \"prefabs/forest.prefab.hor\", size: 256, seed: {seed}, edits: \"landscape/Valley\" }} }}\n");
         let path = root.join("Valley.scene.hor");
         let document = |text: String| Document::parse(path.clone(), format!("scene 3d\n{sky}{text}")).unwrap();
         let cooks = horizon::assets3d::CookService::new(&root, horizon::core::threading::WorkScheduler::new(1));
@@ -1216,7 +1227,8 @@ mod tests {
         assert!(world.read(&document(land(1))));
         assert!(world.waits_for_landscape());
         assert!(world.show_landscape(&meshes).is_some());
-        assert_eq!((templates(&world).len(), &world.problems), (3, &vec![]), "a tree, the canopy and the ground");
+        assert_eq!(templates(&world).len(), 3, "a tree, the canopy and the ground");
+        assert_eq!(world.problems, ["Landscape edits in landscape/Valley/0_0.paint use an older format and are not loaded."]);
         assert_ne!(daylight(&world), DirectionalLight3D::default());
 
         // Another seed is waited for, as somebody may still be at the slider.

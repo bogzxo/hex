@@ -1452,8 +1452,18 @@ impl Document {
 
     /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
     pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
+        if matches!(stroke, Stroke::Landscape(_)) {
+            self.revision = next_revision();
+        }
         let step = self.step(before, Some(stroke));
         self.add_step(step);
+    }
+
+    pub(super) fn forget_landscape_history(&mut self, directory: &str) {
+        let belongs = |step: &Step| matches!(&step.stroke, Some(Stroke::Landscape(change)) if change.path == directory);
+        self.undo.retain(|step| !belongs(step));
+        self.redo.retain(|step| !belongs(step));
+        self.revision = next_revision();
     }
 
     pub fn cancel_edit(&mut self, before: String) {

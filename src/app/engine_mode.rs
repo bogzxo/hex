@@ -14,6 +14,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use glam::{Vec2, vec2};
+use horizon::scene3d::streaming::edits::SaveConflict;
+use horizon::ui::dialogs::DialogChoice;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor_services::apply_lsp_edits;
 use horizon_core::{Origin, Rect};
@@ -903,6 +905,7 @@ impl super::HexApp {
                 SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
                 SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
+                SaveNews::LandscapeChanged(path, conflict) => self.engine_ask_landscape_changed(path, conflict),
                 SaveNews::Gone(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
@@ -911,6 +914,25 @@ impl super::HexApp {
             engine_ui!(self).request_redraw();
         }
         busy
+    }
+
+    pub(super) fn engine_landscape_folders(&self) -> Vec<PathBuf> {
+        workspace!(self).map_or_else(Vec::new, EngineWorkspaceView::landscape_folders)
+    }
+
+    fn engine_ask_landscape_changed(&mut self, path: PathBuf, conflict: SaveConflict) {
+        let directory = &conflict.directory;
+        let question = Question::of(
+            format!("changed landscape {} {directory}", path.display()),
+            "Landscape tiles changed on disk",
+            format!("{directory} has unsaved edits and a newer version on disk. Reload takes the disk's version of the conflicting tiles. Overwrite saves your edits to those tiles."),
+            vec![DialogChoice::new("Reload").risky(true), DialogChoice::new("Overwrite").risky(true)],
+        ).that_can_be_left();
+        self.ask(question, move |app, answer| {
+            if let Some(answer) = answer && let Some(view) = workspace_mut!(app) {
+                view.answer_landscape_changed(&path, conflict, answer == 1);
+            }
+        });
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.

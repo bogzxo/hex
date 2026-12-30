@@ -6,10 +6,11 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use horizon::components3d::GroundPaint;
+use horizon::scene3d::streaming::{Streaming3D, edits::{Edits, SaveConflict}};
 use horizon::terrain::Heights;
 
 use super::EngineWorkspaceView;
@@ -29,6 +30,7 @@ pub(super) struct Save {
     open: bool,
     /// The person was told that it takes its time, so its end is said as well.
     said: bool,
+    has_landscape: bool,
 }
 
 /// What the person has to hear of a save.
@@ -41,6 +43,7 @@ pub(crate) enum SaveNews {
     /// Another program wrote or deleted the file, and here are changes that it doesn't have. Until somebody decides,
     /// neither is thrown away.
     Changed(PathBuf),
+    LandscapeChanged(PathBuf, SaveConflict),
     /// Somebody deleted the file, and what is open here has nothing that it didn't have.
     Gone(PathBuf),
     /// Why a file that was to be opened isn't, as a sentence.
@@ -85,6 +88,8 @@ fn put(path: &Path, text: &str) -> Result<(), EditorError> {
 #[derive(Default)]
 pub(super) struct Saves {
     waiting: OnTheirWay<Save>,
+    looking_at_landscape: OnTheirWay<LandscapeDiskWork>,
+    landscape_looked_at: Option<Instant>,
     editor_waiting: HashSet<PathBuf>,
     news: Vec<SaveNews>,
     /// What was said of each file that couldn't be written or read.
@@ -98,6 +103,18 @@ pub(super) struct Saves {
     written: HashMap<PathBuf, String>,
     /// The text that an agent has just given a file, and the request it did that for.
     asked: HashMap<PathBuf, (String, u64)>,
+}
+
+struct LandscapeDiskWork {
+    scene: PathBuf,
+    discarded: Option<String>,
+}
+
+fn landscape_conflict(error: &EditorError) -> Option<&SaveConflict> {
+    match error {
+        EditorError::Io { source, .. } => source.get_ref()?.downcast_ref(),
+        _ => None,
+    }
 }
 
 impl Saves {
@@ -143,43 +160,54 @@ impl Saves {
     }
 
     fn is_busy(&self) -> bool {
-        !self.waiting.is_empty() || self.masks.is_writing() || self.lands.is_writing()
+        !self.waiting.is_empty() || !self.looking_at_landscape.is_empty() || self.masks.is_writing() || self.lands.is_writing()
     }
 
     /// Hands over what was painted and sculpted in `document`.
-    fn save_strokes(&mut self, document: &Document) -> Result<(), String> {
-        for (_, landscape) in document.unsaved_landscapes() {
-            landscape.save().map_err(|why| format!("Can't save landscape edits: {why}"))?;
-        }
+    fn save_strokes(&mut self, document: &Document) -> Vec<Edits> {
         document.unsaved_masks().for_each(|(_, mask)| self.masks.save(mask));
         document.unsaved_lands().for_each(|(_, land)| self.lands.save(land));
-        Ok(())
+        document.unsaved_landscapes().map(|(_, landscape)| landscape.clone()).collect()
+    }
+
+    fn landscape_job(landscapes: Vec<Edits>) -> Option<Box<dyn FnOnce() -> std::io::Result<()> + Send>> {
+        if landscapes.is_empty() {
+            return None;
+        }
+        let saves = landscapes.iter().map(Edits::prepare_save).collect::<Vec<_>>();
+        Some(Box::new(move || {
+            for save in saves {
+                save.write(&[])?;
+            }
+            Ok(())
+        }))
     }
 
     /// Writes a file that is gone once more, with what is open here.
     fn write_again(&mut self, document: &Document) -> Result<(), String> {
-        self.save_strokes(document)?;
+        let landscape = Self::landscape_job(self.save_strokes(document));
         let (path, text) = (document.path.clone(), document.source.clone());
         self.written.insert(path.clone(), text.clone());
-        let save = Save { path: path.clone(), text: text.clone(), open: true, said: true };
-        let handed_over = self.waiting.hand_over(save, path, text.into_bytes(), None);
+        let save = Save { path: path.clone(), text: text.clone(), open: true, said: true, has_landscape: landscape.is_some() };
+        let handed_over = self.waiting.hand_over_with(save, path, Some(text.into_bytes()), None, landscape);
         handed_over.map_err(|error| self.not_saved(&document.path, &error))
     }
 
     /// Hands over `document` if its file won't have its text anyway.
     pub fn hand_over(&mut self, document: &Document, open: bool) -> Result<(), String> {
-        self.save_strokes(document)?;
+        let landscape = Self::landscape_job(self.save_strokes(document));
         let before: Vec<&Save> = self.waiting.iter().filter(|save| save.open && save.path == document.path).collect();
-        if *before.last().map_or(document.saved(), |save| save.text.as_str()) == *document.source {
+        let same_text = before.last().map_or(document.saved(), |save| save.text.as_str()) == document.source;
+        if same_text && landscape.is_none() {
             return Ok(());
         }
         // One of the saves before it can fail, then the file has the text it had.
         let known = [document.saved()].into_iter().chain(before.iter().map(|save| save.text.as_str()));
         let known = known.map(str::to_owned).collect();
-        let save = Save { path: document.path.clone(), text: document.source.clone(), open, said: false };
-        let bytes = document.source.clone().into_bytes();
+        let save = Save { path: document.path.clone(), text: document.source.clone(), open, said: false, has_landscape: landscape.is_some() };
+        let bytes = (!same_text).then(|| document.source.clone().into_bytes());
         self.written.insert(document.path.clone(), document.source.clone());
-        let handed_over = self.waiting.hand_over(save, document.path.clone(), bytes, Some(known));
+        let handed_over = self.waiting.hand_over_with(save, document.path.clone(), bytes, Some(known), landscape);
         handed_over.map_err(|error| self.not_saved(&document.path, &error))
     }
 }
@@ -187,7 +215,66 @@ impl Saves {
 impl EngineWorkspaceView {
     /// Scenes are written by the thread that writes the tabs, so a file that is open as both keeps its order.
     pub(crate) fn write_with(&mut self, disk: Disk) {
+        self.saves.looking_at_landscape.disk = disk.clone();
         self.saves.waiting.disk = disk;
+    }
+
+    fn landscape_changes(&self) -> Vec<(PathBuf, Edits)> {
+        let open = self.document.iter().chain(self.open_documents.values());
+        let mut stores = Vec::new();
+        for document in open {
+            for edits in document.landscapes.values() {
+                if !stores.iter().any(|(_, old)| edits.same_store(old)) {
+                    stores.push((document.path.clone(), edits.clone()));
+                }
+            }
+        }
+        if let Some(document) = &self.document
+            && let Some(view) = self.view3d.borrow().as_ref()
+            && let Some(stream) = view.scene.world.resources.get::<Streaming3D>()
+            && let Some(edits) = stream.source.edits()
+            && !stores.iter().any(|(_, old)| edits.same_store(old))
+        {
+            stores.push((document.path.clone(), edits.clone()));
+        }
+        stores
+    }
+
+    pub(crate) fn landscape_folders(&self) -> Vec<PathBuf> {
+        self.landscape_changes().into_iter().filter_map(|(_, edits)| edits.disk_directory()).collect()
+    }
+
+    pub(super) fn look_at_landscape_files(&mut self) {
+        if !self.saves.looking_at_landscape.is_empty()
+            || self.saves.landscape_looked_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.saves.landscape_looked_at = Some(Instant::now());
+        for (path, edits) in self.landscape_changes() {
+            let before = move || edits.refresh().map(|_| ());
+            let job = LandscapeDiskWork { scene: path.clone(), discarded: None };
+            if let Err(error) = self.saves.looking_at_landscape.hand_over_with(job, path.clone(), None, None, Some(Box::new(before))) {
+                self.saves.news.push(SaveNews::Failed(why_not_saved(&path, &error)));
+            }
+        }
+    }
+
+    pub(crate) fn answer_landscape_changed(&mut self, path: &Path, conflict: SaveConflict, overwrite: bool) {
+        let Some((_, edits)) = self.landscape_changes().into_iter().find(|(scene, edits)| scene == path && edits.directory() == conflict.directory) else { return };
+        if !edits.is_dirty() { return; }
+        let discarded = (!overwrite).then_some(conflict.directory);
+        let work = move || {
+            if overwrite {
+                edits.save_replacing(&conflict.cells).map(|_| ())
+            } else {
+                edits.reload_replacing(&conflict.cells)
+            }
+        };
+        let job = LandscapeDiskWork { scene: path.to_owned(), discarded };
+        if let Err(error) = self.saves.looking_at_landscape.hand_over_with(job, path.to_owned(), None, None, Some(Box::new(work))) {
+            self.saves.news.push(SaveNews::Failed(why_not_saved(path, &error)));
+        }
     }
 
     /// Takes in the saves that have ended and waits for the others until `until`, without it for all of them. The
@@ -207,14 +294,33 @@ impl EngineWorkspaceView {
                 }
             }
         }
+        while let Some((job, result)) = self.saves.looking_at_landscape.next(until) {
+            any = true;
+            if let Err(error) = result {
+                if let Some(conflict) = landscape_conflict(&error) {
+                    self.saves.news.push(SaveNews::LandscapeChanged(job.scene, conflict.clone()));
+                } else {
+                    self.saves.news.push(SaveNews::Failed(why_not_saved(&job.scene, &error)));
+                }
+            } else if let Some(directory) = job.discarded {
+                for document in self.document.iter_mut().chain(self.open_documents.values_mut()) {
+                    document.forget_landscape_history(&directory);
+                }
+            }
+        }
         while let Some((save, answer)) = self.saves.waiting.next(until) {
             any = true;
             if let Err(error) = answer {
                 let why = self.saves.not_saved(&save.path, &error);
-                self.saves.news.push(match error {
-                    EditorError::Changed(path) if save.open => SaveNews::Changed(path),
-                    _ => SaveNews::Failed(why.clone()),
-                });
+                let news = if let Some(conflict) = landscape_conflict(&error) {
+                    SaveNews::LandscapeChanged(save.path, conflict.clone())
+                } else {
+                    match error {
+                        EditorError::Changed(path) if save.open => SaveNews::Changed(path),
+                        _ => SaveNews::Failed(why.clone()),
+                    }
+                };
+                self.saves.news.push(news);
                 errors.push(why);
                 continue;
             }
@@ -261,7 +367,8 @@ impl EngineWorkspaceView {
     /// Says how a save went that began with `handed_over`, waiting no longer than nobody notices or, for who needs the
     /// file, until it is there. Whether nothing failed so far.
     pub(super) fn end_save(&mut self, handed_over: Result<(), String>, wait: bool) -> bool {
-        self.end_save_by(handed_over, (!wait).then(|| Instant::now() + NOT_NOTICED))
+        let window_wait = if self.saves.waiting.iter().any(|save| save.has_landscape) { Duration::ZERO } else { NOT_NOTICED };
+        self.end_save_by(handed_over, (!wait).then(|| Instant::now() + window_wait))
     }
 
     fn end_save_by(&mut self, handed_over: Result<(), String>, until: Option<Instant>) -> bool {
@@ -490,10 +597,10 @@ impl EngineWorkspaceView {
         let mut document = self.kept(path).1.ok_or("Nothing to save")?.clone();
         let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
         document.go_to_path(target.clone(), &root)?;
-        self.saves.save_strokes(&document)?;
+        let landscape = Saves::landscape_job(self.saves.save_strokes(&document));
         let text = document.source.clone();
-        let save = Save { path: target.clone(), text: text.clone(), open: false, said: false };
-        let handed_over = self.saves.waiting.hand_over(save, target.clone(), text.clone().into_bytes(), None);
+        let save = Save { path: target.clone(), text: text.clone(), open: false, said: false, has_landscape: landscape.is_some() };
+        let handed_over = self.saves.waiting.hand_over_with(save, target.clone(), Some(text.clone().into_bytes()), None, landscape);
         handed_over.map_err(|error| why_not_saved(&target, &error))?;
         for written in self.saves.masks.ended(true) {
             written.result.as_ref().map_err(String::clone)?;
@@ -653,9 +760,15 @@ impl EngineWorkspaceView {
     /// only the prefab names such a picture, the scene can't know any more that it isn't saved.
     fn save_strokes_of(&mut self, prefab: &str) -> Result<(), String> {
         let mut painted = vec![];
-        for (path, edits) in self.document.iter().flat_map(Document::unsaved_landscapes) {
-            if prefab.contains(&document::quoted(path)) {
-                edits.save().map_err(|why| format!("Can't save landscape edits: {why}"))?;
+        if let Some(document) = &self.document {
+            let landscapes = document.unsaved_landscapes().filter(|(path, _)| prefab.contains(&document::quoted(path)))
+                .map(|(_, edits)| edits.clone()).collect();
+            if let Some(work) = Saves::landscape_job(landscapes) {
+                let path = document.path.clone();
+                let save = Save { path: path.clone(), text: document.source.clone(), open: false, said: false, has_landscape: true };
+                self.saves.waiting.hand_over_with(save, path.clone(), None, None, Some(work)).map_err(|why| why_not_saved(&path, &why))?;
+                let (_, errors) = self.collect_saves(None);
+                if let Some(error) = errors.into_iter().next() { return Err(error); }
             }
         }
         for (path, land) in self.document.iter().flat_map(Document::unsaved_lands) {

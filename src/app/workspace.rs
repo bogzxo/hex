@@ -61,6 +61,7 @@ pub(super) struct WorkspaceState {
     disk: Option<DiskWatch>,
     watched_rows: Option<Arc<Vec<TreeRow>>>,
     watched_files: Vec<PathBuf>,
+    watched_landscapes: Vec<PathBuf>,
 }
 
 /// Puts a card in the middle of the window, smaller than `size` where that has no room but never below `least`.
@@ -366,6 +367,9 @@ impl super::HexApp {
         let exp_id = self.explorer_panel;
         let rows = |pane_ui: &Ui| Some(exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id))?.workspace().shared_rows().clone());
         let rows = self.read_sidebar_ui(rows).flatten();
+        let mut landscapes = self.engine_landscape_folders();
+        landscapes.sort();
+        landscapes.dedup();
         let state = &self.workspace_state;
         let is_known = match (&rows, &state.watched_rows) {
             (Some(rows), Some(watched)) => Arc::ptr_eq(rows, watched),
@@ -373,7 +377,7 @@ impl super::HexApp {
             _ => false,
         };
         let files = || self.editor.tabs().iter().filter_map(|tab| tab.path());
-        if is_known && files().eq(state.watched_files.iter().map(PathBuf::as_path)) {
+        if is_known && files().eq(state.watched_files.iter().map(PathBuf::as_path)) && landscapes == state.watched_landscapes {
             return;
         }
         let files: Vec<PathBuf> = files().map(Path::to_path_buf).collect();
@@ -383,12 +387,14 @@ impl super::HexApp {
             self.workspace_state.disk = DiskWatch::start(move || wake());
         }
         let on_disk = |pane_ui: &Ui| Some(exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id))?.workspace().on_disk(&files));
-        let shown = self.read_sidebar_ui(on_disk).flatten().unwrap_or_else(|| Shown { files: files.clone(), ..Shown::default() });
+        let mut shown = self.read_sidebar_ui(on_disk).flatten().unwrap_or_else(|| Shown { files: files.clone(), ..Shown::default() });
+        shown.folders.extend(landscapes.iter().cloned());
         if let Some(disk) = &self.workspace_state.disk {
             disk.show(shown);
         }
         self.workspace_state.watched_rows = rows;
         self.workspace_state.watched_files = files;
+        self.workspace_state.watched_landscapes = landscapes;
     }
 
     /// Tells the Explorer which files have errors, when there is another list of problems.
