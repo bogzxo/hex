@@ -50,14 +50,20 @@ const ALL: [(WearKind, &str, &str); 9] = [
 
 const PRESETS: [(WearPreset3D, &str); 3] = [(WearPreset3D::Light, "Light"), (WearPreset3D::Used, "Used"), (WearPreset3D::Old, "Old")];
 
-/// Where an effect can be. Painting comes with the brush for it.
-const PLACES: [(WearPlace, &str); 5] = [
+/// Where an effect can be. Paint is last so it can be shown only on effects that already use it.
+const PLACES: [(WearPlace, &str); 6] = [
     (WearPlace::Everywhere, "Everywhere"),
     (WearPlace::Edges, "Edges"),
     (WearPlace::Joints, "Joints"),
     (WearPlace::Low, "Low"),
     (WearPlace::High, "High"),
+    (WearPlace::Paint, "Paint"),
 ];
+
+fn places_of(effect: &WearEffect3D) -> &'static [(WearPlace, &'static str)] {
+    let count = PLACES.len() - usize::from(effect.place != Some(WearPlace::Paint));
+    &PLACES[..count]
+}
 
 /// A number of an effect: its field, its name, its slider and its tooltip.
 type Row = (&'static str, &'static str, [f64; 2], Unit, &'static str);
@@ -244,7 +250,8 @@ impl Bench {
             marked(PageRow::new(field, name, holds).tipped(tip), is_own)
         };
         let preset = choice(PRESETS.map(|(_, name)| name).to_vec(), PRESETS.iter().position(|(own, _)| *own == effect.preset));
-        let place = choice(PLACES.map(|(_, name)| name).to_vec(), PLACES.iter().position(|(own, _)| *own == look.place));
+        let places = places_of(effect);
+        let place = choice(places.iter().map(|&(_, name)| name).collect(), places.iter().position(|(own, _)| *own == look.place));
         let mut blocks: Vec<_> = FIRST.into_iter().map(number).collect();
         blocks.push(Block::Row(PageRow::new("preset", "Preset", preset).tipped("Sets all values that aren't set below")));
         blocks.push(marked(PageRow::new("place", "Where", place).tipped("Part of the object that has the effect"), effect.place.is_some()));
@@ -360,7 +367,12 @@ impl Bench {
             DetailsEvent::Chose(id, chosen) => {
                 match &*id {
                     "preset" => effect.preset = PRESETS.get(chosen).map_or(effect.preset, |(preset, _)| *preset),
-                    _ => effect.place = PLACES.get(chosen).map(|(place, _)| *place),
+                    "place" => {
+                        if let Some(&(place, _)) = places_of(effect).get(chosen) {
+                            effect.place = Some(place);
+                        }
+                    }
+                    _ => return Done::Looked,
                 }
                 id
             }
@@ -408,6 +420,22 @@ impl Bench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn painted_wear_shows_its_placement() {
+        let bench = Bench::default();
+        let material = Material3D::default();
+        let effect = WearEffect3D { place: Some(WearPlace::Paint), ..WearEffect3D::default() };
+        let where_row = |effect: &WearEffect3D| {
+            bench.effect_page(0, effect, &material).blocks.into_iter().find_map(|block| {
+                if let Block::Row(row) = block && row.id == "place" { Some(row.holds) } else { None }
+            }).unwrap()
+        };
+        let Holds::Choice { names, chosen } = where_row(&effect) else { panic!("missing placement choices") };
+        assert_eq!(names[chosen], "Paint");
+        let Holds::Choice { names, .. } = where_row(&WearEffect3D::default()) else { panic!("missing placement choices") };
+        assert!(!names.iter().any(|name| name == "Paint"));
+    }
 
     #[test]
     fn effects_are_written_as_the_engine_reads_them() {

@@ -52,6 +52,7 @@ pub(super) trait FileEditor {
         Err("This editor only writes its own file".into())
     }
     fn history(&mut self, redo: bool);
+    /// Takes the pending request to open a project file as text.
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }

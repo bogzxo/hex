@@ -18,7 +18,7 @@ use horizon::components3d::{Material3D, Materials3D};
 use horizon::hidl::Value;
 use horizon::hidl::documents::{PresetKind, set_preset_field};
 use horizon_ui::controls::Tool;
-use horizon_ui::lists::{LineSource, ListLine};
+use horizon_ui::lists::{LineSource, ListLine, Taken};
 use horizon_ui::look::parts::Variant;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Field, Parts, Rows, Said};
@@ -43,7 +43,8 @@ const USED: &str = "used by";
 const USERS: &str = "users";
 const PAGE: &str = "material";
 const NOTHING: &str = "nothing";
-const SOURCE: &str = "material source";
+const SOURCE_ACTIONS: &str = "material source";
+const OPEN_SOURCE: &str = "open source";
 /// The buttons below the variants.
 const NEW: &str = "new";
 const CREATE: &str = "create";
@@ -66,7 +67,7 @@ pub(super) enum Done {
     /// The same with a new file, which is in front now.
     Made(AssetPath),
     /// Somebody wants to see one of those that have the material.
-    Shows(usize),
+    Shows(usize, Taken),
     OpenSource(AssetPath),
 }
 
@@ -126,7 +127,7 @@ fn images_in(root: &Path) -> Vec<String> {
 
 fn is_image(path: &Path) -> bool {
     let end = path.extension().and_then(|end| end.to_str()).unwrap_or_default();
-    ["png", "jpg", "jpeg", "tga", "webp"].iter().any(|own| end.eq_ignore_ascii_case(own))
+    ["png", "jpg", "jpeg"].iter().any(|own| end.eq_ignore_ascii_case(own))
 }
 
 impl Bench {
@@ -394,8 +395,8 @@ impl Bench {
                     self.choose(path.clone());
                 }
             }
-            (USERS, Said::Took(line, _)) => return Done::Shows(line),
-            (SOURCE, Said::Pressed(_)) => {
+            (USERS, Said::Took(line, taken)) => return Done::Shows(line, taken),
+            (SOURCE_ACTIONS, Said::Pressed(id)) if id == OPEN_SOURCE => {
                 return self.chosen.as_ref().filter(|path| self.saved.contains_key(*path)).cloned().map_or(Done::Looked, Done::OpenSource);
             }
             (MAKES, Said::Pressed(id)) => match &*id {
@@ -418,7 +419,7 @@ impl Bench {
                 let problem = self.problem().map_or_else(|| format!("Can't read {}", path.as_str()), str::to_owned);
                 parts.words(NOTHING, problem, Tone::Danger);
                 if self.saved.contains_key(path) {
-                    parts.actions(SOURCE, vec![Tool::new(SOURCE, "Open as Text").with_variant(Variant::Secondary)]);
+                    parts.actions(SOURCE_ACTIONS, vec![Tool::new(OPEN_SOURCE, "Open as Text").with_variant(Variant::Secondary)]);
                 }
             }
             None => parts.words(NOTHING, "Select a material to edit its values.", Tone::Neutral),
@@ -436,7 +437,7 @@ impl Bench {
     /// The first thing that the engine says is wrong with the material in front.
     pub fn problem(&self) -> Option<&str> {
         let path = self.chosen.as_ref()?.as_str();
-        self.wrong.iter().find(|why| why.contains(path)).map(String::as_str)
+        self.wrong.iter().find(|why| why.strip_prefix(path).is_some_and(|rest| rest.starts_with(':'))).map(String::as_str)
     }
 }
 

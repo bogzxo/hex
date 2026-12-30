@@ -15,7 +15,7 @@ use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{LOADING, SceneView, Steering, ViewCamera};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers};
-use horizon_ui::lists::Landing;
+use horizon_ui::lists::{Landing, Taken};
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
@@ -124,10 +124,11 @@ impl MaterialPage {
             Done::Made(_) => self.keep(before, None),
             // The next change is a step of its own.
             Done::Changed(_) | Done::Looked => self.about = None,
-            Done::Shows(user) => {
+            Done::Shows(user, Taken::Twice | Taken::Entered) => {
                 self.open_source = self.users().get(user).map(|(path, _)| self.root.join(path.as_str()));
                 return;
             }
+            Done::Shows(_, _) => return,
             Done::OpenSource(path) => {
                 self.open_source = Some(self.root.join(path.as_str()));
                 return;
@@ -171,7 +172,7 @@ impl PageModel for MaterialPage {
     }
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
-        self.bench.tip(&self.now, list, line, "Open the garment as text")
+        self.bench.tip(&self.now, list, line, "Double-click to open the garment as text")
     }
 
     fn has_cards(&self) -> bool {
@@ -300,13 +301,16 @@ impl PageModel for MaterialPage {
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        std::fs::write(target, &*self.now[&material]).map_err(|why| format!("Can't write {}: {why}", target.display()))?;
+        crate::editor::write_note(target, self.now[&material].as_bytes())
+            .map_err(|why| format!("Can't write {}: {}", target.display(), std::io::Error::from(why)))?;
         self.take_other(file)
     }
 
     fn files_changed(&mut self, files: &[PathBuf]) {
         self.bench.files_changed(files);
-        self.shots.forget();
+        if Shots::affected_by(files) {
+            self.shots.forget();
+        }
         self.revision += 1;
     }
 
@@ -705,6 +709,70 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_activating_a_used_by_row_opens_the_garment_as_text() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let garment = AssetPath::new("coat.garment.hor");
+        let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+        page.bench.learn(Texts::from([(material.clone(), Rc::from("material Brick {}"))]), &mut page.now);
+        page.bench.choose(material.clone());
+        let file = GarmentFile::read(r#"let garment = { slot: "top", model: "coat.glb", fabric: "brick.material.hor" };"#).unwrap();
+        page.garments.insert(garment.clone(), file);
+
+        page.heard(Side::Left, "users", Said::Took(0, Taken::Pressed));
+        assert_eq!(page.take_source_request(), None);
+        for taken in [Taken::Twice, Taken::Entered] {
+            page.heard(Side::Left, "users", Said::Took(0, taken));
+            assert_eq!(page.take_source_request(), Some(root.path().join(garment.as_str())));
+            assert_eq!(page.take_source_request(), None);
+        }
+    }
+
+    #[test]
+    fn a_broken_material_tab_draws_and_offers_its_source_once() {
+        use crate::engine::project_names::ProjectNames;
+        use horizon::graphics::{Canvas, Font};
+        use horizon_input::MouseButton;
+        use horizon_ui::Theme;
+
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("broken.material.hor");
+        std::fs::write(&file, "material Broken {").unwrap();
+        let mut names = ProjectNames::default();
+        names.read_now(root.path(), std::slice::from_ref(&file));
+        let mut tab = MaterialTab::new(Library3D::new(root.path()), &file).unwrap();
+        tab.learn(&names.index);
+
+        let area = Rect::new(0.0, 0.0, 1280.0, 760.0);
+        let (mut canvas, font, theme) = (Canvas::new(), Font::default(), Theme::default());
+        let mut event_ctx = EventCtx::new(area, area, true, true, false, true, Font::default());
+        let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+        let mut paint = Paint {
+            canvas: &mut canvas, font: &font, theme: &theme, bounds: area, viewport: area, scale: 1.0,
+            focused: true, hovered: false, pressed: false, enabled: true,
+        };
+        tab.paint(&mut paint, area);
+        tab.tick(&mut event_ctx, 1.0 / 60.0);
+        tab.paint(&mut paint, area);
+        tab.draw(area, None, &mut frame);
+        assert!(frame.world3d.as_ref().is_some_and(|world| !world.views.is_empty()));
+
+        let nodes = tab.page.all()[2].access_nodes();
+        fn source_button(nodes: &[horizon_ui::accessibility::AccessNode]) -> Option<Rect> {
+            nodes.iter().find_map(|node| {
+                if node.name == "Open as Text" { Some(node.bounds) } else { source_button(&node.children) }
+            })
+        }
+        let mouse = source_button(&nodes).expect("Open as Text in the broken material panel").center();
+        for down in [true, false] {
+            let event = Event { time: 0.0, event: InputEvent::mouse(MouseButton::Left, down, mouse), modifiers: Modifiers::default(), mouse };
+            tab.event(&mut event_ctx, &event, area);
+        }
+        assert_eq!(tab.take_source_request(), Some(file));
+        assert_eq!(tab.take_source_request(), None);
+    }
 
     #[test]
     fn a_step_back_brings_the_material_that_was_in_front_then() {

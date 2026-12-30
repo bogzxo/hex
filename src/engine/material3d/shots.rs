@@ -94,6 +94,14 @@ fn make(root: &Path, store: &ThumbnailStore, (name, of, materials): &Wanted) -> 
 }
 
 impl Shots {
+    /// Whether a project change can invalidate a thumbnail even if its material and garment fields are unchanged.
+    pub fn affected_by(files: &[PathBuf]) -> bool {
+        files.is_empty() || files.iter().any(|file| {
+            let end = file.extension().and_then(|end| end.to_str()).unwrap_or_default().to_ascii_lowercase();
+            matches!(&*end, "glb" | "gltf" | "bin" | "obj" | "mtl" | "png" | "jpg" | "jpeg")
+        })
+    }
+
     pub fn new(root: PathBuf, store: ThumbnailStore) -> Self {
         Self { root, store, all: RefCell::default(), asks: RefCell::default(), answers: channel() }
     }

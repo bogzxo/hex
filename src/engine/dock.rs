@@ -115,6 +115,24 @@ mod tests {
     }
 
     #[test]
+    fn double_clicking_a_material_card_opens_its_editor() {
+        use horizon::graphics::Font;
+        use horizon_ui::lists::Taken;
+        use horizon_ui::view::{Said, ViewModel};
+
+        let file = "brick.material.hor";
+        let mut shown = with_files("scene 3d\nentity Shelf {}\n", &[file]);
+        let path = shown.view().root.as_ref().unwrap().join(file);
+        let bounds = Shown::BOUNDS;
+        let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::default());
+        let view = shown.view_mut();
+        ViewModel::heard(&mut **view.dock_mut(), CARDS, Said::Took(0, Taken::Twice), &mut ctx);
+        view.grant_dock_wishes(&mut ctx, bounds);
+        assert_eq!(view.editors.front_path(), Some(path));
+        assert!(view.files_to_open.is_empty());
+    }
+
+    #[test]
     fn a_card_is_pulled_over_the_tree_and_let_go_there() {
         let mut shown = with_files("scene 2d\nentity Shelf {}\n", &["cat.png", "Main.hor"]);
         let (from, tree) = (shown.in_dock("cat").center(), shown.view().children.tree.area());
