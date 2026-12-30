@@ -961,6 +961,7 @@ fn paint(area: Rect, draw: impl FnOnce(&mut Paint<'_>)) {
 /// The tab as Hex has it, until the model stands there and somebody walks in the corner.
 fn tab(folder: &Folder) -> (RigTab, Frame) {
     let mut tab = RigTab::new(Library3D::new(&folder.0), &folder.0.join(MODEL)).unwrap();
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
     let until = Instant::now() + Duration::from_secs(50);
     while frame.world3d.as_ref().is_none_or(|shown| shown.views.len() < 2) {
@@ -1059,6 +1060,7 @@ fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
         paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     };
     let press = |tab: &mut RigTab, at: Vec2| {
+        send(tab, InputEvent::MouseMotion(at), at);
         for down in [true, false] {
             send(tab, InputEvent::mouse(MouseButton::Left, down, at), at);
         }
