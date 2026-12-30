@@ -57,7 +57,7 @@ impl EngineWorkspaceView {
     fn open_asset(&mut self, path: PathBuf) {
         match Category::path(&path) {
             Some(Category::Scenes | Category::Prefabs) => self.load(path),
-            Some(Category::Scripts | Category::Environments) => self.files_to_open.push((path, None)),
+            Some(Category::Scripts | Category::Environments | Category::Materials) => self.files_to_open.push((path, None)),
             _ if self.dock().is_animation(&path) => self.try_clips(path),
             _ if incoming::is_model(&path) => self.open_rig(&path),
             _ => {}

@@ -2,6 +2,18 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.2
+
+### Projects
+
+- **3D projects made with 5.1:** the hair file of the character has a new version. Until it is replaced, the character shows its simple hair, and Problems names the file. Copy `models/figure.groom` from a new 3D project over the one in your project. Hex doesn't replace it by itself.
+
+### Materials
+
+- **Material files** (`*.material.hor`) appear in the assets and can be based on another material. A `Material3D` uses one with `material: "materials/brick.material.hor"` and overrides single fields.
+- **Inspector:** the fields of `Material3D` are in groups: textures, displacement, emission, coat, glass, detail, layer, fabric, sheer, skin, brushed metal and weather.
+- **Separate textures** for occlusion, roughness, metallic and height. Export packs them into one.
+
 ## HexRS 5.1
 
 ### Updates

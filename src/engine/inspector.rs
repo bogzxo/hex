@@ -191,7 +191,17 @@ fn last(key: &str) -> &str {
 
 /// Whether a field names a map of a surface.
 pub(super) fn is_map(key: &str) -> bool {
-    last(key).ends_with("_map")
+    // The groups of a `Material3D`. One of a prefab has the name of the component in front.
+    let of_a_group = match key.rsplit_once('.') {
+        Some((of, field)) => match last(of) {
+            "maps" => true,
+            "detail" => matches!(field, "normal" | "roughness"),
+            "layer" => field == "mask",
+            _ => false,
+        },
+        None => false,
+    };
+    of_a_group || last(key).ends_with("_map")
 }
 
 /// Whether a reference field takes a picture, by its name or by what it holds now.
@@ -206,6 +216,9 @@ pub(super) fn is_picture(key: &str, value: &str) -> bool {
 }
 
 fn classify(key: &str, value: &str) -> Kind {
+    if is_map(key) {
+        return Kind::Reference;
+    }
     let key = last(key);
     if matches!(value, "true" | "false") {
         return Kind::Toggle;
@@ -273,7 +286,7 @@ fn classify(key: &str, value: &str) -> Kind {
             | "script"
             | "target"
             | "audio"
-    ) || is_map(key)
+    )
         || value
             .trim_matches('"')
             .rsplit_once('.')

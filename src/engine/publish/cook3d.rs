@@ -12,7 +12,6 @@ use horizon::scene3d::{cook_game, finish_light};
 
 use super::package::{Entries, Files, is_3d_document};
 use super::reach::{self, Plan};
-use super::super::presets3d;
 use super::Event;
 
 /// What a pack doesn't need once the game is cooked.
@@ -42,8 +41,8 @@ pub(super) fn cook(
     if documents.is_empty() {
         return Ok(Cooked::default());
     }
-    // Their tables of colors come along.
-    documents.extend(entries.keys().filter(|path| path.ends_with(presets3d::ENDING)).cloned());
+    // Their tables of colors come along, and the textures of materials.
+    documents.extend(entries.keys().filter(|path| horizon::hidl::documents::PresetKind::of(path).is_some()).cloned());
     let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
     let mut service = CookService::new(root, WorkScheduler::new(workers));
     let mut said = Instant::now();

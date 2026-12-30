@@ -21,7 +21,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
-use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
+use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_fences};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
@@ -31,7 +31,7 @@ use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene_view::{CLICK, CameraInput, CameraSight, LOADING, SceneView, join, paint_layer, wake};
-use horizon::scene3d::Detail3D;
+use horizon::scene3d::{Detail3D, HairFault};
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::overlay::{Notice, Plate, PlateCorner, PlateSign, SceneOverlay, Snap, Span, corner_at, corners_of, plane_meets, stepped};
@@ -52,6 +52,7 @@ use super::grass3d::{self, Brush, MapAsked, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
+use super::project_names::Materials;
 use horizon_ui::look::{parts, text};
 use super::sculpt3d;
 use super::plates::Plates;
@@ -658,6 +659,8 @@ pub(super) struct Viewport3D {
     kept: HashMap<PathBuf, Kept>,
     /// The presets that the shown scene knows.
     presets: Option<Presets>,
+    /// The material files that the scene knows.
+    materials: Option<Materials>,
     /// Whatever is held here, the stage knows that something is.
     hold: Option<(Hold, Vec2)>,
     pick: Option<PickTicket>,
@@ -681,8 +684,8 @@ pub(super) struct Viewport3D {
     copied: Option<Vec3>,
     /// What there is to say about the size of the model that landed last.
     odd: Option<String>,
-    /// What the console has been told about strands of hair that can't be drawn.
-    hair_faults: Vec<String>,
+    /// What the console and the list of problems have been told about strands of hair that can't be drawn.
+    hair_faults: Vec<HairFault>,
     /// V is held, and what is dragged goes with one of its corners.
     by_corner: bool,
     /// Metres.
@@ -733,6 +736,7 @@ impl Viewport3D {
             sculpted: false,
             kept: HashMap::new(),
             presets: None,
+            materials: None,
             hold: None,
             pick: None,
             picks_also: false,
@@ -884,13 +888,22 @@ impl Viewport3D {
         self.presets = Some(presets.clone());
     }
 
+    /// Lets the scene know the material files of the project.
+    fn give_materials(&mut self, materials: &Materials) {
+        if self.materials.as_ref().is_some_and(|known| known.is(materials)) {
+            return;
+        }
+        materials.read().clone().provide(&mut self.scene.world);
+        self.materials = Some(materials.clone());
+    }
+
     /// Goes to another document of the same project, and keeps what there is of the one before.
     fn turn_to(&mut self, path: &Path) {
         if self.path == path {
             return;
         }
         self.leave_chunks();
-        self.presets = None;
+        (self.presets, self.materials) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
         self.scene.follow(&BTreeMap::new(), None);
@@ -937,7 +950,7 @@ impl Viewport3D {
         game: Option<&LivePoses>,
         chosen: Vec<usize>,
         painting: bool,
-        tried: Option<(usize, &EnvironmentPreset3D)>,
+        tried: Option<(usize, &FieldSet3D)>,
         area: Rect,
         card: Option<&Card>,
         frame: &mut Frame,
@@ -1711,6 +1724,7 @@ impl EngineWorkspaceView {
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         view.give_presets(&self.names.index.presets, |path| self.reference(path));
+        view.give_materials(&self.names.index.materials);
         let painting = self.chosen_to_paint().is_some();
         let tried = self.preset_to_try().map(|(index, preset)| (index, &preset.values));
         view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, tried, area, card, frame);
@@ -1890,7 +1904,7 @@ impl EngineWorkspaceView {
         if let Some(view) = self.view3d.get_mut() {
             let now = view.stage.extractor.hair_faults(&view.scene.world);
             if now != view.hair_faults {
-                problems.extend(now.iter().filter(|fault| !view.hair_faults.contains(fault)).cloned());
+                problems.extend(now.iter().filter(|fault| !view.hair_faults.contains(fault)).map(|fault| fault.message.clone()));
                 view.hair_faults = now;
             }
         }
@@ -1914,7 +1928,11 @@ impl EngineWorkspaceView {
 
     /// What of the open 3D document can't be read, for the list of problems and the count in the status bar.
     pub(crate) fn unreadable_places(&self) -> Vec<crate::bridge::DiagnosticItem> {
-        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.scene.faults(&view.path))
+        let text = self.document.as_ref().map_or("", |document| document.source.as_str());
+        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| {
+            let hair = view.hair_faults.iter().map(|fault| hair_problem(&view.path, text, fault));
+            view.scene.faults(&view.path).into_iter().chain(hair).collect()
+        })
     }
 
     /// A 3D game without a camera shows nothing and one without a light is black, which looks like a fault.
@@ -2871,6 +2889,17 @@ impl EngineWorkspaceView {
 
 /// The place of a [`Viewport3D`] in the view, empty until it is needed. Drawing has only a shared hold of the view.
 pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
+
+/// A fault of hair as the list of problems has it, at the first place in the scene that names the file. A figure from a prefab has none
+/// there, and the fault then stands at the beginning.
+fn hair_problem(path: &Path, text: &str, fault: &HairFault) -> crate::bridge::DiagnosticItem {
+    use crate::bridge::{DiagnosticItem, Severity};
+    let named = format!("\"{}\"", fault.path.as_str());
+    let place = text.lines().enumerate().find_map(|(line, text)| Some((line, text[..text.find(&named)?].chars().count(), named.chars().count())));
+    let (line, column, length) = place.unwrap_or_default();
+    let severity = if fault.is_unreadable { Severity::Error } else { Severity::Warning };
+    DiagnosticItem { path: path.to_owned(), line, column, length, message: fault.message.clone(), severity, source: String::new() }
+}
 
 #[cfg(test)]
 mod tests {

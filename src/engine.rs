@@ -1054,7 +1054,7 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments]);
+        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments, Category::Materials]);
         assets.extend(beside);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
@@ -1169,7 +1169,7 @@ impl EngineWorkspaceView {
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
         self.is_behind = true;
-        if Category::path(path) == Some(Category::Environments) {
+        if matches!(Category::path(path), Some(Category::Environments | Category::Materials)) {
             self.names.forget();
         }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {

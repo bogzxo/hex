@@ -422,6 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn hair_of_an_older_version_is_a_problem_that_says_what_to_do() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut old = include_bytes!("../character/figure.groom").to_vec();
+        old[7] = 1;
+        std::fs::write(folder.path().join("figure.groom"), &old).unwrap();
+        let mut shown = Shown::new("scene 3d\nentity A {\n    Hair3D hair { groom: \"figure.groom\" },\n}\n");
+        shown.view_mut().project = Some(folder.path().to_path_buf());
+        let began = std::time::Instant::now();
+        let problem = loop {
+            settings(&shown);
+            shown.frame();
+            if let [problem] = &shown.view().unreadable_places()[..] {
+                break problem.clone();
+            }
+            assert!(began.elapsed().as_secs() < 20, "nobody says that the file can't be read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!((problem.line, problem.column, problem.length, problem.is_error()), (2, 25, 14, true));
+        assert!(problem.message.contains("figure.groom: ") && problem.message.contains("version 1") && problem.message.contains("a new 3D project"), "{}", problem.message);
+        assert!(std::fs::read(folder.path().join("figure.groom")).unwrap() == old, "the file was changed");
+    }
+
+    #[test]
     fn a_menu_of_the_plates_opens_and_an_entry_closes_it() {
         let mut shown = shown();
         let light = |shown: &Shown| shown.view().view3d.borrow().as_ref().unwrap().scene.light();

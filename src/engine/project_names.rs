@@ -18,7 +18,29 @@ use super::assets_dock::Category;
 use super::document::{Document, Field, FileChange, script_enums, unquote};
 use super::prefabs;
 use super::presets3d::Presets;
+use horizon::components3d::Materials3D;
 use super::tags::{self, TAGS};
+
+/// The texts of the material files of a project, and what the engine reads in them.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Materials(Arc<BTreeMap<String, String>>, Arc<Materials3D>);
+
+impl Materials {
+    fn new(texts: BTreeMap<String, String>) -> Self {
+        let places: Vec<_> = texts.keys().cloned().collect();
+        // What is wrong in one is told where it is opened.
+        let (read, _) = Materials3D::load(&places, |path| texts.get(path).cloned().ok_or_else(|| format!("File not found: {path}")));
+        Self(Arc::new(texts), Arc::new(read))
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.1, &other.1)
+    }
+
+    pub fn read(&self) -> &Materials3D {
+        &self.1
+    }
+}
 
 /// A file larger than this names nothing that is looked for.
 const LARGEST: usize = 4 << 20;
@@ -77,6 +99,8 @@ pub(super) struct Index {
     pub rules: Vec<Rule>,
     pub files: BTreeMap<PathBuf, Arc<FileNames>>,
     pub presets: Presets,
+    /// The material files, by their places in the project.
+    pub materials: Materials,
     stamps: HashMap<PathBuf, Stamp>,
     /// What the scripts declared when the scenes were read with them.
     declared: Arc<(Declared, BTreeMap<String, gameplay::Place>)>,
@@ -144,6 +168,11 @@ impl Index {
         let presets = Presets::of_files(files.iter().filter(is_preset).filter_map(read).collect());
         // The tab that shows them is built again only for others.
         new.presets = if presets.is_like(&self.presets) { self.presets.clone() } else { presets };
+
+        let is_material = |path: &&PathBuf| Category::path(path) == Some(Category::Materials);
+        let place = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let texts: BTreeMap<_, _> = files.iter().filter(is_material).filter_map(read).map(|(path, text)| (place(&path), text)).collect();
+        new.materials = if texts == *self.materials.0 { self.materials.clone() } else { Materials::new(texts) };
 
         let (mut declared, mut types) = (Declared::default(), BTreeMap::new());
         let is_script = |path: &Path| Category::path(path) == Some(Category::Scripts);
