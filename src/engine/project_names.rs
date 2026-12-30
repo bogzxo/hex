@@ -952,9 +952,9 @@ mod tests {
         let files = [
             (root.path().join(material), "material Leather {}"),
             (root.path().join("coat.garment.hor"), r#"let garment = { slot: "top", model: "coat.glb", fabric: "leather.material.hor" };"#),
-            (prefab, "prefab 3d\nentity Visitor { Garment3D { garment: \"coat.garment.hor\" }, }"),
+            (prefab, "prefab 3d\nentity Visitor { Garment3D coat { garment: \"coat.garment.hor\" }, }"),
             (scene.clone(), "scene 3d\nentity Guest: visitor {}"),
-            (direct.clone(), "scene 3d\nentity Chair { Material3D { material: \"leather.material.hor\" }, }"),
+            (direct.clone(), "scene 3d\nentity Chair { Material3D finish { material: \"leather.material.hor\" }, }"),
         ];
         for (path, text) in &files {
             std::fs::write(path, text).unwrap();

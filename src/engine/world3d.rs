@@ -1204,15 +1204,17 @@ mod tests {
 entity House {
     Path3D outline { points: [(0, 0, 0), (6, 0, 0), (6, 0, 5), (0, 0, 5)], closed: true, corners: sharp },
     FloorPlan3D plan {},
-    entity Window { Opening3D window { wall: 0, along: 2, sill: 1, model: "Window.obj" } },
+    entity Window { Opening3D window { wall: 0, along: 2, size: (1.2, 1), sill: 1, model: "Window.obj" } },
 }
 "#;
         let (mut scene, document) = open(text.into());
         let (house, window) = (scene.id_of(0).unwrap(), scene.id_of(1).unwrap());
+        show_buildings(&mut scene.world);
+        let model = *scene.world.children_of(window).unwrap().first().expect("the window has a model before isolation");
+        let part = building_section(&scene.world, house).unwrap();
         scene.isolate(&document, vec![vec!["House".into(), "Window".into()]]);
         show_buildings(&mut scene.world);
-        let model = scene.world.children_of(window).unwrap()[0];
-        let part = building_section(&scene.world, house).unwrap();
+        assert_eq!(scene.world.children_of(window).unwrap(), &[model]);
         let shown = |scene: &DocumentWorld3D| {
             scene.world.entity(house).unwrap().component_infos()
                 .find(|info| info.id == part).unwrap().enabled
