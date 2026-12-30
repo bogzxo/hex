@@ -93,7 +93,7 @@ impl Bake {
                 }
             });
             if !goes_on() {
-                return Err("The navigation preview was stopped.".to_owned());
+                return Err("The navigation preview was canceled.".to_owned());
             }
             if triangles == 0 {
                 return Err("The selected agent has no walkable surface here.".to_owned());

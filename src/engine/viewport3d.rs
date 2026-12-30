@@ -4105,8 +4105,8 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        // All weather presets share an environment. Each tube preset starts a new path here.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 33 + super::super::ways::TubePreset::ALL.len());
+        // Of the weathers only the first is made, a scene has one. The last that came were the three tubes.
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 36);
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.
