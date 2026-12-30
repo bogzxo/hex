@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
 
 use glam::{Affine3, Quat, Vec2, Vec3};
 use horizon::build3d::{PolygonMesh, Selection};
@@ -16,6 +17,7 @@ use horizon_ui::{
 
 use super::super::block_mesh::{self, Operation};
 use super::super::document::Document;
+use super::super::file_editor::ProjectTask;
 use super::super::world3d::DocumentWorld3D;
 use super::super::floor_plan::{self, component};
 use super::super::{Category, EngineWorkspaceView, gizmos3d, pipeline};
@@ -64,7 +66,7 @@ pub(super) struct ShapeSave {
     path: PathBuf,
     revision: u64,
     open: Option<Vec<String>>,
-    answer: Receiver<Result<String, String>>,
+    task: ProjectTask<Result<String, String>>,
 }
 
 pub(super) struct ShapeEdit {
@@ -226,18 +228,17 @@ impl EngineWorkspaceView {
             self.result(Err("A shape change is still being saved.".into()));
             return;
         }
-        let (send, answer) = channel();
-        let (root, path, source) = (root.clone(), document.path.clone(), document.source.clone());
-        let worker_path = path.clone();
-        match std::thread::Builder::new().name("hex-shape-save".into()).spawn(move || {
-            let changed = Document::parse(worker_path, source).and_then(|mut draft| {
+        let path = document.path.clone();
+        let snapshot = (root.clone(), path.clone(), document.source.clone());
+        let mut task = ProjectTask::default();
+        match task.start_with(snapshot, move |(root, path, source)| {
+            Document::parse(path, source).and_then(|mut draft| {
                 work(&root, &mut draft)?;
                 Ok(draft.source)
-            });
-            let _ = send.send(changed);
+            })
         }) {
-            Ok(_) => view.shape_save = Some(ShapeSave { path, revision: document.revision(), open, answer }),
-            Err(why) => self.result(Err(format!("Can't start saving the shape. {why}"))),
+            Ok(()) => view.shape_save = Some(ShapeSave { path, revision: document.revision(), open, task }),
+            Err((_, why)) => self.result(Err(why)),
         }
     }
 
@@ -245,12 +246,10 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else {
             return false;
         };
-        let Some(save) = &view.shape_save else { return false };
-        let result = match save.answer.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err("The shape save stopped before finishing.".into()),
+        let Some(result) = view.shape_save.as_mut().and_then(|save| save.task.finish(Some(Instant::now()))) else {
+            return false;
         };
+        let result = result.and_then(|written| written);
         let save = view.shape_save.take().unwrap();
         let result = result.and_then(|source| {
             if self.running || document.path != save.path || document.revision() != save.revision {
@@ -806,7 +805,7 @@ mod tests {
     use super::*;
     use crate::engine::script_saved_tests::Shown;
     use horizon::blockout3d::BlockSpec;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     const SCENE: &str = r#"scene 3d
 entity Block { BlockMesh3D shape { mesh: "old.block.json" } }

@@ -1,6 +1,5 @@
 //! Reads, writes and edits the polygon file of a BlockMesh3D.
 
-use std::io::Write as _;
 use std::path::{Component, Path};
 
 use glam::Vec3;
@@ -8,6 +7,7 @@ use horizon::build3d::{PolygonMesh, Selection};
 use sha2::{Digest, Sha256};
 
 use super::document::{self, Document, Write};
+use super::file_editor::{ProjectSave, project_file, save_project_file};
 
 pub(super) const BLOCK_MESH: &str = "BlockMesh3D";
 
@@ -110,28 +110,20 @@ impl ShapeFile {
     }
 
     pub fn write(&self) -> Result<(), String> {
-        let file = self.root.join(&self.relative);
-        let folder = file.parent().ok_or("The shape needs a folder.")?;
-        std::fs::create_dir_all(folder).map_err(|why| why.to_string())?;
-        let folder = folder.canonicalize().map_err(|why| why.to_string())?;
-        if !folder.starts_with(&self.root) {
-            return Err("The shape folder must be inside the project.".into());
+        let relative = Path::new(&self.relative);
+        let target = project_file(&self.root, relative)?;
+        let same = |bytes: &[u8]| bytes == self.data.as_slice();
+        let occupied = || "The shape file already exists with different contents.".to_owned();
+        match std::fs::read(target) {
+            Ok(bytes) => return if same(&bytes) { Ok(()) } else { Err(occupied()) },
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+            Err(why) => return Err(why.to_string()),
         }
-        if !file.is_file() {
-            let mut temp =
-                tempfile::NamedTempFile::new_in(&folder).map_err(|why| why.to_string())?;
-            temp.write_all(&self.data).map_err(|why| why.to_string())?;
-            temp.as_file().sync_all().map_err(|why| why.to_string())?;
-            match temp.persist_noclobber(&file) {
-                Ok(_) => {}
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.to_string()),
-            }
+        match save_project_file(&self.root, relative, &self.data, |before| before.is_none())? {
+            ProjectSave::Written => Ok(()),
+            ProjectSave::Changed(Some(bytes)) if same(&bytes) => Ok(()),
+            ProjectSave::Changed(_) => Err(occupied()),
         }
-        if std::fs::read(&file).map_err(|why| why.to_string())? != self.data {
-            return Err("The shape file already exists with different contents.".into());
-        }
-        Ok(())
     }
 }
 
