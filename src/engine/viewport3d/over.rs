@@ -649,7 +649,10 @@ mod tests {
         shown.frame();
         shown.send(InputEvent::moved(quality.center()));
         shown.click(quality.center());
-        assert!(shown.view().view3d.borrow().as_deref().unwrap().popup.is_some());
+        assert!(matches!(shown.view().popup, Some(Popup::Qualities)));
+        let mut held = shown.view().view3d.borrow_mut();
+        let view = held.as_deref_mut().unwrap();
+        assert!(view.stage.shows_loading(&view.path), "the menu opened during loading");
     }
 
     #[test]
