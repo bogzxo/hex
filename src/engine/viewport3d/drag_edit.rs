@@ -45,6 +45,10 @@ pub(super) struct FieldPreview {
 }
 
 impl FieldPreview {
+    pub(super) fn authored(self) -> (usize, usize, &'static str, String) {
+        (self.entity, self.component, self.field, self.value.text())
+    }
+
     pub(super) fn matches(self, entity: usize, component: Option<usize>, field: &str) -> bool {
         self.entity == entity && Some(self.component) == component && self.field == field
     }
@@ -110,6 +114,12 @@ impl DragEdit {
 
     pub(super) fn matches(&self, document: &Document) -> bool {
         self.revision == document.revision()
+    }
+
+    pub(super) fn write_live(&mut self, document: &mut Document, write: impl FnOnce(&mut Document) -> Result<(), String>) -> Result<(), String> {
+        let result = write(document);
+        self.revision = document.revision();
+        result
     }
 
     pub(super) fn finish(

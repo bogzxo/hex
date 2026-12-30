@@ -546,6 +546,13 @@ struct Dragged {
     field: Option<FieldPreview>,
 }
 
+impl Dragged {
+    fn place(&self, index: usize) -> Option<Place3> {
+        let at = self.ahead.binary_search_by_key(&index, |(index, _)| *index).ok()?;
+        Some(self.ahead[at].1)
+    }
+}
+
 /// What a key writes into a number.
 fn figure(key: Key) -> Option<char> {
     const ROW: [Key; 10] = [Key::Number0, Key::Number1, Key::Number2, Key::Number3, Key::Number4, Key::Number5, Key::Number6, Key::Number7, Key::Number8, Key::Number9];
@@ -691,7 +698,7 @@ pub(super) struct Viewport3D {
     /// Where the menu opens once it is known what is there, after a right click.
     menu_at: Option<Vec2>,
     /// The poses of the running game that are on show, by their version, and what was held then.
-    followed: Option<(u64, Option<usize>)>,
+    followed: Option<(u64, Vec<usize>)>,
     dragged: Option<Dragged>,
     /// When the models that are still cooked were last put in the order of their distance.
     sorted: Option<Instant>,
@@ -951,7 +958,7 @@ impl Viewport3D {
         (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
-        self.scene.follow(&BTreeMap::new(), None);
+        self.scene.follow(&BTreeMap::new(), &[]);
         let next = self.kept.remove(path);
         let next = next.unwrap_or_else(|| Kept {
             scene: DocumentWorld3D::new(&self.library.root),
@@ -989,6 +996,21 @@ impl Viewport3D {
         }
     }
 
+    fn follow_game(&mut self, document: &Document, game: Option<&LivePoses>, read: bool) {
+        let followed = game.map(|game| {
+            let held = self.dragged.as_ref().filter(|drag| drag.edit.matches(document)).map_or_else(Vec::new, |drag| {
+                if drag.ahead.is_empty() { vec![drag.index] } else { drag.ahead.iter().map(|(index, _)| *index).collect() }
+            });
+            (game.solid_version, held)
+        });
+        if self.followed != followed || read && followed.is_some() {
+            let held = followed.as_ref().map_or(&[][..], |(_, held)| held.as_slice());
+            self.scene.follow(game.map_or(&BTreeMap::new(), |game| &game.solid), held);
+            self.followed = followed;
+            self.ground_known = false;
+        }
+    }
+
     fn draw(
         &mut self,
         document: &Document,
@@ -1004,13 +1026,7 @@ impl Viewport3D {
         let read = std::mem::take(&mut self.was_read);
         document.masks.show(&mut self.scene.world);
         self.sculpted |= document.lands.show(&mut self.scene.world);
-        let held = self.dragged.as_ref().map(|dragged| dragged.index);
-        let followed = game.map(|game| (game.solid_version, held));
-        if self.followed != followed || read && followed.is_some() {
-            self.followed = followed;
-            self.scene.follow(game.map_or(&BTreeMap::new(), |game| &game.solid), held);
-            self.ground_known = false;
-        }
+        self.follow_game(document, game, read);
         self.ground_known &= !read;
         if self.sculpted && !self.brush.is_painting() {
             (self.sculpted, self.ground_known) = (false, false);
@@ -1189,10 +1205,9 @@ impl Viewport3D {
 
     /// Where the handles of an entity stand.
     fn stand(&self, document: &Document, index: usize) -> Stand {
-        let ahead = self.dragged.iter().filter(|dragged| dragged.edit.matches(document))
-            .flat_map(|dragged| &dragged.ahead).find(|(other, _)| *other == index);
+        let ahead = self.dragged.as_ref().filter(|dragged| dragged.edit.matches(document)).and_then(|dragged| dragged.place(index));
         let world = self.falling.as_ref().and_then(|falling| falling.world_of(index)).unwrap_or_else(|| match ahead {
-            Some((_, place)) => {
+            Some(place) => {
                 let parent = document.entities[index].parent;
                 parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent)) * place.matrix()
             }
@@ -1564,7 +1579,7 @@ impl EngineWorkspaceView {
             return Some(value.value.text());
         }
         let drag = view.dragged.as_ref().filter(|drag| component.is_none() && drag.edit.matches(document))?;
-        let place = drag.ahead.iter().find(|(entity, _)| *entity == index)?.1;
+        let place = drag.place(index)?;
         let value = match field {
             "position" => place.position,
             "rotation" => place.rotation,
@@ -2663,6 +2678,7 @@ impl EngineWorkspaceView {
         let now = dragged.pull.parent * pulled.place.matrix();
         let mut places = vec![(dragged.index, pulled.place)];
         places.extend(dragged.along.places(dragged.pull.grip, now));
+        places.sort_unstable_by_key(|(index, _)| *index);
         dragged.says = pulled.says;
         dragged.met = pulled.met;
         self.hover = Some(point);
@@ -2674,6 +2690,14 @@ impl EngineWorkspaceView {
             };
             Some(FieldPreview { entity: dragged.index, component, field, value })
         });
+        if self.running {
+            let field = dragged.field.map(FieldPreview::authored);
+            let result = dragged.edit.write_live(document, |doc| doc.set_places_and_field(&places, field, false));
+            if result.is_err() {
+                self.result(result);
+                return;
+            }
+        }
         if !view.scene.is_up_to_date(document) {
             view.scene.read(document);
         }
@@ -2738,7 +2762,7 @@ impl EngineWorkspaceView {
         if let (Some(dragged), Some(document)) = (view.dragged.take(), &mut self.document) {
             let has_preview = !dragged.ahead.is_empty();
             let written = dragged.edit.finish(document, keep, |doc| {
-                let field = dragged.field.map(|field| (field.entity, field.component, field.field, field.value.text()));
+                let field = dragged.field.map(FieldPreview::authored);
                 if has_preview { doc.set_places_and_field(&dragged.ahead, field, false) } else { Ok(()) }
             });
             if has_preview {
@@ -3488,7 +3512,7 @@ mod tests {
         }
         document.change_text(source).unwrap();
         let area = view.layout(BOUNDS).view;
-        view.select(Some(0));
+        view.choose((1..2301).rev().chain(std::iter::once(0)).collect());
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
         let on = |view: &mut EngineWorkspaceView, x: f32| {
@@ -3513,18 +3537,84 @@ mod tests {
         drag(&mut view);
         assert_eq!(view.document.as_ref().unwrap().source, before);
         assert!((shown(&mut view) - 2.0).abs() < 0.01, "{}", shown(&mut view));
+        let document = view.document.as_ref().unwrap();
+        for index in 1..2301 {
+            let position = view.viewport_drag_value(document, index, None, "position").unwrap();
+            assert_eq!(position, format!("({}, 0, -30)", index + 11));
+        }
         send(&mut view, InputEvent::key(Key::Escape, true), to);
         assert_eq!(shown(&mut view), 0.0, "it goes back");
 
         send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
         drag(&mut view);
         send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
-        let document = view.document.as_mut().unwrap();
-        assert_eq!(document.source, before.replace("(0, 0, -5)", "(2, 0, -5)"));
+        let document = view.document.as_ref().unwrap();
+        let last = document.entities.last().unwrap();
+        assert_eq!(last.place(&document.source).position, Vec3::new(2311.0, 0.0, -30.0));
         assert!((shown(&mut view) - 2.0).abs() < 0.01);
         view.document.as_mut().unwrap().undo();
         assert_eq!(view.document.as_ref().unwrap().source, before, "it is one step");
         assert_eq!(shown(&mut view), 0.0);
+    }
+
+    #[test]
+    fn a_running_scene_hears_a_drag_before_release() {
+        let mut view = view();
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let before = view.document.as_ref().unwrap().source.clone();
+        view.set_runtime(true, false);
+        view.follow_scene(Path::new("Test.scene.hor"));
+        let area = view.layout(BOUNDS).view;
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
+        let on = |x| area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap();
+        let (from, to) = (on(0.8), on(2.8));
+        assert!(view.grab_3d(from, area, false));
+        view.pull_3d(to, area, false, false);
+        let edits = view.live_edits();
+        assert!(edits.iter().any(|edit| matches!(edit, horizon::bridge::BridgeMessage::SetComponent { entity, component, fields }
+            if entity.iter().map(String::as_str).eq(["Box"]) && component == "Transform3D" && fields == "position: (2, 0, -5)")), "{edits:?}");
+        view.release_3d(true);
+        assert!(view.live_edits().is_empty(), "release does not send the position twice");
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+    }
+
+    #[test]
+    fn game_updates_keep_the_pose_of_every_dragged_entity() {
+        let mut view = view();
+        let document = view.document.as_mut().unwrap();
+        let source = format!("{}entity Other {{ position: (5, 0, -5) }}\nentity Free {{ position: (9, 0, -5) }}\n", document.source);
+        document.change_text(source).unwrap();
+        view.choose(vec![1, 0]);
+        view.viewport.tool = Tool::Move;
+        view.set_runtime(true, false);
+        let pose = |x| super::super::world3d::Shown { pose: Some(Transform3D::at(Vec3::new(x, 0.0, -5.0))), enabled: None };
+        let mut game = LivePoses::default();
+        game.solid = BTreeMap::from([("Box".into(), pose(0.0)), ("Other".into(), pose(5.0)), ("Free".into(), pose(19.0))]);
+        game.solid_version = 1;
+        let track = |view: &mut EngineWorkspaceView, game: &LivePoses| {
+            let document = view.document.as_ref().unwrap();
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            viewport.read_now(document);
+            let read = std::mem::take(&mut viewport.was_read);
+            viewport.follow_game(document, Some(game), read);
+            [0, 1, 2].map(|index| viewport.scene.world.world_matrix(viewport.scene.id_of(index).unwrap()).unwrap().translation.x)
+        };
+        assert_eq!(track(&mut view, &game), [0.0, 5.0, 19.0]);
+        let area = view.layout(BOUNDS).view;
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
+        let on = |x| area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap();
+        let (from, to) = (on(0.8), on(2.8));
+        assert!(view.grab_3d(from, area, false));
+        view.pull_3d(to, area, false, false);
+        game.solid = BTreeMap::from([("Box".into(), pose(20.0)), ("Other".into(), pose(25.0)), ("Free".into(), pose(30.0))]);
+        game.solid_version = 2;
+        let at = track(&mut view, &game);
+        assert!((at[0] - 2.0).abs() < 0.01 && (at[1] - 7.0).abs() < 0.01, "{at:?}");
+        assert_eq!(at[2], 30.0);
+        view.release_3d(true);
+        assert_eq!(track(&mut view, &game), [20.0, 25.0, 30.0]);
     }
 
     /// A number that is typed while a handle is held counts and not the pointer, and Enter lets go.
