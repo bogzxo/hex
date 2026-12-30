@@ -1189,7 +1189,8 @@ impl Viewport3D {
 
     /// Where the handles of an entity stand.
     fn stand(&self, document: &Document, index: usize) -> Stand {
-        let ahead = self.dragged.iter().flat_map(|dragged| &dragged.ahead).find(|(other, _)| *other == index);
+        let ahead = self.dragged.iter().filter(|dragged| dragged.edit.matches(document))
+            .flat_map(|dragged| &dragged.ahead).find(|(other, _)| *other == index);
         let world = self.falling.as_ref().and_then(|falling| falling.world_of(index)).unwrap_or_else(|| match ahead {
             Some((_, place)) => {
                 let parent = document.entities[index].parent;
@@ -3480,6 +3481,12 @@ mod tests {
     #[test]
     fn a_drag_in_a_large_scene_writes_the_text_once() {
         let mut view = view();
+        let document = view.document.as_mut().unwrap();
+        let mut source = document.source.clone();
+        for index in 0..2300 {
+            source.push_str(&format!("entity Block{index} {{ position: ({}, 0, -30) }}\n", index + 10));
+        }
+        document.change_text(source).unwrap();
         let area = view.layout(BOUNDS).view;
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
@@ -3560,20 +3567,28 @@ mod tests {
         };
         let moved = || InputEvent::Pointer(horizon_input::Pointer::mouse(Phase::Move, to, MouseButton::Left));
         let source = |view: &EngineWorkspaceView| view.document.as_ref().unwrap().source.clone();
+        let shown_x = |view: &mut EngineWorkspaceView| {
+            let document = view.document.as_ref().unwrap();
+            view.view3d.get_mut().as_ref().unwrap().stand(document, 0).at.x
+        };
 
         send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
         send(&mut view, moved(), to);
-        assert_ne!(source(&view), before);
+        assert!(shown_x(&mut view) > 0.0, "the handles follow the preview");
+        assert_eq!(source(&view), before);
         press(&mut view, Key::Delete, false);
         press(&mut view, Key::D, true);
         assert_eq!(view.document.as_ref().unwrap().entities.len(), 1);
         press(&mut view, Key::Z, true);
-        assert_eq!(source(&view), before, "it takes the drag back");
+        assert_eq!(shown_x(&mut view), 0.0, "Undo cancels the preview");
         send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
         assert_eq!(source(&view), before);
 
         send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
         send(&mut view, moved(), to);
+        let changed = before.replace("(0, 0, -5)", "(4, 0, -5)");
+        view.document.as_mut().unwrap().change_text(changed).unwrap();
+        assert_eq!(shown_x(&mut view), 4.0, "the handles follow the document as soon as it changes");
         let empty = "scene 3d\n".to_owned();
         view.document.as_mut().unwrap().change_text(empty.clone()).unwrap();
         send(&mut view, moved(), to);
