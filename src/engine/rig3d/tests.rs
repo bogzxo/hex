@@ -1037,8 +1037,10 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let save = tab.desk.button(Want::Save);
-    send(&mut tab, InputEvent::MouseMotion(save), save);
-    assert_eq!(tab.tooltip_at(WINDOW, save).as_deref(), Some("No changes"));
+    let over = horizon_input::Pointer::mouse(horizon_input::Phase::Move, save, MouseButton::Left);
+    send(&mut tab, InputEvent::Pointer(over), save);
+    let tooltip = tab.tooltip_at(WINDOW, save).expect("Save explains why it is disabled");
+    assert_eq!(horizon_ui::tip::Said::of(&tooltip).why, "No changes");
     send(&mut tab, InputEvent::MouseMotion(view.center()), view.center());
     assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
