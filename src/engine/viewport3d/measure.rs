@@ -212,6 +212,14 @@ impl Measurer {
         breaking::carry_out(&library, &mut self.view.scene, document, index, order, goes_on)
     }
 
+    pub fn apply_cuts(&mut self, document: &mut Document, index: usize, goes_on: &dyn Fn() -> bool) -> Result<super::super::cutting::Applied, String> {
+        self.view.read_now(document);
+        let height = |x, y, z| {
+            self.levels(Vec3::new(x, y, z), Some(index)).into_iter().find(|level| level.height <= y).map(|level| level.height)
+        };
+        super::super::cutting::apply(&self.view.library.root, &self.view.scene, document, index, height, goes_on)
+    }
+
     fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {
         solid.triangles.get_or_init(|| self.view.triangles(solid.id, Vec3::ZERO))
     }

@@ -29,6 +29,7 @@ Changes in Hex, by version.
 
 ### Buildings
 
+- **Cut Region** removes a sphere, box or stroke from a model or block. Choose whether the pieces vanish or become settled rubble. Each apply writes a new model in `ruins/` and takes one Undo to reverse. Agents use `cut_region` in `scene_edit`.
 - **Floor Plan** draws a closed outline and interior walls. Add doors and windows to selected walls, choose a roof and see room areas in the Inspector.
 - **Edit Shape** converts a block or floor plan to polygons with Move, Extrude, Inset, Bevel, Cut and Delete. Changes write reusable shape files and can be undone from the scene.
 - **Replace with Art** fits a model or prefab to a block. **Restore Blocks** brings back the original geometry.

@@ -2,6 +2,8 @@
 //! physics world of its own and writes the chunks or the rubble to files. It is there while the entity is chosen. Each press is a step of
 //! undo, and so is a slider from the press to the release.
 
+mod region;
+
 use std::sync::PoisonError;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
@@ -21,6 +23,7 @@ use super::super::{Category, EngineWorkspaceView, pipeline};
 use super::scattering::Offers;
 use super::tool_panel::{Line, Part, Tracks, grown, share_of};
 use super::{LOADING, Viewport3D};
+use region::Regions;
 
 const TABS: [&str; 3] = ["Cut", "Simulate", "Bake"];
 const PATTERNS: [(Spread, &str); 5] =
@@ -120,6 +123,7 @@ pub(super) struct Breaking {
     /// The text before a slider was taken.
     before: Option<String>,
     pub tracks: Tracks,
+    region: Regions,
 }
 
 fn number(value: f32) -> String {
@@ -159,13 +163,20 @@ impl Breaking {
             is_baking: false,
             before: None,
             tracks: vec![],
+            region: Regions::default(),
         }
     }
 
     pub fn lines(&self) -> Vec<Line> {
+        if self.region.active {
+            return self.region.lines();
+        }
         let mut lines = vec![Line::Title("Break"), Line::Pick(TAB, &TABS, self.tab, "Step")];
         match self.tab {
-            0 => self.lines_of_cutting(&mut lines),
+            0 => {
+                lines.push(region::area(false));
+                self.lines_of_cutting(&mut lines);
+            }
             1 => self.lines_of_simulating(&mut lines),
             _ => self.lines_of_baking(&mut lines),
         }
@@ -306,6 +317,9 @@ impl Breaking {
 
     /// What is anchored, the center of the cuts and where it is hit, for an entity that stands at `place`.
     pub fn shapes(&self, place: Affine3A, theme: &Theme) -> Vec<Shape> {
+        if self.region.active {
+            return self.region.shapes(place, theme);
+        }
         let dot = |at: Vec3, size, color| Shape::new(Form::Dot { at, size }).filled(color);
         let mut shapes = vec![];
         if self.tab == 0 {
@@ -394,8 +408,14 @@ impl EngineWorkspaceView {
     /// The only chosen entity, if it can break.
     fn chosen_breakable(&self) -> Option<usize> {
         let (document, index) = (self.document.as_ref()?, self.selected()?);
-        part_of(document, index)?;
         let node = &document.entities[index];
+        let panel = self.view3d.borrow();
+        let region_open = panel.as_ref().and_then(|view| view.breaking.as_ref()).is_some_and(|open| {
+            open.region.active && document.at_path(&open.of) == Some(index)
+        });
+        if !region_open && part_of(document, index).is_none() && node.component(super::super::cutting::CUT).is_none() {
+            return None;
+        }
         (self.chosen().len() == 1 && document.is_3d() && !self.running && !node.locked(&document.source)).then_some(index)
     }
 
@@ -411,6 +431,9 @@ impl EngineWorkspaceView {
         self.result(result);
         if is_there {
             self.select(Some(index));
+            if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) {
+                open.region.active = false;
+            }
         }
     }
 
@@ -428,18 +451,29 @@ impl EngineWorkspaceView {
             view.was_read = true;
         }
         let id = view.scene.id_of(index);
-        let Some((id, breaks)) = id.and_then(|id| Some((id, view.scene.world.get::<Breakable3D>(id)?))) else {
+        let Some(id) = id else {
             view.leave_chunks();
             return waits;
         };
         let (of, revision) = (pipeline::path(document, index), document.revision());
-        let mut open = view.breaking.take().filter(|old| old.of == of).unwrap_or_else(|| Breaking::new(of, breaks.clone()));
+        let breaks = view.scene.world.get::<Breakable3D>(id);
+        let mut open = view.breaking.take().filter(|old| old.of == of).unwrap_or_else(|| {
+            let mut open = Breaking::new(of, breaks.cloned().unwrap_or_default());
+            open.region.active = breaks.is_none();
+            open
+        });
         if open.seen != revision {
             // It is cut at once for whoever chooses something, and after a moment for whoever changes it.
             open.changed = (open.seen != 0).then(Instant::now);
             (open.seen, open.is_known) = (revision, false);
-            open.breaks = breaks.clone();
+            open.breaks = breaks.cloned().unwrap_or_default();
             open.stop();
+            open.region.read(document, index, &view.scene);
+        }
+        if open.region.active {
+            view.breaking = Some(open);
+            Pieces3D::look_at(&mut view.scene.world, None);
+            return waits.into_iter().chain(self.follow_region()).reduce(f32::min);
         }
         open.is_baking = view.baking.is_some();
         let baked = open.breaks.baked.clone();
@@ -489,6 +523,9 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn press_break(&mut self, part: Part) {
+        if self.press_region(part) {
+            return;
+        }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) else { return };
         let turn = |picks: &mut Option<Picks>, to: Picks| *picks = if *picks == Some(to) { None } else { Some(to) };
         match part {
@@ -613,6 +650,9 @@ impl EngineWorkspaceView {
         let Some(open) = &mut view.breaking else { return };
         let Some((_, track)) = open.tracks.iter().find(|(known, _)| *known == which) else { return };
         let share = parts::share_at(*track, x);
+        if open.region.active {
+            return open.region.slide(which, share);
+        }
         let field = match which {
             EXPLODE => return open.explode = (share * 50.0).round() / 50.0,
             FORCE => {
@@ -647,6 +687,9 @@ impl EngineWorkspaceView {
 
     /// A click on the thing while the panel waits for one. `false` if it doesn't.
     pub(super) fn picks_of_break(&mut self, point: Vec2, area: Rect) -> bool {
+        if self.pick_region(point, area) {
+            return true;
+        }
         let index = self.break_now();
         let Some(view) = self.view3d.get_mut() else { return false };
         let Some((picks, index)) = view.breaking.as_ref().and_then(|open| open.picks).zip(index) else { return false };
@@ -687,6 +730,10 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn take_offer_of_break(&mut self, name: &str) {
+        if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()).filter(|open| open.region.active) {
+            open.region.set_interior(name);
+            return;
+        }
         self.write_break(&[("interior", quoted(name))]);
     }
 }
@@ -768,6 +815,35 @@ mod tests {
         assert!(shown.source().contains("baked: \"assets/breakables/wall.chunks.glb\""), "{}", shown.source());
         shown.view_mut().write_break(&[("seed", "7".to_owned())]);
         until(&mut shown, "checked", |open| open.state == Some(BakeState::Outdated));
+    }
+
+    #[test]
+    fn a_region_is_baked_with_one_undo_and_redo_per_change() {
+        let (folder, mut shown) = shown(WALL);
+        let before = shown.source();
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        until(&mut shown, "region baked", |open| !region::is_pending(open));
+        let cut = shown.source();
+        assert!(cut.contains("Cut3D "), "{cut}");
+        assert!(cut.contains("Collider3D cut_collider"), "{cut}");
+        assert!(cut.contains("PrototypeBlock3D block"), "{cut}");
+        assert_eq!(std::fs::read_dir(folder.path().join("ruins")).unwrap().count(), 1);
+        let document = shown.view_mut().document.as_mut().unwrap();
+        document.undo();
+        assert_eq!(document.source, before);
+        document.redo();
+        assert_eq!(document.source, cut);
+        shown.frame();
+
+        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
+        shown.view_mut().press_break(Part::Press(region::REMOVE));
+        until(&mut shown, "region removed", |open| !region::is_pending(open));
+        assert_eq!(shown.source(), before);
+        shown.view_mut().document.as_mut().unwrap().undo();
+        assert_eq!(shown.source(), cut);
     }
 
     #[test]

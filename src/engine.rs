@@ -23,6 +23,7 @@ mod blockout;
 mod block_mesh;
 mod building_art;
 pub(crate) mod breaking;
+pub(crate) mod cutting;
 pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;

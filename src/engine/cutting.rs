@@ -1,0 +1,227 @@
+//! Applies all authored regions of an entity to its original geometry.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use glam::Vec3;
+use horizon::assets3d::{CutModel, Whole};
+use horizon::blockout3d::pieces::RegionShape;
+use horizon::components3d::{Cut3D, CutRemoved3D, PrototypeBlock3D, cuts_of};
+use horizon::physics3d::{Ground3D, Physics3D};
+
+use super::breaking::{file_name, has_solid};
+use super::document::{Document, Write, block_text, field_value, quoted, stem_of, triple, unquote};
+use super::world3d::DocumentWorld3D;
+
+pub(super) const CUT: &str = "Cut3D";
+const MESH: &str = "Mesh3D";
+const COLLIDER: &str = "cut_collider";
+
+/// A generated model is kept after its scene edit is accepted. Dropping an unaccepted edit removes its unused file.
+#[derive(Debug)]
+pub(crate) struct Applied {
+    path: Option<PathBuf>,
+    pub(super) note: String,
+}
+
+impl Applied {
+    pub(crate) fn keep(mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for Applied {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub(super) fn fields(cut: &Cut3D) -> Vec<(&'static str, String)> {
+    let shape = match cut.shape {
+        RegionShape::Sphere => "sphere",
+        RegionShape::Box => "box",
+        RegionShape::Stroke => "stroke",
+    };
+    let removed = match cut.removed {
+        CutRemoved3D::Vanish => "vanish",
+        CutRemoved3D::Rubble => "rubble",
+    };
+    let points = cut.points.iter().copied().map(triple).collect::<Vec<_>>().join(", ");
+    vec![
+        ("shape", shape.to_owned()),
+        ("center", triple(cut.center)),
+        ("size", triple(cut.size)),
+        ("rotation", triple(cut.rotation)),
+        ("points", format!("[{points}]")),
+        ("jaggedness", cut.jaggedness.to_string()),
+        ("interior", quoted(cut.interior.as_str())),
+        ("thickness", cut.thickness.to_string()),
+        ("support_width", cut.support_width.to_string()),
+        ("removed", removed.to_owned()),
+        ("chunks", cut.chunks.to_string()),
+        ("seed", cut.seed.to_string()),
+    ]
+}
+
+pub(super) fn add(document: &mut Document, index: usize, fields: &[(&str, &str)]) -> Result<(), String> {
+    if !has_solid(document, index) {
+        return Err("Choose an entity with its own Mesh3D or PrototypeBlock3D.".to_owned());
+    }
+    document.bring_component(index, CUT, fields, false)
+}
+
+fn cut_value(document: &Document, index: usize, part: usize, key: &str) -> String {
+    field_value(&document.entities[index].components[part].fields, &document.source, &[key])
+        .map(unquote)
+        .unwrap_or_default()
+}
+
+fn enabled(document: &Document, index: usize, part: usize) -> bool {
+    cut_value(document, index, part, "enabled") != "false"
+}
+
+fn mesh_part(document: &Document, index: usize) -> Option<usize> {
+    document.entities[index].components.iter().enumerate().find_map(|(part, component)| {
+        (component.kind == MESH && enabled(document, index, part) && !cut_value(document, index, part, "asset").is_empty()).then_some(part)
+    })
+}
+
+/// Removes a region. When none are enabled, restore the original asset or the procedural block.
+pub(super) fn remove(document: &mut Document, index: usize, part: usize) -> Result<bool, String> {
+    let node = &document.entities[index];
+    if !node.components.get(part).is_some_and(|component| component.kind == CUT) {
+        return Err("That cut is no longer there.".to_owned());
+    }
+    let another = node
+        .components
+        .iter()
+        .enumerate()
+        .any(|(at, component)| at != part && component.kind == CUT && enabled(document, index, at));
+    let mut gone = vec![part];
+    if !another
+        && let Some(mesh) = mesh_part(document, index)
+        && let Some(cut) = node.components.iter().enumerate().find_map(|(at, component)| {
+            (component.kind == CUT && cut_value(document, index, at, "baked") == cut_value(document, index, mesh, "asset")).then_some(at)
+        })
+    {
+        let model = cut_value(document, index, cut, "model");
+        if model.is_empty() {
+            gone.push(mesh);
+            if let Some(collider) = node
+                .components
+                .iter()
+                .position(|component| component.kind == "Collider3D" && component.name == COLLIDER)
+            {
+                gone.push(collider);
+            }
+        } else {
+            document.preview_field(index, Some(mesh), "asset", quoted(&model))?;
+        }
+    }
+    gone.sort_unstable_by(|a, b| b.cmp(a));
+    for part in gone {
+        document.write_all(vec![(index, Write::NoComponent(part))], false)?;
+    }
+    Ok(another)
+}
+
+/// Creates one version per apply, so Undo can point to the previous file.
+fn write_model(root: &Path, stem: &str, bytes: &[u8]) -> Result<String, String> {
+    let folder = root.join("ruins");
+    std::fs::create_dir_all(&folder).map_err(|error| format!("Can't create the ruins folder: {error}"))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&folder).map_err(|error| error.to_string())?;
+    temporary.write_all(bytes).map_err(|error| error.to_string())?;
+    for version in 1..=u32::MAX {
+        let name = if version == 1 {
+            format!("{stem}.glb")
+        } else {
+            format!("{stem}_{version}.glb")
+        };
+        match temporary.persist_noclobber(folder.join(&name)) {
+            Ok(_) => return Ok(format!("ruins/{name}")),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => temporary = error.file,
+            Err(error) => return Err(format!("Can't write {name}: {}", error.error)),
+        }
+    }
+    Err("No free filename for the cut.".to_owned())
+}
+
+pub(super) fn apply(
+    root: &Path,
+    scene: &DocumentWorld3D,
+    document: &mut Document,
+    index: usize,
+    height: impl Fn(f32, f32, f32) -> Option<f32>,
+    goes_on: &dyn Fn() -> bool,
+) -> Result<Applied, String> {
+    let id = scene.id_of(index).ok_or("The entity could not be read.")?;
+    if !goes_on() {
+        return Err("Stopped.".to_owned());
+    }
+    let recipe = cuts_of(&scene.world, id).ok_or("No active regions or no original model to cut.")?;
+    let place = scene.world.world_matrix(id).ok_or("The cut needs a 3D transform.")?;
+    let mut model = CutModel::new(root, &recipe).map_err(|error| error.to_string())?;
+    if let Some(missed) = model.taken().iter().position(|volume| *volume <= 0.0) {
+        let issue = if model.whole() == 0 {
+            "missed the remaining model"
+        } else {
+            "reached geometry that couldn't be cut"
+        };
+        return Err(format!("Region {} {issue}.", missed + 1));
+    }
+    if model.pieces() > 0 && goes_on() {
+        let mut positions = model.rest().positions.iter().copied().map(|point| place.transform_point3(point));
+        let first = positions.next().unwrap_or_else(|| place.translation.into());
+        let [low, high] = positions.fold([first; 2], |[low, high], point| [low.min(point), high.max(point)]);
+        let (low, high) = (low - Vec3::splat(2.0), high + Vec3::splat(2.0));
+        let ground = Ground3D::sampled(low, high, 0.5, |x, z| height(x, high.y, z));
+        let gravity = scene
+            .world
+            .resources
+            .get::<Physics3D>()
+            .map_or(Vec3::new(0.0, -9.81, 0.0), Physics3D::gravity);
+        model.settle(&place.into(), vec![ground], gravity, goes_on);
+    }
+    if !goes_on() {
+        return Err("Stopped.".to_owned());
+    }
+    let bake = model.bake().map_err(|error| error.to_string())?;
+    let original = match &recipe.of {
+        Whole::Model(model) => model.as_str(),
+        Whole::Block(_) => "",
+    };
+    let file = document.path.file_name().and_then(|file| file.to_str()).unwrap_or_default();
+    let name = format!("{}_{}", file_name(stem_of(file)), file_name(&document.entities[index].name));
+    let baked = write_model(root, &name, &bake.bytes)?;
+    let mut note = format!("Applied {} regions to {baked}, with {} rubble pieces.", recipe.cuts.len(), bake.chunks);
+    if model.unchecked_support() > 0 {
+        note.push_str(&format!(" Couldn't check all support on {} shells.", model.unchecked_support()));
+    }
+    let applied = Applied {
+        path: Some(root.join(&baked)),
+        note,
+    };
+    let parts: Vec<usize> = document.entities[index]
+        .components
+        .iter()
+        .enumerate()
+        .filter_map(|(part, component)| (component.kind == CUT).then_some(part))
+        .collect();
+    for part in parts {
+        document.preview_field(index, Some(part), "model", quoted(original))?;
+        document.preview_field(index, Some(part), "baked", quoted(&baked))?;
+    }
+    if let Some(mesh) = mesh_part(document, index) {
+        document.preview_field(index, Some(mesh), "asset", quoted(&baked))?;
+    } else {
+        let mut parts = vec![block_text("Mesh3D cut_mesh", &[format!("asset: {}", quoted(&baked))])];
+        let block_collision = scene.world.get::<PrototypeBlock3D>(id).is_some_and(|block| block.collision);
+        if block_collision && document.entities[index].component("Collider3D").is_none() {
+            parts.push(block_text("Collider3D cut_collider", &["shape: mesh".to_owned()]));
+        }
+        document.preview_parts(index, &parts)?;
+    }
+    Ok(applied)
+}

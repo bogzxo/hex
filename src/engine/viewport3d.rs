@@ -481,6 +481,8 @@ enum Hold {
     SlideBrush(usize, Paints),
     /// Moves a slider of the panel for copies.
     SlideTool(u8),
+    /// Places a regional cut on the selected model.
+    CutRegion,
     /// Moves that panel, which was so far from the pointer.
     MoveTool(Vec2),
     Plan,
@@ -1285,7 +1287,7 @@ impl Viewport3D {
     /// The box round a block or a model, along the world's axes.
     pub(super) fn box_of(&self, id: EntityId) -> Option<Span> {
         let world = &self.scene.world;
-        let Some(block) = world.get::<PrototypeBlock3D>(id) else { return self.stage.extractor.bounds(id) };
+        let Some(block) = self.uncut_block(id) else { return self.stage.extractor.bounds(id) };
         let place = world.world_matrix(id)?;
         let half = Vec3::from(block.spec().size) * 0.5;
         let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
@@ -1294,12 +1296,20 @@ impl Viewport3D {
         Some((middle - reach, middle + reach))
     }
 
+    fn uncut_block(&self, id: EntityId) -> Option<&PrototypeBlock3D> {
+        let entity = self.scene.world.entity(id)?;
+        if horizon::components3d::cut_replaces_block(entity) {
+            return None;
+        }
+        entity.enabled_components::<PrototypeBlock3D>().next()
+    }
+
     /// The corners of a block or a model in the world. Of one with very many the corners of its box will do.
     fn corners(&self, id: EntityId) -> Vec<Vec3> {
         const MOST: usize = 4096;
         let world = &self.scene.world;
         let Some(place) = world.world_matrix(id) else { return vec![] };
-        let positions = if let Some(block) = world.get::<PrototypeBlock3D>(id) {
+        let positions = if let Some(block) = self.uncut_block(id) {
             Some(block.spec().mesh().positions.into_iter().map(Vec3::from).collect::<Vec<_>>())
         } else {
             let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
@@ -1315,7 +1325,7 @@ impl Viewport3D {
     /// Every block and model that is to be seen.
     fn solids(&self) -> Vec<EntityId> {
         let world = &self.scene.world;
-        let blocks = world.query::<PrototypeBlock3D>().filter(|(_, block)| block.csg == BlockCsg3D::None).map(|(id, _)| id);
+        let blocks = world.query::<PrototypeBlock3D>().filter(|(id, block)| block.csg == BlockCsg3D::None && self.uncut_block(*id).is_some()).map(|(id, _)| id);
         let models = world.query::<Mesh3D>().map(|(id, _)| id);
         blocks.chain(models).filter(|id| world.hierarchy_enabled(*id) && !landscape::is_template(world, *id)).collect()
     }
@@ -1393,7 +1403,7 @@ impl Viewport3D {
         let of = |positions: &dyn Fn(u32) -> Vec3, indices: &[[u32; 3]]| {
             indices.iter().map(|corners| corners.map(|at| place.transform_point3(positions(at)) + by)).collect()
         };
-        if let Some(block) = world.get::<PrototypeBlock3D>(id) {
+        if let Some(block) = self.uncut_block(id) {
             let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
             return of(&|at| mesh.positions[at as usize], &mesh.indices);
         }
@@ -2762,12 +2772,22 @@ impl EngineWorkspaceView {
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
-                if bare && free && !alt && !self.space && p.button == MouseButton::Left && self.picks_of_break(p.position, area) {
-                    self.popover = None;
-                    ctx.focus();
-                    ctx.consume();
-                    ctx.redraw();
-                    return true;
+                if bare && free && !alt && !self.space && p.button == MouseButton::Left {
+                    let region = self.picking_region();
+                    if region {
+                        self.begin_region_drag();
+                    }
+                    if self.picks_of_break(p.position, area) {
+                        if region && let Some(view) = self.view3d.get_mut() {
+                            view.take_hold(Hold::CutRegion, p.position);
+                            ctx.capture();
+                        }
+                        self.popover = None;
+                        ctx.focus();
+                        ctx.consume();
+                        ctx.redraw();
+                        return true;
+                    }
                 }
                 let placing = bare && free && !alt && !self.space && p.button == MouseButton::Left && self.places_marks();
                 let editing_plan = bare && free && !alt && !self.space && p.button == MouseButton::Left && !placing;
@@ -2902,6 +2922,7 @@ impl EngineWorkspaceView {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
+                    Hold::CutRegion => { self.pick_region(p.position, area); }
                     Hold::MoveTool(from) => view.tool_stands.away = p.position + from,
                     Hold::Plan => self.drag_plan(p.position, area, event.modifiers.primary(), None),
                     Hold::ShapeEdit => self.drag_shape(p.position, area, event.modifiers.primary(), None),
@@ -2921,6 +2942,7 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if matches!(p.phase, Phase::Up | Phase::Cancel) => {
                 let mark = self.hit(p.position).and_then(|hit| if let Hit::Mark(index) = hit { Some(index) } else { None });
                 let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.stage.is_held()) else { return false };
+                let cut = matches!(view.hold, Some((Hold::CutRegion, _)));
                 // What the right button was let go on gets its menu.
                 if let CameraInput::Clicked(at) = view.stage.event_in(ctx, event, area, |_| None) {
                     view.menu_at = Some(at);
@@ -2932,6 +2954,9 @@ impl EngineWorkspaceView {
                 }
                 if p.phase == Phase::Up {
                     self.choose_within(p.position, area);
+                }
+                if cut {
+                    self.end_region_drag();
                 }
                 self.let_mark_go(p.phase == Phase::Up);
                 self.end_way(p.phase == Phase::Up);

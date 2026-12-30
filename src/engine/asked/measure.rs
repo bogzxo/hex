@@ -13,6 +13,7 @@ use horizon_agent::answer::Lines;
 use serde::Deserialize;
 
 use super::super::breaking::Order as Order3D;
+use super::super::cutting::Applied;
 use super::super::document::triple;
 use super::super::library3d::Library3D;
 use super::super::path3d;
@@ -81,6 +82,7 @@ pub(crate) enum Measured {
     /// The scene with what was scattered in it, and what came of each group.
     /// The same for what breaks.
     Scattered { text: String, said: Vec<String> },
+    Cut { text: String, said: Vec<String>, files: Vec<Applied> },
 }
 
 enum Work {
@@ -91,6 +93,7 @@ enum Work {
     SetDown(Vec<Lands>, Vec<String>),
     Scatter(Vec<String>),
     Break(Vec<(String, Order3D)>),
+    Cut(Vec<String>),
 }
 
 /// A question on its way to the thread that knows the scene.
@@ -159,6 +162,13 @@ impl Measuring {
         }
     }
 
+    pub(crate) fn cut_regions(&self, folder: &Path, path: &Path, text: String, things: Vec<String>, cancel: &Cancel) -> Result<(String, Vec<String>, Vec<Applied>), String> {
+        match self.order(folder, path, text, Work::Cut(things), cancel)? {
+            Measured::Cut { text, said, files } => Ok((text, said, files)),
+            _ => Err("Nothing was cut.".to_owned()),
+        }
+    }
+
     fn order(&self, folder: &Path, path: &Path, text: String, work: Work, cancel: &Cancel) -> Result<Measured, String> {
         const GONE: &str = "Measuring ended unexpectedly. Try it once more.";
         let (reply, answer) = channel();
@@ -203,7 +213,7 @@ fn serve(orders: &Receiver<Order>) {
                     // Nothing has to be loaded for a flat one.
                     return match &order.work {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
-                        Work::Break(_) => Err("Only things in 3D scenes break into chunks.".to_owned()),
+                        Work::Break(_) | Work::Cut(_) => Err("Only things in 3D scenes can be cut.".to_owned()),
                         Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
                         Work::Stand(_) => Err("Only a 3D scene is seen from above or by a player.".to_owned()),
                         Work::World(..) => Err("The world is described for 3D scenes. For a flat one use `scene_read`.".to_owned()),
@@ -227,11 +237,14 @@ fn serve(orders: &Receiver<Order>) {
             if let Work::Break(things) = &order.work {
                 return known.take().ok_or("The scene can't be read.")?.break_things(things, &|| !order.cancel.is_stopped());
             }
+            if let Work::Cut(things) = &order.work {
+                return known.take().ok_or("The scene can't be read.")?.cut_regions(things, &|| !order.cancel.is_stopped());
+            }
             let known = known.as_ref().ok_or("The scene can't be read.")?;
             match &order.work {
                 Work::Ask(ask) => known.answer(ask).map(Measured::Text),
                 Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
-                Work::Scatter(_) | Work::Break(_) => Err("Nothing was placed.".to_owned()),
+                Work::Scatter(_) | Work::Break(_) | Work::Cut(_) => Err("Nothing was placed.".to_owned()),
                 Work::Stand(stand) => known.stand(stand).map(|look| Measured::Stand(Box::new(look))),
                 Work::World(asked) => known.world(asked, &|| !order.cancel.is_stopped()).map(|(text, map)| Measured::World(text, map.map(Box::new))),
             }
@@ -292,6 +305,18 @@ fn spread(points: &[Vec3], closed: bool, count: usize) -> Vec<(Vec3, Vec3)> {
 }
 
 impl Known {
+    fn cut_regions(mut self, things: &[String], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {
+        let mut said = Vec::with_capacity(things.len());
+        let mut files = Vec::with_capacity(things.len());
+        for name in things {
+            let index = self.scene.at(name)?;
+            let done = self.measurer.apply_cuts(&mut self.scene.document, index, goes_on).map_err(|why| format!("{name}: {why}"))?;
+            said.push(format!("{name}: {}", done.note));
+            files.push(done);
+        }
+        Ok(Measured::Cut { text: self.scene.text().to_owned(), said, files })
+    }
+
     fn name(&self, paths: &[String], on: Option<usize>) -> String {
         on.and_then(|index| paths.get(index)).cloned().unwrap_or_else(|| "the scene".to_owned())
     }

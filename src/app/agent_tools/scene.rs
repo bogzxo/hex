@@ -213,6 +213,14 @@ impl Desk {
             scene = Scene::read(&game, &path, &text)?;
             edited.done.extend(said);
         }
+        let mut cut_files = vec![];
+        if !edited.cut.is_empty() {
+            let cooked = self.host.measuring.cut_regions(&game, &path, scene.text().to_owned(), edited.cut, cancel);
+            let (text, said, files) = cooked.map_err(|why| format!("{why} The scene wasn't changed."))?;
+            scene = Scene::read(&game, &path, &text)?;
+            edited.done.extend(said);
+            cut_files = files;
+        }
         if !edited.broken.is_empty() {
             let broken = self.host.measuring.break_things(&game, &path, scene.text().to_owned(), edited.broken, cancel);
             let (text, said) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
@@ -229,6 +237,10 @@ impl Desk {
             return Ok(format!("{said}\nIt was like that already."));
         }
         let code = self.host.code_of(self.chat).ok_or("Hex was closed.")?;
-        code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel)
+        let answer = code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel)?;
+        for file in cut_files {
+            file.keep();
+        }
+        Ok(answer)
     }
 }

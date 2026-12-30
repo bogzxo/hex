@@ -118,6 +118,7 @@ impl EngineWorkspaceView {
             menu.push(ContextMenuEntry::new("scatter", "Scatter\u{2026}"));
             let can_break = id.is_some_and(|id| super::breaking::has_solid(document, id));
             menu.push(ContextMenuEntry::new("break", "Break\u{2026}").with_enabled(can_break));
+            menu.push(ContextMenuEntry::new("cut-region", "Cut Region\u{2026}").with_enabled(can_break));
             if id.is_some_and(|id| ["PrototypeBlock3D", "FloorPlan3D", "BlockMesh3D"].iter().any(|kind| document.entities[id].component(kind).is_some())) {
                 menu.push(ContextMenuEntry::new("edit-shape", "Edit Shape"));
                 if id.is_some_and(|id| document.art_replacement(id).is_some()) {
@@ -171,6 +172,7 @@ impl EngineWorkspaceView {
             "array" => Arrange::Array,
             "scatter" => Arrange::Scatter,
             "break" => Arrange::Break,
+            "cut-region" => Arrange::CutRegion,
             "mirror-0" => Arrange::Mirror(0),
             "mirror-1" => Arrange::Mirror(1),
             "mirror-2" => Arrange::Mirror(2),
