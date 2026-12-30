@@ -136,6 +136,23 @@ impl Measurer {
         Self { view, solids, lands, files, missing }
     }
 
+    /// Lets the world check report failed cooks even for sections that have no collider.
+    pub fn prepare_path_diagnostics(&self, goes_on: &dyn Fn() -> bool) -> bool {
+        let end = Instant::now() + PATIENCE;
+        while goes_on() {
+            let Ok(mut cooks) = self.view.library.cooks().lock() else { return false };
+            if !cooks.prepare_path_cooks(&self.view.scene.world) {
+                return true;
+            }
+            drop(cooks);
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
     /// Whether the files of its models are still the ones that were read.
     pub fn is_fresh(&self) -> bool {
         self.files.iter().all(|(file, when)| written(file) == *when)

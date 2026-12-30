@@ -19,6 +19,7 @@ pub(in super::super) enum Part {
     /// One of the names beside each other.
     Pick(u8, u8),
     Press(u8),
+    Row(u8, usize),
     /// The line with the name, which the panel is moved by, and the arrow in it.
     Grip,
     Fold,
@@ -39,6 +40,7 @@ pub(super) enum Line {
     Range([u8; 2], String, [f32; 2], &'static str),
     Pick(u8, &'static [&'static str], usize, &'static str),
     Switch(u8, &'static str, bool, &'static str),
+    Choice(u8, usize, String, bool, &'static str),
     /// A name and what is chosen for it, which opens a list.
     Menu(u8, &'static str, String, &'static str),
     /// A model or prefab with a slider, and what it says at the end. Under the pointer that is a cross, which the second number is for.
@@ -85,7 +87,7 @@ pub(super) fn paint(
             Line::Title(_) => height::HEAD,
             Line::Slide(..) | Line::Range(..) => 38.0,
             Line::Pick(..) | Line::Menu(..) => height::BUTTON + space::INNER,
-            Line::Switch(..) => height::BUTTON,
+            Line::Switch(..) | Line::Choice(..) => height::BUTTON,
             Line::Thing { .. } => 30.0,
             Line::Add(..) => 26.0,
             Line::Note(said) | Line::Said(_, said, _) => notes(said).len() as f32 * NOTE_LINE + space::INNER,
@@ -131,11 +133,9 @@ pub(super) fn paint(
                 parts::word(ctx.canvas, ctx.font, Rect { height: height::BUTTON, ..row }, name, text::SIDE, t.quiet());
                 let area = Rect::new(row.x + NAMED, row.y, row.width - NAMED, height::BUTTON);
                 let state = over(area);
-                parts::field(ctx.canvas, t, area, false, state);
                 let arrow = Rect::new(area.right() - height::BUTTON, area.y, height::BUTTON, height::BUTTON);
                 let place = Rect::new(area.x + space::INNER, area.y, arrow.x - area.x - space::INNER, area.height);
-                let shown = parts::fit(ctx.font, chosen, text::SIDE, place.width);
-                parts::word(ctx.canvas, ctx.font, place, &shown, text::SIDE, t.ink());
+                chosen_in(ctx, area, place, chosen, false, state);
                 parts::sign(ctx.canvas, arrow, Icon::DOWN, icon::ARROW, t.quiet());
                 hit(area, Part::Press(*which), says);
             }
@@ -193,6 +193,12 @@ pub(super) fn paint(
                     hit(Rect::new(area.x + at as f32 * wide, area.y, wide, area.height), Part::Pick(*which, at as u8), says);
                 }
             }
+            Line::Choice(which, index, label, chosen, says) => {
+                let area = Rect { height: row.height - space::HAIR, ..row };
+                let words = Rect::new(row.x + space::INNER, row.y, row.width - 2.0 * space::INNER, area.height);
+                chosen_in(ctx, area, words, label, *chosen, over(area));
+                hit(area, Part::Row(*which, *index), says);
+            }
             Line::Switch(which, name, is_on, says) => {
                 parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.ink());
                 parts::switch(ctx.canvas, t, row, Some(*is_on), over(row));
@@ -216,6 +222,14 @@ pub(super) fn paint(
         }
     }
     tracks
+}
+
+/// Draws a field and its selected value.
+fn chosen_in(ctx: &mut Paint<'_>, area: Rect, words: Rect, said: &str, is_set: bool, state: State) {
+    let theme = ctx.theme;
+    parts::field(ctx.canvas, theme, area, is_set, state);
+    let shown = parts::fit(ctx.font, said, text::SIDE, words.width);
+    parts::word(ctx.canvas, ctx.font, words, &shown, text::SIDE, theme.ink());
 }
 
 /// A share of a slider as a value that grows by the same part everywhere, and back.

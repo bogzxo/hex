@@ -1,5 +1,4 @@
-//! Roads and fences along a path, as the panel of a path and the tools of an agent make them: which terrain is below, what it needs
-//! to be painted, and which water the way goes through.
+//! Roads, models and tubes along a path. The panel and agent tools use these helpers to find terrain, layers and water.
 
 use std::path::Path;
 
@@ -13,7 +12,8 @@ use super::ground3d::{self, GROUND, Kept, free_path};
 use super::world3d::DocumentWorld3D;
 
 pub(super) const ROAD: &str = "Road3D";
-pub(super) const FENCE: &str = "PathMesh3D";
+pub(super) const PATH_MESH: &str = "PathMesh3D";
+pub(super) const TUBE: &str = "Tube3D";
 pub(super) const LAYER: &str = "TerrainLayer3D";
 
 /// The layer that a terrain gets for a road when it has none that would do, and its color.
@@ -22,6 +22,42 @@ const EARTH: (&str, &str) = ("earth", "0x6a5038");
 const ROADS: [&str; 14] = ["road", "path", "track", "earth", "dirt", "gravel", "soil", "mud", "cobble", "paving", "asphalt", "sand", "clay", "stone"];
 /// The words in the name of a model that is made to stand in a row.
 const FENCES: [&str; 7] = ["fence", "railing", "rail", "guardrail", "hedge", "palisade", "wall"];
+
+#[derive(Clone, Copy)]
+pub(super) enum TubePreset {
+    Cable,
+    Rope,
+    Pipe,
+}
+
+impl TubePreset {
+    pub const ALL: [Self; 3] = [Self::Cable, Self::Rope, Self::Pipe];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cable => "Cable",
+            Self::Rope => "Rope",
+            Self::Pipe => "Pipe",
+        }
+    }
+
+    pub fn fields(self) -> Vec<(&'static str, String)> {
+        let fields: &[(&str, &str)] = match self {
+            Self::Cable => &[("radius", "0.035"), ("sag", "0.06"), ("height", "6"), ("sides", "8"), ("collision", "false")],
+            Self::Rope => &[("radius", "0.025"), ("sag", "0.14"), ("height", "1"), ("sides", "8"), ("collision", "false")],
+            Self::Pipe => &[("radius", "0.08"), ("bend_radius", "0.2"), ("sides", "12"), ("collision", "true")],
+        };
+        fields.iter().map(|&(field, value)| (field, value.into())).collect()
+    }
+}
+
+pub(super) fn replace_field(fields: &mut Vec<(&'static str, String)>, key: &'static str, value: String) {
+    if let Some((_, old)) = fields.iter_mut().find(|(field, _)| *field == key) {
+        *old = value;
+    } else {
+        fields.push((key, value));
+    }
+}
 
 /// Which layer a road is painted with.
 #[derive(Clone, Copy)]

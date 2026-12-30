@@ -247,7 +247,7 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Terrain:** select a `Terrain3D` to show the brush panel. Sculpt raises, lowers, flattens and smooths, and has landforms, ramps, terraces and erosion. Apply to Whole Terrain uses the tool everywhere. Import and export height maps as PNG or RAW files with 16 bits.
 - **Paint, Foliage and Biomes:** Paint covers with terrain layers, Foliage with grass and single plants. Biomes paint ground, grass and plants together. If the project has no models for a biome, the panel offers those of the module Forest Sample with their size and license.
 - **Scatter:** select a path, river, lake or object and choose Scatter in the context menu. Without a selection, paint an area. Select the group again to change it. Objects that you moved by hand stay. Update places the others again after the ground has changed.
-- **Roads and fences:** add `Road3D` or `PathMesh3D` to an entity with a `Path3D`. The ground and the fence follow when you move a point.
+- **Roads and paths:** select a `Path3D` and open **Road** to choose a material. In **Along Path**, add models for each curb, wall or row of posts and choose **Repeat** or **Bend**. Use **Cable** to add a cable, rope or pipe. Moving a control point updates the attached geometry.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
 ## Saving and Recovery

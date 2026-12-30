@@ -50,6 +50,12 @@ fn unfinished_components_are_hidden_until_the_5_2_release() {
     let mut version = env!("CARGO_PKG_VERSION").split('.').take(2).map(|part| part.parse::<u32>().unwrap());
     if (version.next().unwrap(), version.next().unwrap()) >= (5, 2) {
         assert!(NOT_YET.is_empty(), "Complete and expose the registered components before Hex 5.2 ships: {NOT_YET:?}");
+        for component in schema::D3.usable() {
+            assert!(!component.doc.starts_with("Reserved for"), "{} is unfinished", component.name);
+            for field in component.members {
+                assert!(!field.doc.starts_with("Reserved for"), "{}.{} is unfinished", component.name, field.name);
+            }
+        }
     }
 }
 
