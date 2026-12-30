@@ -1189,7 +1189,7 @@ impl EngineWorkspaceView {
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
         self.is_behind = true;
-        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments)) {
+        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments | Category::Outfits)) {
             self.names.forget();
         }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {

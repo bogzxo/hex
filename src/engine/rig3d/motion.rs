@@ -19,6 +19,7 @@ const GALE: f32 = 17.0;
 /// How strong the wind is, in metres a second.
 pub(super) const WINDS: [(&str, f32); 4] = [("Off", 0.0), ("2 m/s", 2.0), ("6 m/s", 6.0), ("12 m/s", 12.0)];
 pub(super) const RAINS: [(&str, f32); 4] = [("Off", 0.0), ("Light", 0.25), ("Moderate", 0.5), ("Heavy", 1.0)];
+pub(super) const HEAVY_RAIN: usize = RAINS.len() - 1;
 
 /// Where the light comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

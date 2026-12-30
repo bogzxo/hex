@@ -18,6 +18,7 @@ use super::assets_dock::Category;
 use super::document::{Document, Field, FileChange, script_enums, unquote};
 use super::prefabs;
 use super::presets3d::Presets;
+use horizon::assets3d::AssetPath;
 use horizon::components3d::{Garments3D, Materials3D};
 use horizon::scene::World;
 use super::tags::{self, TAGS};
@@ -42,6 +43,11 @@ impl Looks {
 
     pub fn is(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.1, &other.1)
+    }
+
+    fn garments(&self) -> &Garments3D {
+        let (_, garments) = &*self.1;
+        garments
     }
 
     /// Lets a scene know them.
@@ -97,7 +103,12 @@ pub(super) struct FileNames {
     /// Every word of a script, for whether it says the name of a kind.
     words: BTreeSet<String>,
     pub entities: Vec<Listed>,
+    materials: BTreeSet<AssetPath>,
+    garments: BTreeSet<AssetPath>,
+    prefabs: BTreeSet<String>,
 }
+
+pub(super) type MaterialScenes = Arc<BTreeMap<AssetPath, Vec<PathBuf>>>;
 
 /// The files of a project with what they name.
 #[derive(Clone, Debug, Default)]
@@ -111,6 +122,7 @@ pub(super) struct Index {
     pub presets: Presets,
     /// The material files and the garments, by their places in the project.
     pub looks: Looks,
+    pub material_scenes: MaterialScenes,
     stamps: HashMap<PathBuf, Stamp>,
     /// What the scripts declared when the scenes were read with them.
     declared: Arc<(Declared, BTreeMap<String, gameplay::Place>)>,
@@ -179,7 +191,7 @@ impl Index {
         // The tab that shows them is built again only for others.
         new.presets = if presets.is_like(&self.presets) { self.presets.clone() } else { presets };
 
-        let is_look = |path: &&PathBuf| matches!(Category::path(path), Some(Category::Materials | Category::Garments));
+        let is_look = |path: &&PathBuf| matches!(Category::path(path), Some(Category::Materials | Category::Garments | Category::Outfits));
         let place = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         let texts: BTreeMap<_, _> = files.iter().filter(is_look).filter_map(read).map(|(path, text)| (place(&path), text)).collect();
         new.looks = if texts == *self.looks.0 { self.looks.clone() } else { Looks::new(texts) };
@@ -219,7 +231,34 @@ impl Index {
                 new.files.insert(path.clone(), Arc::new(of_document(path, text, &new.declared)));
             }
         }
+        let material_scenes = new.find_material_scenes(root);
+        new.material_scenes = if material_scenes == *self.material_scenes { self.material_scenes.clone() } else { Arc::new(material_scenes) };
         new
+    }
+
+    fn find_material_scenes(&self, root: &Path) -> BTreeMap<AssetPath, Vec<PathBuf>> {
+        let mut scenes = BTreeMap::<_, Vec<_>>::new();
+        let mut prefabs = BTreeMap::<String, Option<PathBuf>>::new();
+        for (scene, names) in self.of(Category::Scenes) {
+            let mut scene_materials = BTreeSet::new();
+            let mut pending = vec![names.as_ref()];
+            let mut visited = BTreeSet::new();
+            while let Some(names) = pending.pop() {
+                scene_materials.extend(names.materials.iter().cloned());
+                scene_materials.extend(names.garments.iter().filter_map(|path| self.looks.garments().get(path).map(|file| file.fabric.clone()))
+                    .filter(|fabric| !fabric.is_empty()));
+                for base in &names.prefabs {
+                    let path = prefabs.entry(base.clone()).or_insert_with(|| super::prefabs::locate(root, base).ok());
+                    if let Some(path) = path.as_ref().filter(|path| visited.insert((*path).clone())) {
+                        pending.extend(self.files.get(path).map(Arc::as_ref));
+                    }
+                }
+            }
+            for material in scene_materials {
+                scenes.entry(material).or_default().push(scene.clone());
+            }
+        }
+        scenes
     }
 }
 
@@ -310,14 +349,31 @@ fn of_script(ast: &Ast) -> FileNames {
             .map(|(_, word, _)| word.to_owned())
             .collect(),
         entities: vec![],
+        ..FileNames::default()
     }
 }
 
 fn of_document(path: &Path, text: String, declared: &(Declared, BTreeMap<String, gameplay::Place>)) -> FileNames {
     let tags = tags_in_document(&parsed(&text), declared).into_iter().map(|(_, name)| name).collect();
-    let doc = Document::parse_alone(path.to_owned(), text);
-    let entities = doc.map(|doc| listed(&doc, &declared.1)).unwrap_or_default().into_iter().map(|(_, listed)| listed).collect();
-    FileNames { tags, entities, ..FileNames::default() }
+    let mut names = FileNames { tags, ..FileNames::default() };
+    if let Ok(doc) = Document::parse_alone(path.to_owned(), text) {
+        names.entities = listed(&doc, &declared.1).into_iter().map(|(_, listed)| listed).collect();
+        for entity in &doc.entities {
+            names.prefabs.extend(entity.base.iter().cloned());
+            for component in &entity.components {
+                let is_garment = component.kind == "Garment3D";
+                for field in component.fields.iter().filter(|field| field.name == "material" || (is_garment && field.name == "garment")) {
+                    let value = unquote(&doc.source[field.value.clone()]);
+                    if field.name == "material" && value.ends_with(".material.hor") {
+                        names.materials.insert(AssetPath::new(&value));
+                    } else if is_garment && field.name == "garment" {
+                        names.garments.insert(AssetPath::new(&value));
+                    }
+                }
+            }
+        }
+    }
+    names
 }
 
 /// The entities of a document that have a tag or a component of a script.
@@ -884,6 +940,28 @@ mod tests {
 
     fn after(renaming: &Renaming, name: &str) -> String {
         renaming.changes.iter().find(|change| change.path.ends_with(name)).map(|change| change.after.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn used_by_names_scenes_that_use_a_material_directly_or_through_a_prefab_garment() {
+        let root = tempfile::tempdir().unwrap();
+        let material = "leather.material.hor";
+        let scene = root.path().join("Room.scene.hor");
+        let prefab = root.path().join("visitor.prefab.hor");
+        let direct = root.path().join("Hall.scene.hor");
+        let files = [
+            (root.path().join(material), "material Leather {}"),
+            (root.path().join("coat.garment.hor"), r#"let garment = { slot: "top", model: "coat.glb", fabric: "leather.material.hor" };"#),
+            (prefab, "prefab 3d\nentity Visitor { Garment3D { garment: \"coat.garment.hor\" }, }"),
+            (scene.clone(), "scene 3d\nentity Guest: visitor {}"),
+            (direct.clone(), "scene 3d\nentity Chair { Material3D { material: \"leather.material.hor\" }, }"),
+        ];
+        for (path, text) in &files {
+            std::fs::write(path, text).unwrap();
+        }
+        let paths = files.map(|(path, _)| path);
+        let found = Index::default().read(root.path(), &paths, None);
+        assert_eq!(found.material_scenes.get(&AssetPath::new(material)), Some(&vec![direct, scene]));
     }
 
     #[test]

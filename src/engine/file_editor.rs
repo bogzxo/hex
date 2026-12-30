@@ -110,7 +110,7 @@ pub(super) fn remove_project_file(
 }
 
 /// Finds the path chosen in the dialog relative to the project, even when the two use different names for the root.
-fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
+pub(super) fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
     let outside = || format!("{} is outside the project. Choose a file in the project.", target.display());
     if target.components().any(|part| part == Component::ParentDir) {
         return Err(outside());
@@ -464,6 +464,11 @@ mod project_save_tests {
     }
 }
 
+pub(crate) struct EditorFileDialog {
+    pub request: horizon_ui::file_browser::FileDialogRequest,
+    pub picked: Box<dyn FnOnce(&Path)>,
+}
+
 /// What such an editor has to know. It has the whole room between the toolbar and the assets.
 pub(super) trait FileEditor {
     /// The file it is open for.
@@ -503,6 +508,9 @@ pub(super) trait FileEditor {
     fn history(&mut self, redo: bool);
     /// Takes the pending request to open a project file as text.
     fn take_source_request(&mut self) -> Option<PathBuf> {
+        None
+    }
+    fn take_file_dialog(&mut self) -> Option<EditorFileDialog> {
         None
     }
     /// What the files of the project name, such as its materials. It is told again with every tick.
@@ -738,6 +746,10 @@ impl FileEditors {
 }
 
 impl EngineWorkspaceView {
+    pub(crate) fn take_editor_file_dialog(&mut self) -> Option<EditorFileDialog> {
+        self.editors.front.get_mut().as_mut()?.take_file_dialog()
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_project_writer() -> std::sync::MutexGuard<'static, ()> {
         PROJECT_WRITER.lock().unwrap_or_else(PoisonError::into_inner)

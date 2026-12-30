@@ -2,6 +2,7 @@
 //! the value of the material that this one builds on.
 
 use std::collections::BTreeMap;
+use std::path::{Component, Path};
 
 use horizon::assets2d::PropertyKind;
 use horizon::assets3d::AssetPath;
@@ -9,12 +10,13 @@ use horizon::components3d::{MaterialField3D, field_help, field_measure};
 use horizon::hidl::Value;
 use horizon_core::Color;
 use horizon_ui::controls::Tool;
-use horizon_ui::details::{Block, DetailsEvent, Holds, Page, PagePicture, PageRow};
+use horizon_ui::details::{Block, DetailsEvent, Holds, Page, PagePicture, PageRow, PictureChoice};
 use horizon_ui::look::Icon;
 use horizon_ui::look::parts::Variant;
 use horizon_ui::units::Unit;
 
 use super::super::schema3d;
+use super::super::thumbs::Thumb;
 use super::file::{ENDING, Texts, name_of};
 use super::{Bench, Done, KIND};
 use crate::words::counted;
@@ -94,6 +96,7 @@ const GROUPS: [Group; 14] = [
 const PICTURE: f32 = 172.0;
 /// Before the id of a row, for the button that takes back its change.
 const RESET: &str = "reset ";
+const MAP_CHOICE: &str = "map image ";
 /// The first choice of a row for a file.
 const NONE: &str = "None";
 /// How much water a material takes in that says so for the first time.
@@ -182,7 +185,15 @@ impl Bench {
             if !is_open {
                 continue;
             }
+            if group.id == "group maps" {
+                let pictures: Vec<_> = group.fields.iter().filter(|(field, _)| field.starts_with("maps.") && counts(field, &values))
+                    .filter_map(|(field, name)| self.map_choice(now, values.get(field)?, name)).collect();
+                blocks.push(Block::PictureChoices(pictures));
+            }
             for (field, name) in group.fields.iter().filter(|(field, _)| counts(field, &values)) {
+                if group.id == "group maps" && field.starts_with("maps.") {
+                    continue;
+                }
                 let Some(of) = values.get(field) else { continue };
                 let Some(row) = self.row(now, of, name) else { continue };
                 let mut row = row.tipped(field_help(KIND, field).unwrap_or_default()).changed(of.is_set);
@@ -214,6 +225,32 @@ impl Bench {
             files.insert(0, path.clone());
         }
         files
+    }
+
+    fn map_choice(&self, now: &Texts, of: &MaterialField3D, name: &str) -> Option<PictureChoice> {
+        let Value::String(path) = &of.value else { return None };
+        let files = self.files_for(now, of);
+        let chosen = if of.is_set { files.iter().position(|file| file == path).map_or(1, |at| at + 2) } else { 0 };
+        let default = if self.chosen.as_ref().and_then(|path| self.read.base(path)).is_some() { "From Base" } else { "Default" };
+        let names = [default.to_owned(), NONE.to_owned()].into_iter().chain(files.iter().map(|path| short(path))).collect();
+        let file = Path::new(path);
+        let image = if !path.is_empty() && file.components().all(|part| matches!(part, Component::Normal(_))) {
+            match self.map_images.of(&self.root.join(file)) {
+                Thumb::Ready(shot) => Some(shot.small),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let caption = match name {
+            "Roughness" => "Rough",
+            "Metallic" => "Metal",
+            "Occlusion" => "Occl.",
+            name => name,
+        };
+        let says = if path.is_empty() { format!("Choose {name} map") } else { format!("{path}\nChoose another {name} map") };
+        let picture = PagePicture { image, name: name.to_owned(), says, ..PagePicture::default() };
+        Some(PictureChoice { id: format!("{MAP_CHOICE}{}", of.name), picture, caption: caption.to_owned(), names, chosen })
     }
 
     fn row(&self, now: &Texts, of: &MaterialField3D, name: &str) -> Option<PageRow> {
@@ -264,6 +301,14 @@ impl Bench {
             }
             DetailsEvent::Switched(field, on) => self.set(now, &field, &Value::Bool(on)),
             DetailsEvent::Chose(field, at) => {
+                if let Some(field) = field.strip_prefix(MAP_CHOICE) {
+                    if at == 0 {
+                        return self.edit(now, field, field, None);
+                    }
+                    let Some(of) = self.values().remove(field) else { return Done::Looked };
+                    let path = at.checked_sub(2).and_then(|at| self.files_for(now, &of).get(at).cloned()).unwrap_or_default();
+                    return self.set(now, field, &Value::String(path));
+                }
                 let word = match kind_of(&field) {
                     Some(PropertyKind::Choice(words)) => words.get(at).map(|&word| word.to_owned()),
                     _ => {

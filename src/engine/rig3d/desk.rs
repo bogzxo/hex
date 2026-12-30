@@ -19,6 +19,7 @@ use horizon_ui::menus::MenuEntries;
 use horizon_ui::pane::{Pane, UiPane};
 use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
 
+use super::super::material3d::PreviewOn;
 use super::super::viewport3d::{QUALITIES, VIEWS, quality_name};
 use super::motion::{LIGHTS, Light, RAINS, WINDS};
 use super::page::Page;
@@ -75,6 +76,7 @@ pub(super) enum Want {
     Look(Facing),
     /// What a material is shown on.
     Shape(BlockKind3D),
+    PreviewOn(PreviewOn),
     Turn,
     View(DebugView),
     Quality(Quality3D),
@@ -140,8 +142,10 @@ pub(super) struct ViewNow {
     /// Why there is no figure yet, in place of the buttons.
     pub says: String,
     pub facing: Option<Facing>,
+    pub facing_tools: bool,
     /// What a material is on, in place of the sides of a figure.
     pub shape: Option<BlockKind3D>,
+    pub preview: Option<(PreviewOn, bool)>,
     pub turns: bool,
     pub view: DebugView,
     pub quality: Quality3D,
@@ -247,8 +251,20 @@ impl ViewNow {
             (tool, Does::Wants(Want::Look(side)))
         };
         let shape = |(shape, name): (BlockKind3D, &str)| (Tool::new("", name).chosen(self.shape == Some(shape)), Does::Wants(Want::Shape(shape)));
-        let mut tools: Vec<_> = if self.shape.is_some() { SHAPES.map(shape).into() } else { Facing::ALL.map(side).into() };
-        let tip = if self.shape.is_some() { "Turns the shape around" } else { "Turns the figure around" };
+        let mut tools = vec![];
+        if let Some((on, has_garment)) = self.preview {
+            let garment = Tool::new("", "On Garment").chosen(on == PreviewOn::Garment)
+                .off_because(if has_garment { "" } else { "Import a garment in Outfit first" });
+            let object = Tool::new("", "On Object").chosen(on == PreviewOn::Object);
+            tools.push((garment, Does::Wants(Want::PreviewOn(PreviewOn::Garment))));
+            tools.push((object, Does::Wants(Want::PreviewOn(PreviewOn::Object))));
+        }
+        if self.shape.is_some() {
+            tools.extend(SHAPES.map(shape));
+        } else if self.facing_tools || self.preview.is_none() {
+            tools.extend(Facing::ALL.map(side));
+        }
+        let tip = if self.shape.is_some() { "Turns the shape around" } else { "Turns the model around" };
         let turn = Tool::new("", "Turn").chosen(self.turns).apart().with_tip(tip);
         tools.push((turn, Does::Wants(Want::Turn)));
         tools

@@ -2607,6 +2607,7 @@ impl super::HexApp {
             self.engine_state.stopped = Some(Stopped { root, why, run: self.engine_state.runs });
         }
         let (mut open, mut asked_map) = (Vec::new(), None);
+        let mut editor_dialog = None;
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_workspace_bounds();
         // A name that changes in every file leaves those alone.
@@ -2652,6 +2653,7 @@ impl super::HexApp {
             }
             open = view.drain_open();
             asked_map = view.take_asked_map();
+            editor_dialog = view.take_editor_file_dialog();
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {
@@ -2689,6 +2691,12 @@ impl super::HexApp {
         self.engine_send_camera();
         if let Some(asked) = asked_map {
             self.engine_ask_for_map(asked);
+        }
+        if let Some(dialog) = editor_dialog {
+            let picked = dialog.picked;
+            self.pick(&dialog.request, move |_, path| {
+                picked(Path::new(&path));
+            });
         }
         for (path, location) in open {
             let action = if let Some((line, column)) = location {

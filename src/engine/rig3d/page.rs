@@ -8,6 +8,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
+use horizon::assets3d::AssetPath;
+use horizon::components3d::Material3D;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
@@ -20,6 +22,7 @@ use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
 use horizon_ui::{EventCtx, Theme};
 
+use super::super::material3d::PreviewOn;
 use super::super::project_names::Index;
 use super::panel::Layout;
 use super::{Swap, Wearer};
@@ -111,6 +114,27 @@ pub(super) trait PageModel {
         None
     }
     fn compare(&mut self, _shows_saved: bool) {}
+    fn preview_problem(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn preview_on(&self) -> Option<(PreviewOn, bool)> {
+        None
+    }
+
+    fn set_preview_on(&mut self, _: PreviewOn) {}
+
+    fn preview_object(&self) -> Option<Material3D> {
+        None
+    }
+
+    fn preview_asset(&self) -> Option<AssetPath> {
+        None
+    }
+
+    fn take_preview_rain(&mut self) -> Option<bool> {
+        None
+    }
     /// Another number whenever something is different, for the panels and for the model.
     fn revision(&self) -> u64;
     /// What the files of the project say now. It is told again and again.
@@ -139,6 +163,10 @@ pub(super) trait PageModel {
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }
+    fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, super::outfit::WardrobeDialog)> {
+        None
+    }
+    fn picked_wardrobe_path(&mut self, _dialog: super::outfit::WardrobeDialog, _path: &Path) {}
     /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
     fn saves_pending(&self) -> bool { false }
