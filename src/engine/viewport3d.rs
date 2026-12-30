@@ -2091,7 +2091,7 @@ impl EngineWorkspaceView {
         if self.follow_shape() {
             ctx.redraw();
         }
-        if self.view3d.get_mut().as_ref().is_some_and(Viewport3D::shape_busy) {
+        if self.view3d.get_mut().as_ref().is_some_and(|view| view.shape_busy()) {
             ctx.redraw_after(LOADING);
         }
         self.follow_plan();
