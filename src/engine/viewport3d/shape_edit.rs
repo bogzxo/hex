@@ -387,6 +387,9 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn press_shape(&mut self, part: Part) {
+        if self.saves.shape_save.is_some() {
+            return;
+        }
         if part == Part::Press(MATERIAL) {
             return self.offer(Offers::ShapeMaterials);
         }
@@ -742,11 +745,15 @@ impl Viewport3D {
     }
 
     pub(super) fn shape_lines(&self) -> Option<Vec<Line>> {
-        if self.shape_writing {
-            return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape…".into())]);
-        }
         if let Some(edit) = &self.shape_edit {
-            return Some(edit.lines());
+            let mut lines = edit.lines();
+            if self.shape_writing && let Some(footer) = lines.last_mut() {
+                *footer = Line::Said(CLOSE, "Saving shape?".into(), "");
+            }
+            return Some(lines);
+        }
+        if self.shape_writing {
+            return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape?".into())]);
         }
         let target = self.shape_target.as_ref()?;
         let note = target.unreadable.as_ref().map_or("Reading shape…", |(_, why)| why);
