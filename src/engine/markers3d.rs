@@ -299,7 +299,7 @@ impl Marks {
 
     /// Puts what is in sight over the scene: the icons, and what the kinds of the shown ones look like. `pointer` is where it is while
     /// it is over the scene.
-    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], pointer: Option<Vec2>) {
+    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], (pointer, resized): (Option<Vec2>, Option<usize>)) {
         let Self { marks, places, keeps, behind, near, .. } = self;
         // Thousands that are chosen at once are as many as any others.
         let chosen: HashSet<usize> = chosen.iter().copied().take(MOST_CHOSEN).collect();
@@ -338,7 +338,7 @@ impl Marks {
                     volume(scene, mark, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
                     let fog = scene.world.get::<FogVolume3D>(mark.id).into_iter();
                     fog.flat_map(|fog| fog_shapes(fog, place, color, is_marked)).for_each(|shape| over.shapes.push(shape));
-                    if let Some(area) = scene.world.get::<AudioArea3D>(mark.id) {
+                    if Some(mark.index) != resized && let Some(area) = scene.world.get::<AudioArea3D>(mark.id) {
                         audio_area_shapes(area, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
                     }
                 }
@@ -433,11 +433,11 @@ pub(super) fn half_of(collider: &Collider3D) -> Vec3 {
 
 impl EngineWorkspaceView {
     /// Puts the marks over the scene, and what one sees while one of them is put down.
-    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>) {
+    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>, resized: Option<usize>) {
         let Some(document) = &self.document else { return };
         let mut marks = self.marks.borrow_mut();
         marks.follow(sight, document, &self.names);
-        marks.lay(over, camera, sight.scene, &self.chosen(), pointer);
+        marks.lay(over, camera, sight.scene, &self.chosen(), (pointer, resized));
         let placing = marks.placing.as_ref().and_then(|kind| self.names.index.kind(kind));
         let Some(kind) = placing else { return };
         let marker = &kind.kind.marker;

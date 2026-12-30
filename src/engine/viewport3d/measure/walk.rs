@@ -56,7 +56,8 @@ impl Measurer {
             (low - Vec3::Y * ABOVE, high + Vec3::Y * ABOVE, &default)
         };
         if (high - low).with_y(0.0).max_element() > MOST {
-            return Err(format!("The navigation preview covers up to {MOST:.0} m on either horizontal side. Select a smaller NavMesh3D."));
+            let advice = if area.is_some() { "Select a smaller NavMesh3D." } else { "Add a NavMesh3D around the part to preview." };
+            return Err(format!("The navigation preview covers up to {MOST:.0} m on either horizontal side. {advice}"));
         }
         self.make_ground(low, high, own, &shores, goes_on).ok_or_else(|| "The navigation mesh could not be built in this area.".to_owned())
     }
@@ -185,5 +186,15 @@ mod tests {
         assert!(width(&wide) > 2.0 && width(&wide) + 0.25 < width(&narrow));
         let (path, whole) = wide.route(-Vec3::X * 3.0, Vec3::X * 3.0).unwrap();
         assert!(whole && path.len() >= 2);
+    }
+
+    #[test]
+    fn navigation_names_the_limit_before_trying_an_oversize_area() {
+        let folder = tempfile::tempdir().unwrap();
+        let document = Document::parse(folder.path().join("Nav.scene.hor"), "scene 3d\nentity Floor { PrototypeBlock3D floor {} }\n".into()).unwrap();
+        let measured = Measurer::new(Library3D::new(folder.path()), &document, &|| true);
+        let area = NavMesh3D { size: Vec3::new(MOST + 1.0, 8.0, 20.0), ..Default::default() };
+        let why = measured.navigation(Some(&(area, Vec3::ZERO)), &|| true).err().unwrap();
+        assert!(why.contains("600 m") && why.contains("smaller NavMesh3D"), "{why}");
     }
 }

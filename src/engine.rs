@@ -164,6 +164,7 @@ enum Hit {
     /// An entry of a list of the panel for scattering.
     Scatter(viewport3d::Offers, String),
     Replace(String),
+    ManageSet(String),
     RenameSet(String),
     ConfirmDeleteSet(String),
     DeleteSet(String),
@@ -2249,6 +2250,7 @@ impl EngineWorkspaceView {
             Some(Hit::AddEntity) => self.toggle_create(),
             Some(Hit::SelectionSets) => self.show_selection_sets(),
             Some(Hit::SelectionSet(at)) => self.recall_selection_set(at),
+            Some(Hit::ManageSet(name)) => self.popup = Some(Popup::ManageSets(viewport3d::SetMenu::Actions(name))),
             Some(Hit::RenameSet(name)) => self.begin_rename_set(name),
             Some(Hit::ConfirmDeleteSet(name)) => self.popup = Some(Popup::ManageSets(viewport3d::SetMenu::ConfirmDelete(name))),
             Some(Hit::DeleteSet(name)) => self.delete_set(name),

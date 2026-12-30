@@ -158,7 +158,11 @@ impl ViewSaves {
 impl Drop for ViewSaves {
     fn drop(&mut self) {
         for answer in self.0.drain(..) {
-            let _ = answer.recv();
+            match answer.recv() {
+                Ok(Ok(_)) => {}
+                Ok(Err(why)) => horizon::core::log_warning!("Viewport save failed: {why}"),
+                Err(why) => horizon::core::log_warning!("Viewport save did not finish: {why}"),
+            }
         }
     }
 }
@@ -345,7 +349,7 @@ impl EngineWorkspaceView {
                 ("Rename\u{2026}".into(), Hit::RenameSet(name.clone())),
                 ("Delete\u{2026}".into(), Hit::ConfirmDeleteSet(name.clone())),
             ],
-            SetMenu::ConfirmDelete(name) => vec![heading(name), ("Delete Selection Set".into(), Hit::DeleteSet(name.clone()))],
+            SetMenu::ConfirmDelete(name) => vec![heading(name), ("Delete Selection Set".into(), Hit::DeleteSet(name.clone())), ("Cancel".into(), Hit::ManageSet(name.clone()))],
         }
     }
 
@@ -516,5 +520,21 @@ mod tests {
         let slots = &saved.scenes["Yard.scene.hor"];
         assert!(slots[0].is_none());
         assert_eq!(slots[1].as_ref().unwrap().name, "Boundary");
+    }
+
+    #[test]
+    fn a_set_cannot_be_renamed_over_another_set() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Yard.scene.hor");
+        let mut view = Viewport3D::new(Library3D::new(folder.path()), &path);
+        view.save_set("Lamp", vec![vec!["Lamp".into()]]).unwrap();
+        view.save_set("Bench", vec![vec!["Bench".into()]]).unwrap();
+        view.edit_set("Lamp".into(), Some("bench".into())).unwrap();
+        let reply = view.view_saves.0.pop_back().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert!(reply.unwrap_err().contains("already exists"));
+        drop(view);
+        let saved = SavedViews::read(folder.path()).unwrap();
+        let names = saved.selections["Yard.scene.hor"].iter().map(|set| set.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names, ["Lamp", "Bench"]);
     }
 }

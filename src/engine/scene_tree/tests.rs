@@ -155,3 +155,34 @@ fn nothing_is_listed_again_while_nothing_changes() {
     assert!(Rc::ptr_eq(&rows, &tree.rows), "only who is chosen is new");
     assert!(!tree.is_behind(&now(Some(1), &[2])));
 }
+
+#[test]
+fn the_isolated_tree_dims_hidden_entities_and_their_eye_exits_isolation() {
+    let document = document(YARD);
+    let mut tree = tree_of(&document);
+    let pictures = Rc::from([]);
+    let hidden = Rc::new(HashSet::from([3]));
+    let now = Now { doc: Some(&document), pictures: &pictures, selected: Some(0), also: &[], running: false, isolated_out: Some(&hidden), sets: &[] };
+    assert!(tree.is_behind(&now));
+    tree.learn(&now);
+    let lamp = tree.lines.line(3);
+    assert!(matches!(lamp.strength, LineInk::Off));
+    assert_eq!(lamp.tools[0].icon, Some(Icon::EYE_OFF));
+    let mut ctx = EventCtx::new(horizon_core::Rect::ZERO, horizon_core::Rect::ZERO, true, true, false, true, horizon_graphics::Font::ui());
+    tree.heard(TREE, Said::Tool(3, 0), &mut ctx);
+    assert_eq!(tree.take_wishes(), [Wish::ExitIsolate]);
+}
+
+#[test]
+fn selection_sets_show_their_names_and_counts_and_can_be_recalled() {
+    let document = document(YARD);
+    let mut tree = tree_of(&document);
+    let pictures = Rc::from([]);
+    let sets = [SelectionSet { name: "Fixtures".into(), paths: vec![vec!["Lamp".into()], vec!["Yard".into(), "Gate".into()]] }];
+    tree.learn(&Now { doc: Some(&document), pictures: &pictures, selected: Some(0), also: &[], running: false, isolated_out: None, sets: &sets });
+    let row = SetLines(tree.sets.clone()).line(0);
+    assert_eq!((row.name.as_str(), row.note.as_str()), ("Fixtures", "2"));
+    let mut ctx = EventCtx::new(horizon_core::Rect::ZERO, horizon_core::Rect::ZERO, true, true, false, true, horizon_graphics::Font::ui());
+    tree.heard(SET_ROWS, Said::Took(0, Taken::Pressed), &mut ctx);
+    assert_eq!(tree.take_wishes(), [Wish::RecallSet(0)]);
+}

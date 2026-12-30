@@ -1,6 +1,7 @@
 //! Viewport outlines and single-step edits for local lights and spatial sounds.
 
 use std::f32::consts::TAU;
+use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::{AudioArea3D, AudioSource3D, OmniLight3D, SpotLight3D};
@@ -9,7 +10,7 @@ use horizon_core::{Color, Rect};
 use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, SceneLabel, Shape, plane_meets, secondary_ink, stepped};
 use horizon_ui::Cursor;
 
-use super::{EngineWorkspaceView, Grasp, OverScene, Viewport3D};
+use super::{EngineWorkspaceView, Grasp, OverScene, SLOW_STEP, Viewport3D};
 use super::super::{document, markers3d};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,7 +27,7 @@ enum Value {
     Size { size: Vec3, axis: usize, metres_per_unit: f32 },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Preview {
     Number(f32),
     Size(Vec3),
@@ -104,9 +105,12 @@ pub(super) struct Drag {
     index: usize,
     range: Range,
     revision: u64,
+    before: String,
     offset: f32,
     plane: Vec3,
     preview: Option<Preview>,
+    written: Option<Preview>,
+    large: bool,
     pub(super) says: String,
 }
 
@@ -135,6 +139,13 @@ fn cone(at: Vec3, ahead: Vec3, right: Vec3, up: Vec3, reach: f32, angle: f32, in
 }
 
 impl EngineWorkspaceView {
+    pub(super) fn resized_audio_area(&self, view: &Viewport3D) -> Option<usize> {
+        let drag = view.range_drag.as_ref().filter(|drag| drag.preview.is_some())?;
+        let document = self.document.as_ref().filter(|document| document.revision() == drag.revision)?;
+        let component = document.entities.get(drag.index)?.components.get(drag.grip()?.component)?;
+        (component.kind == "AudioArea3D").then_some(drag.index)
+    }
+
     fn ranges(&self, view: &Viewport3D, sight: &CameraSight, into: &mut Vec<Shape>) -> Vec<Range> {
         let Some((document, index)) = self.document.as_ref().zip(self.selected()) else { return vec![] };
         let Some(node) = document.entities.get(index) else { return vec![] };
@@ -230,9 +241,10 @@ impl EngineWorkspaceView {
 
     pub(super) fn lay_ranges(&self, view: &Viewport3D, sight: &CameraSight, over: &mut OverScene) {
         let mut shapes = Vec::new();
+        let held = view.range_drag.as_ref().and_then(Drag::grip);
         for range in self.ranges(view, sight, &mut shapes) {
             range.handle(sight, &mut over.handles, Grasp::Range);
-            if let Some((_, text)) = range.edit.read(range.value, None) {
+            if (held.is_none() || held != range.grip) && let Some((_, text)) = range.edit.read(range.value, None) {
                 over.labels.push(SceneLabel { at: range.end(), offset: Vec2::new(0.0, -14.0), text });
             }
         }
@@ -262,15 +274,16 @@ impl EngineWorkspaceView {
         let Some(plane) = (ray.1 - range.along * ray.1.dot(range.along)).try_normalize() else { return false };
         let Some(start) = plane_meets(ray, range.end(), plane) else { return false };
         let revision = document.revision();
+        let before = document.source.clone();
         let offset = (start - range.end()).dot(range.along);
         if let Some(view) = self.view3d.get_mut() {
-            view.range_drag = Some(Drag { index, range, revision, offset, plane, preview: None, says: String::new() });
+            view.range_drag = Some(Drag { index, range, revision, before, offset, plane, preview: None, written: None, large: false, says: String::new() });
         }
         true
     }
 
     pub(super) fn pull_range(&mut self, point: Vec2, area: Rect, free: bool) -> bool {
-        let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
+        let Some((document, view)) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(drag) = &mut view.range_drag else { return false };
         if document.revision() != drag.revision {
             view.range_drag = None;
@@ -282,17 +295,37 @@ impl EngineWorkspaceView {
         let Some((value, says)) = range.edit.read(value, view.grid.filter(|_| !free)) else { return true };
         (drag.preview, drag.says) = (Some(value), says);
         self.hover = Some(point);
+        if !drag.large && drag.written != drag.preview && let Some(grip) = drag.grip() {
+            let began = Instant::now();
+            let result = document.preview_field(drag.index, Some(grip.component), grip.field, value.text());
+            drag.large = began.elapsed() > SLOW_STEP;
+            drag.revision = document.revision();
+            if result.is_ok() {
+                drag.written = Some(value);
+            }
+            self.result(result);
+        }
         true
     }
 
     pub(super) fn end_range(&mut self, keep: bool) -> bool {
         let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.range_drag.take()) else { return false };
-        if keep
-            && let Some((grip, value)) = drag.grip().zip(drag.preview)
-            && let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision)
-        {
-            let result = document.write_field(drag.index, Some(grip.component), grip.field, value.text());
-            self.result(result);
+        if let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision) {
+            if keep {
+                let result = if drag.written != drag.preview && let Some((grip, value)) = drag.grip().zip(drag.preview) {
+                    document.preview_field(drag.index, Some(grip.component), grip.field, value.text())
+                } else {
+                    Ok(())
+                };
+                if result.is_ok() {
+                    document.finish_edit(drag.before);
+                } else {
+                    document.cancel_edit(drag.before);
+                }
+                self.result(result);
+            } else {
+                document.cancel_edit(drag.before);
+            }
         }
         true
     }
@@ -301,6 +334,18 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::super::super::script_saved_tests::Shown;
+    use super::*;
+
+    fn drag_points(shown: &Shown, label: &str, change: impl FnOnce(Range) -> f32) -> (Vec2, Vec2) {
+        let editor = shown.view();
+        let view = editor.view3d.borrow();
+        let view = view.as_ref().unwrap();
+        let sight = view.stage.sight(Shown::BOUNDS);
+        let ranges = editor.ranges(view, &sight, &mut Vec::new());
+        let range = ranges.into_iter().find(|range| range.label == label).unwrap();
+        let to = range.end() + range.along * change(range);
+        (sight.on_screen(range.end()).unwrap(), sight.on_screen(to).unwrap())
+    }
 
     #[test]
     fn dragging_a_light_range_is_one_step_of_undo() {
@@ -308,20 +353,63 @@ mod tests {
         let mut shown = Shown::new(source);
         shown.look();
         let area = Shown::BOUNDS;
-        let (from, to) = {
-            let editor = shown.view();
-            let view = editor.view3d.borrow();
-            let view = view.as_ref().unwrap();
-            let sight = view.stage.sight(area);
-            let ranges = editor.ranges(view, &sight, &mut Vec::new());
-            let range = ranges.iter().find(|range| range.label == "Light Range").unwrap();
-            (sight.on_screen(range.end()).unwrap(), sight.on_screen(range.end() + range.along * 3.0).unwrap())
-        };
+        let (from, to) = drag_points(&shown, "Light Range", |_| 3.0);
         assert!(shown.view_mut().grab_range(from, area));
         assert!(shown.view_mut().pull_range(to, area, true));
+        assert!(shown.source().contains("range: 11.00"), "the light changes while held");
         assert!(shown.view_mut().end_range(true));
         assert!(shown.source().contains("range: 11.00"), "{}", shown.source());
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), source);
+    }
+
+    #[test]
+    fn a_slow_range_drag_defers_document_edits_and_escape_restores_the_original() {
+        let source = "scene 3d\nentity Lamp {\n    OmniLight3D lamp { range: 8 },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        let area = Shown::BOUNDS;
+        let (from, to) = drag_points(&shown, "Light Range", |_| 3.0);
+        assert!(shown.view_mut().grab_range(from, area));
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().range_drag.as_mut().unwrap().large = true;
+        assert!(shown.view_mut().pull_range(to, area, true));
+        assert_eq!(shown.source(), source);
+        assert!(shown.view_mut().end_range(true));
+        assert!(shown.source().contains("range: 11.00"));
+        shown.view_mut().document.as_mut().unwrap().undo();
+        assert_eq!(shown.source(), source);
+        shown.look();
+        assert!(shown.view_mut().grab_range(from, area));
+        assert!(shown.view_mut().pull_range(to, area, true));
+        assert!(shown.view_mut().end_range(false));
+        assert_eq!(shown.source(), source);
+    }
+
+    #[test]
+    fn the_outer_cone_drags_in_degrees() {
+        let source = "scene 3d\nentity Lamp {\n    SpotLight3D lamp { range: 8, inner_angle: 12, outer_angle: 30 },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        let (from, to) = drag_points(&shown, "Outer Cone Angle", |range| 8.0 * 45.0_f32.to_radians().sin() - range.value);
+        assert!(shown.view_mut().grab_range(from, Shown::BOUNDS));
+        assert!(shown.view_mut().pull_range(to, Shown::BOUNDS, true));
+        assert!(shown.view_mut().end_range(true));
+        assert!(shown.source().contains("outer_angle: 45.00"), "{}", shown.source());
+    }
+
+    #[test]
+    fn an_audio_area_drag_changes_only_the_held_axis() {
+        let source = "scene 3d\nentity Wind {\n    AudioArea3D area { size: (4, 5, 6) },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        let (from, to) = drag_points(&shown, "Audio Area Width", |_| 1.0);
+        assert!(shown.view_mut().grab_range(from, Shown::BOUNDS));
+        assert!(shown.view_mut().pull_range(to, Shown::BOUNDS, true));
+        assert!(shown.view_mut().end_range(true));
+        let document = shown.view().document.as_ref().unwrap();
+        let field = document.entities[0].component("AudioArea3D").unwrap();
+        let size = document::field_value(&field.fields, &document.source, &["size"]).unwrap();
+        let written = size.trim_matches(['(', ')']).split(',').map(|axis| axis.trim().parse::<f32>().unwrap()).collect::<Vec<_>>();
+        assert!((written[0] - 6.0).abs() < 0.01 && written[1..] == [5.0, 6.0], "{size}");
     }
 }

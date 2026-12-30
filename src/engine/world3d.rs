@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentNames, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
 use horizon::components3d::{
-    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, Landscape3D, LightProbeVolume3D, OmniLight3D,
+    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, FogVolume3D, Landscape3D, LightProbeVolume3D, NavMesh3D, OmniLight3D,
     ReflectionProbe3D, SpotLight3D, Terrain3D, TerrainHole3D, TerrainLayer3D,
 };
 use horizon::content::{ContentSource, ContentStore, DiskSource};
@@ -190,6 +190,7 @@ fn isolation_context(kind: TypeId) -> bool {
         TypeId::of::<Camera3D>(), TypeId::of::<DirectionalLight3D>(), TypeId::of::<OmniLight3D>(), TypeId::of::<SpotLight3D>(),
         TypeId::of::<Environment3D>(), TypeId::of::<EnvironmentVolume3D>(), TypeId::of::<ReflectionProbe3D>(), TypeId::of::<LightProbeVolume3D>(),
         TypeId::of::<Landscape3D>(), TypeId::of::<Terrain3D>(), TypeId::of::<TerrainLayer3D>(), TypeId::of::<TerrainHole3D>(), TypeId::of::<Weather>(),
+        TypeId::of::<NavMesh3D>(), TypeId::of::<FogVolume3D>(),
     ].contains(&kind)
 }
 

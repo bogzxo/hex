@@ -1,38 +1,38 @@
 //! Preview the navigation surface and test a route without running the scene.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use glam::{Vec2, Vec3};
 use horizon::components3d::NavMesh3D;
-use horizon::render3d::{PickAnswer, PickTicket};
-use horizon::scene::EntityId;
+use horizon::render3d::{DebugDraw3D, DebugDrawing3D, DebugGeometry3D, DebugOcclusion3D, DebugVertex3D, PickAnswer, PickTicket};
+use horizon::scene::{EntityId, World};
 use horizon::walk::Tile;
 use horizon_agent::Cancel;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_ui::Theme;
-use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneSurface, Shape};
+use horizon_ui::overlay::{Form, Plate, PlateCorner, Shape};
 
 use super::super::document::Document;
-use super::super::EngineWorkspaceView;
 use super::super::library3d::Library3D;
 use super::measure::{Measurer, OnFoot};
 use super::{OverScene, Viewport3D};
 
-const MOST_DRAWN: usize = 4_000;
 const LIFT: Vec3 = Vec3::new(0.0, 0.03, 0.0);
 
 type Request = (u64, Option<EntityId>);
 
 struct Preview {
     ground: OnFoot,
-    triangles: Arc<[[Vec3; 3]]>,
+    geometry: Option<DebugGeometry3D>,
+    triangles: usize,
     tiles: usize,
     name: String,
 }
+
+struct Drawing(DebugDrawing3D);
 
 struct Working {
     request: Request,
@@ -45,28 +45,45 @@ struct Bake {
     text: String,
     config: Option<(NavMesh3D, Vec3)>,
     name: String,
+    ink: Color,
     stop: Cancel,
     reply: Sender<Result<Preview, String>>,
 }
 
 impl Bake {
     fn run(self, library: Rc<Library3D>) {
-        let Self { path, text, config, name, stop, reply } = self;
+        let Self { path, text, config, name, ink, stop, reply } = self;
         let build = || {
             let document = Document::parse(path, text)?;
             let goes_on = || !stop.is_stopped();
             let measured = Measurer::new(library, &document, &goes_on);
             let ground = measured.navigation(config.as_ref(), &goes_on)?;
-            let mut triangles = Vec::new();
+            let mut geometry = DebugGeometry3D::default();
+            let mut triangles = 0;
+            let mut edges = HashSet::new();
             let mut tiles = BTreeSet::<Tile>::new();
+            let fill = ink.with_alpha(ink.a * 0.5);
+            let edge = Color { r: ink.r * 0.65, g: ink.g * 0.65, b: ink.b * 0.65, a: ink.a };
             ground.surface(|tile, triangle| {
                 tiles.insert(tile);
-                triangles.push(triangle.map(|at| at + LIFT));
+                triangles += 1;
+                let points = triangle.map(|at| at + LIFT);
+                geometry.triangle(points.map(|position| DebugVertex3D { position, color: fill }));
+                for [a, b] in [[points[0], points[1]], [points[1], points[2]], [points[2], points[0]]] {
+                    let mut key = [a, b].map(|point| point.to_array().map(f32::to_bits));
+                    key.sort_unstable();
+                    if edges.insert(key) {
+                        geometry.line([a, b].map(|position| DebugVertex3D { position, color: edge }));
+                    }
+                }
             });
-            if triangles.is_empty() {
+            if triangles == 0 {
                 return Err("The selected agent has no walkable surface here.".to_owned());
             }
-            Ok(Preview { ground, triangles: triangles.into(), tiles: tiles.len(), name })
+            if !goes_on() {
+                return Err("The navigation preview was cancelled.".to_owned());
+            }
+            Ok(Preview { ground, geometry: Some(geometry), triangles, tiles: tiles.len(), name })
         };
         let _ = reply.send(build());
     }
@@ -90,6 +107,7 @@ pub(super) struct Navigation {
     waiting: VecDeque<PickTicket>,
     points: Vec<Vec3>,
     route: Option<(Vec<Vec3>, bool)>,
+    ink: Option<Color>,
 }
 
 impl Navigation {
@@ -106,7 +124,8 @@ impl Navigation {
         }
         let stop = Cancel::default();
         let (reply, answer) = channel();
-        let job = Bake { path, text, config, name, stop: stop.clone(), reply };
+        let ink = self.ink.unwrap_or_else(|| Theme::default().info());
+        let job = Bake { path, text, config, name, ink, stop: stop.clone(), reply };
         self.baker.as_ref().ok_or("The navigation worker couldn't start.")?.send(job)
             .map_err(|_| "The navigation worker ended.".to_owned())?;
         self.working = Some(Working { request, stop, answer });
@@ -118,6 +137,39 @@ impl Navigation {
             *self = Self::default();
         } else {
             self.shows = true;
+        }
+    }
+
+    pub(super) fn set_ink(&mut self, ink: Color) {
+        if self.ink.replace(ink).is_some_and(|before| before != ink) {
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.wanted = None;
+        self.preview = None;
+        self.error = None;
+        self.working = None;
+        self.clear_path();
+    }
+
+    pub(super) fn models_changed(&mut self) {
+        self.invalidate();
+        self.baker = None;
+    }
+
+    pub(super) fn present(&mut self, world: &mut World, edit: bool) {
+        if !edit && self.preview.is_some() {
+            self.invalidate();
+        }
+        let geometry = self.preview.as_mut().and_then(|preview| preview.geometry.take());
+        if (self.preview.is_none() || geometry.is_some()) && let Some(Drawing(handle)) = world.resources.remove::<Drawing>() {
+            world.resources.get_or_default::<DebugDraw3D>().remove(handle);
+        }
+        if let Some(geometry) = geometry {
+            let handle = world.resources.get_or_default::<DebugDraw3D>().keep(geometry, DebugOcclusion3D::Hidden);
+            world.resources.insert(Drawing(handle));
         }
     }
 
@@ -135,11 +187,7 @@ impl Navigation {
         }
         let mut plate = Plate::new(PlateCorner::BottomLeft);
         if let Some(preview) = &self.preview {
-            over.surface = Some(SceneSurface { triangles: Arc::clone(&preview.triangles), ink: theme.info(), limit: MOST_DRAWN });
-            plate = plate.line(format!("Navigation mesh · {} triangles in {} tiles", preview.triangles.len(), preview.tiles));
-            if preview.triangles.len() > MOST_DRAWN {
-                plate = plate.line(format!("Preview shows up to {MOST_DRAWN} visible triangles"));
-            }
+            plate = plate.line(format!("Navigation mesh · {} triangles in {} tiles", preview.triangles, preview.tiles));
             plate = plate.line(format!("{} · {}", preview.name, preview.ground.says()));
         } else {
             plate = plate.line(self.error.as_deref().unwrap_or("Building navigation mesh…"));
@@ -189,9 +237,8 @@ impl Navigation {
         };
     }
 }
-
 impl Viewport3D {
-    pub(super) fn navigation_agent(&self, selected: Option<usize>) -> Option<EntityId> {
+    fn navigation_agent(&self, selected: Option<usize>) -> Option<EntityId> {
         let world = &self.scene.world;
         let selected = selected.and_then(|index| self.scene.id_of(index))
             .filter(|id| world.get::<NavMesh3D>(*id).is_some() && world.hierarchy_enabled(*id));
@@ -255,24 +302,5 @@ impl Viewport3D {
             nav.find_path();
         }
         (changed || nav.working.is_some() || !nav.waiting.is_empty()).then_some(changed)
-    }
-}
-
-impl EngineWorkspaceView {
-    pub(super) fn inspect_navigation_agent(&mut self) {
-        if self.running {
-            return;
-        }
-        let selected = self.selected();
-        let Some(view) = self.view3d.get_mut().as_ref() else { return };
-        let Some(id) = view.navigation_agent(selected).and_then(|id| view.scene.index_of(id)) else { return };
-        self.select(Some(id));
-        self.environment.is_in_front = false;
-        let also = self.also();
-        if let Some(document) = &self.document
-            && let Some(component) = document.entities.get(id).and_then(|entity| entity.components.iter().position(|component| component.kind == "NavMesh3D"))
-        {
-            self.inspector.show_component(document, id, &also, component, self.project.as_deref());
-        }
     }
 }

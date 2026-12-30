@@ -124,8 +124,6 @@ pub(super) enum Chip {
     Ruler,
     Navigation,
     NavigationPath,
-    NavigationAgent,
-    AddNavigation,
     SavedView(usize),
     SaveView(usize),
     ManageViews(ViewMenu),
@@ -667,6 +665,7 @@ pub(super) struct Viewport3D {
     navigation: navigation::Navigation,
     range_drag: Option<ranges::Drag>,
     saved_views: saved_views::SavedViews,
+    view_save_problem: Option<String>,
     view_saves: saved_views::ViewSaves,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
@@ -752,7 +751,10 @@ const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
     pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
-        let saved_views = saved_views::SavedViews::read(&library.root).unwrap_or_default();
+        let (saved_views, view_save_problem) = match saved_views::SavedViews::read(&library.root) {
+            Ok(saved) => (saved, None),
+            Err(why) => (saved_views::SavedViews::default(), Some(why)),
+        };
         Self {
             path: path.to_owned(),
             scene: DocumentWorld3D::new(&library.root),
@@ -807,6 +809,7 @@ impl Viewport3D {
             navigation: navigation::Navigation::default(),
             range_drag: None,
             saved_views,
+            view_save_problem,
             view_saves: saved_views::ViewSaves::default(),
             baking: None,
             tool_stands: tool_panel::Stands::default(),
@@ -1034,6 +1037,7 @@ impl Viewport3D {
         if self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
         }
+        self.navigation.present(&mut self.scene.world, game.is_none());
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -1567,6 +1571,7 @@ impl EngineWorkspaceView {
             };
         };
         view.stage.paint_in(ctx, area);
+        view.navigation.set_ink(ctx.theme.info());
         // Nothing of the scene belongs over its loading screen.
         if view.stage.shows_loading(&view.path) {
             return;
@@ -1658,14 +1663,6 @@ impl EngineWorkspaceView {
                 self.popup = None;
                 return self.delete_view(slot);
             }
-            Chip::NavigationAgent => {
-                self.popup = None;
-                return self.inspect_navigation_agent();
-            }
-            Chip::AddNavigation if !self.running => {
-                self.popup = None;
-                return self.create_3d(None, Some("NavMesh3D"), None, None);
-            }
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
         }
@@ -1690,7 +1687,7 @@ impl EngineWorkspaceView {
                     view.ruler.clear();
                 }
             }
-            Chip::Navigation | Chip::NavigationPath | Chip::NavigationAgent | Chip::AddNavigation => {}
+            Chip::Navigation | Chip::NavigationPath => {}
             Chip::SavedView(slot) if !self.running => view.recall_saved_view(slot),
             Chip::SaveView(slot) if !self.running => {
                 let name = selected.and_then(|index| self.document.as_ref()?.entities.get(index)).map(|entity| entity.name.as_str());
@@ -1972,6 +1969,7 @@ impl EngineWorkspaceView {
         }
         let Some(view) = self.view3d.get_mut() else { return };
         let mut saved = Vec::new();
+        saved.extend(view.view_save_problem.take().map(|why| (why, true)));
         while let Some(result) = view.view_saves.poll() {
             saved.push(match result {
                 Ok((views, notice)) => {
@@ -2139,6 +2137,9 @@ impl EngineWorkspaceView {
         if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
+        if let Some(view) = self.view3d.get_mut() {
+            view.navigation.models_changed();
+        }
     }
 
     /// Prefabs, areas or the names of the project's layers are others now, and the scenes are read again with them.
@@ -2150,6 +2151,7 @@ impl EngineWorkspaceView {
             for scene in view.kept.values_mut().map(|kept| &mut kept.scene).chain([&mut view.scene]) {
                 scene.files_changed(prefabs, layers);
             }
+            view.navigation.invalidate();
         }
     }
 

@@ -2,7 +2,6 @@
 //! as how much is drawn, the axes, the icons and the handles.
 
 use glam::Affine3A;
-use horizon::components3d::NavMesh3D;
 use horizon_graphics::Font;
 use horizon_ui::Theme;
 use horizon_ui::look::Icon;
@@ -239,24 +238,9 @@ impl EngineWorkspaceView {
         let culls = [heading("Culling"), entry("Freeze Culling", Chip::Freeze)].into_iter().chain(culls);
         let mut entries: Vec<_> = views.chain(culls).chain([heading("Motion"), entry("Realtime", Chip::Wind)]).collect();
         if !self.running {
-            entries.extend([heading("Show"), entry("Grid Snap", Chip::Grid), entry("Navigation Mesh", Chip::Navigation)]);
-            if let Some(view) = self.view3d.borrow().as_ref().filter(|view| view.navigation.shows) {
+            entries.extend([heading("Show"), entry("Navigation Mesh", Chip::Navigation)]);
+            if self.view3d.borrow().as_ref().is_some_and(|view| view.navigation.shows) {
                 entries.push(entry("Test Navigation Path", Chip::NavigationPath));
-                let agent = view.navigation_agent(self.selected());
-                let own = agent.and_then(|id| view.scene.world.get::<NavMesh3D>(id));
-                let label = agent.and_then(|id| view.scene.world.entity(id)).map_or("Default Agent", |entity| entity.name.as_str());
-                let default = NavMesh3D::default();
-                let profile = own.unwrap_or(&default);
-                entries.extend([
-                    heading(label),
-                    heading(&format!("Radius {:.2} m   Height {:.2} m", profile.radius, profile.height)),
-                    heading(&format!("Slope Limit {:.0}°   Step Height {:.2} m", profile.slope_limit, profile.step_height)),
-                ]);
-                if own.is_some() {
-                    entries.push(entry("Edit Navigation Agent", Chip::NavigationAgent));
-                } else {
-                    entries.push(entry("Add Navigation Mesh", Chip::AddNavigation));
-                }
             }
         }
         entries
@@ -296,7 +280,6 @@ impl EngineWorkspaceView {
         match chip {
             Chip::Frame(false) => "F",
             Chip::Frame(true) => "Shift+F",
-            Chip::Grid => "G",
             Chip::Flat => "Num 5",
             Chip::Look(axis, is_ahead) => SIDES.iter().find(|(side, ..)| *side == (axis, is_ahead)).map_or("", |(.., key)| key),
             Chip::SavedView(slot) => saved_views::NUMBERS.get(slot).copied().unwrap_or(""),
@@ -349,7 +332,7 @@ impl EngineWorkspaceView {
             view.navigation.draw(over, theme);
         }
         over.axes = Some(view.stage.camera.rotation());
-        self.lay_marks(over, sight, &view.sight(), pointer);
+        self.lay_marks(over, sight, &view.sight(), pointer, self.resized_audio_area(view));
         over.spot = view.carried.as_ref().and_then(|carried| carried.spot);
         // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
         for cut in self.chosen_cuts(view) {
@@ -718,31 +701,6 @@ mod tests {
         assert!(exit.y > menu.bottom() && exit.right() <= view.right(), "{exit:?} outside {view:?}");
         shown.click(exit.center());
         assert!(shown.view().view3d.borrow().as_ref().unwrap().scene.isolation_counts().is_none());
-    }
-
-    #[test]
-    fn navigation_menu_names_the_area_whose_agent_is_shown() {
-        let source = "scene 3d\nentity Footpath { NavMesh3D mesh { radius: 0.35 } }\nentity Courtyard { NavMesh3D mesh { radius: 0.85 } }\n";
-        let mut shown = Shown::new(source);
-        shown.look();
-        shown.view_mut().press_3d(Chip::Navigation);
-        let includes = |shown: &Shown, words: &str| shown.view().view_menu().iter().any(|(name, _)| name.contains(words));
-        assert!(includes(&shown, "Footpath") && includes(&shown, "0.35 m"));
-        shown.view_mut().select(Some(1));
-        assert!(includes(&shown, "Courtyard") && includes(&shown, "0.85 m"));
-        assert!(!includes(&shown, "0.35 m"));
-    }
-
-    #[test]
-    fn adding_a_navigation_mesh_from_show_is_one_undo_step() {
-        let mut shown = shown();
-        let source = shown.source();
-        shown.view_mut().press_3d(Chip::Navigation);
-        assert!(shown.view().view_menu().iter().any(|(name, _)| name == "Default Agent"));
-        shown.view_mut().press_3d(Chip::AddNavigation);
-        assert!(shown.source().contains("NavMesh3D"));
-        shown.view_mut().document.as_mut().unwrap().undo();
-        assert_eq!(shown.source(), source);
     }
 
     #[test]
