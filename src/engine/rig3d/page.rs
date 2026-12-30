@@ -189,8 +189,6 @@ pub(super) trait PageModel {
     }
     /// Puts what the page is about on the figure, or takes it off when another page comes in front.
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool);
-    /// Bounds of garments that have been drawn in the character view.
-    fn preview_garment_bounds(&mut self, _bounds: &dyn Fn(ComponentId) -> Option<(Vec3, Vec3)>) -> bool { false }
     /// The line at the bottom of its left panel, and whether that is bad news.
     fn status(&self) -> (String, bool);
     fn wraps_status(&self) -> bool { false }

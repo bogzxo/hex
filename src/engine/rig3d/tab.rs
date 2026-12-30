@@ -1654,11 +1654,6 @@ impl FileEditor for RigTab {
         let inset = self.inset(view);
         self.stage.pick_strands = self.page == Page::Hair;
         self.stage.draw(&self.world, view, inset.as_slice(), card, frame);
-        if self.page == Page::Outfit && let Some(paged) = self.seen_page()
-            && paged.page.borrow_mut().preview_garment_bounds(&|part| self.stage.extractor.garment_bounds(part))
-        {
-            wake(frame, std::time::Duration::ZERO);
-        }
         if inset.is_some() && self.preview.plays() && self.window_in_front {
             wake(frame, SWAYING);
         }

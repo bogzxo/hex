@@ -14,7 +14,6 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use glam::Vec3;
 use horizon::assets3d::{AssetPath, CookService, CoverProgress, CoverRequest};
 use horizon::components3d::{Garment3D, GarmentCoverage, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D, OutfitFile};
 use horizon::scene::{ComponentId, EntityId, World};
@@ -100,7 +99,6 @@ pub(super) struct Outfit {
     /// The garment that is compared with the body on a thread.
     finds: Option<CoverCheck>,
     show_cover_warning: bool,
-    same_layer: Option<(AssetPath, AssetPath)>,
     looks: Option<Looks>,
     scenes: MaterialScenes,
     /// What edits the materials, and the garment that it was opened from while it is in front.
@@ -167,23 +165,13 @@ pub(super) fn spoken(garment: &AssetPath) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// A pair on the same layer can show through the other where their bounds meet.
-fn same_layer_overlap(garments: &[(&AssetPath, u8, (Vec3, Vec3))]) -> Option<(AssetPath, AssetPath)> {
-    for (at, &(first, layer, (low, high))) in garments.iter().enumerate() {
-        for &(second, other, (other_low, other_high)) in &garments[at + 1..] {
-            if layer == other && low.cmple(other_high).all() && other_low.cmple(high).all() {
-                return Some((first.clone(), second.clone()));
-            }
-        }
-    }
-    None
-}
-
 /// The entries of the menu of a garment.
 const MENU_WEAR: u32 = 0;
 const MENU_HIDE: u32 = 1;
 const MENU_COVERS: u32 = 2;
 const MENU_RESET: u32 = 3;
+
+type WornFile<'a> = (&'a AssetPath, &'a GarmentFile);
 
 impl Outfit {
     pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
@@ -192,12 +180,31 @@ impl Outfit {
         Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
     }
 
+    fn worn_files(&self) -> impl Iterator<Item = WornFile<'_>> {
+        self.now.worn.iter().filter_map(move |worn| {
+            self.now.files.get(&worn.garment).map(|file| (&worn.garment, &**file))
+        })
+    }
+
+    fn same_layer_pairs(&self) -> impl Iterator<Item = (WornFile<'_>, WornFile<'_>)> {
+        self.worn_files().enumerate().flat_map(move |(at, first)| {
+            self.worn_files().skip(at + 1).filter(move |(_, other)| other.layer() == first.1.layer())
+                .map(move |second| (first, second))
+        })
+    }
+
+    fn layer_warning(&self) -> Option<(&AssetPath, &AssetPath)> {
+        self.same_layer_pairs().find_map(|((first, file), (second, other))| {
+            let (first_zones, second_zones) = file.covers.zip(other.covers)?;
+            // Detect Covers records only whole zones with clearance from the hem. Touching seams alone share no such zone.
+            (first_zones.0 & second_zones.0 != 0).then_some((first, second))
+        })
+    }
+
     fn cover_models(&self, focus: Option<&AssetPath>) -> Vec<CoverModels> {
-        let worn: Vec<_> = self.now.worn.iter().filter_map(|worn| {
-            self.now.files.get(&worn.garment).map(|file| (&worn.garment, file))
-        }).collect();
+        let worn: Vec<_> = self.worn_files().collect();
         let extra = focus.filter(|focus| worn.iter().all(|(path, _)| *path != *focus))
-            .and_then(|path| self.now.files.get(path).map(|file| (path, file)));
+            .and_then(|path| self.now.files.get(path).map(|file| (path, &**file)));
         worn.iter().copied().chain(extra).map(|(path, file)| CoverModels {
             path: path.clone(),
             garment: file.model.clone(),
@@ -207,10 +214,12 @@ impl Outfit {
     }
 
     fn unmeasured_pairs(&self) -> usize {
-        self.cover_models(None).into_iter().map(|models| {
+        let same_layer = self.same_layer_pairs().filter(|((_, first), (_, second))| first.covers.is_none() || second.covers.is_none()).count();
+        let lower = self.cover_models(None).into_iter().map(|models| {
             let file = &self.now.files[&models.path];
             models.under.iter().filter(|under| !file.covers_garments.contains_key(*under)).count()
-        }).sum()
+        }).sum::<usize>();
+        same_layer + lower
     }
 
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
@@ -480,7 +489,7 @@ impl Outfit {
         let chosen = self.chosen.as_ref().and_then(|chosen| self.layers().iter().position(|path| *path == chosen));
         let lines: Rc<dyn LineSource> = Rc::new(self.lines());
         parts.list(LIST, Rows::new(lines).chosen(chosen).empty("Nothing worn. Double-click a garment or drag it onto the figure."));
-        if let Some((first, second)) = &self.same_layer {
+        if let Some((first, second)) = self.layer_warning() {
             let message = format!("{} and {} are on the same layer, so one can show through the other. Change Layer in one of them.", spoken(first), spoken(second));
             parts.words("same layer", message, Tone::Warning);
         }
@@ -1044,23 +1053,6 @@ impl PageModel for Outfit {
         }
     }
 
-    fn preview_garment_bounds(&mut self, bounds: &dyn Fn(ComponentId) -> Option<(Vec3, Vec3)>) -> bool {
-        let files = if self.shows_saved { &self.saved } else { &self.now.files };
-        let mut garments = Vec::with_capacity(self.shown.len());
-        for (path, part) in self.shown.iter().zip(&self.parts) {
-            if let Some((file, area)) = files.get(path).zip(bounds(*part)) {
-                garments.push((path, file.layer(), area));
-            }
-        }
-        let same_layer = same_layer_overlap(&garments);
-        if same_layer == self.same_layer {
-            return false;
-        }
-        self.same_layer = same_layer;
-        self.revision += 1;
-        true
-    }
-
     fn poll(&mut self) -> bool {
         if self.shots.as_ref().is_some_and(|shots| shots.poll()) {
             self.revision += 1;
@@ -1275,22 +1267,6 @@ impl PageModel for Outfit {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn only_meeting_bounds_on_the_same_layer_warn() {
-        let sweater = AssetPath::new("clothes/sweater.garment.hor");
-        let trousers = AssetPath::new("clothes/wool_pants.garment.hor");
-        let boots = AssetPath::new("clothes/boots.garment.hor");
-        let mut garments = [
-            (&sweater, 5, (Vec3::ZERO, Vec3::ONE)),
-            (&trousers, 4, (Vec3::splat(0.5), Vec3::splat(1.5))),
-            (&boots, 5, (Vec3::splat(2.0), Vec3::splat(3.0))),
-        ];
-        assert_eq!(same_layer_overlap(&garments), None);
-        garments[1].1 = 5;
-        assert_eq!(same_layer_overlap(&garments), Some((sweater, trousers)));
-    }
-
     use super::super::wearer::Written3D;
     use super::*;
     use horizon_ui::details::DetailsEvent;
@@ -1308,6 +1284,29 @@ mod tests {
 
     fn path(name: &str) -> AssetPath {
         AssetPath::new(&format!("clothes/{name}.garment.hor"))
+    }
+
+    #[test]
+    fn same_layer_warnings_use_measured_skin_coverage() {
+        let mut own = outfit(&[("trousers", "legs"), ("flats", "shoes"), ("boots", "shoes")]);
+        let (trousers, flats, boots) = (path("trousers"), path("flats"), path("boots"));
+        let calf = BodyZones::named("calves.left.4").unwrap();
+        own.change(&trousers, "covers", |file| file.set_covers(calf));
+        own.toggle(&trousers);
+        own.toggle(&flats);
+        assert_eq!((own.layer_warning(), own.unmeasured_pairs()), (None, 1));
+
+        own.change(&flats, "covers", |file| file.set_covers(BodyZones::NONE));
+        assert_eq!((own.layer_warning(), own.unmeasured_pairs()), (None, 0));
+
+        own.toggle(&boots);
+        assert_eq!((own.layer_warning(), own.unmeasured_pairs()), (None, 1));
+        own.change(&boots, "covers", |file| file.set_covers(calf | BodyZones::named("feet").unwrap()));
+        assert_eq!(own.layer_warning(), Some((&trousers, &boots)));
+        assert_eq!(own.unmeasured_pairs(), 0);
+
+        own.change(&boots, details::LAYER, |file| file.layer = Some(6));
+        assert!(own.layer_warning().is_none());
     }
 
     #[test]

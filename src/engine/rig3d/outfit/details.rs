@@ -126,9 +126,13 @@ impl Outfit {
             .tipped("Higher layers are worn further out.");
         blocks.push(row(of, known.layer != file.layer, &usual));
 
-        let says = if covers.is_empty() { "nothing" } else { covers };
+        let says = if file.covers.is_none() { "unmeasured" } else if covers.is_empty() { "nothing" } else { covers };
         let of = PageRow { id: COVERS.into(), ..PageRow::value("Covers skin", says) };
-        let usual = if known.covers.is_empty() { "nothing".to_owned() } else { known.covered().join(", ") };
+        let usual = match known.covers {
+            None => "unmeasured".to_owned(),
+            Some(zones) if zones.is_empty() => "nothing".to_owned(),
+            Some(_) => known.covered().join(", "),
+        };
         blocks.push(row(of.tipped("Parts of the body that aren't drawn while the garment is worn"), known.covers != file.covers, &usual));
         if !file.covers_garments.is_empty() || file.covers_garments != known.covers_garments {
             let label = |file: &GarmentFile| counted(file.covers_garments.len(), "measured garment");
