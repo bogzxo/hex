@@ -2,6 +2,12 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.1.1
+
+- New Project offers HIDL Web Server and HTML with Tailwind. Creating a project with the skills for agents takes a few seconds instead of up to a minute on a busy disk.
+- The snippets extension's command is now called Insert Extension Snippet in the Command Palette.
+- On macOS and Linux, Hex can open the installer for a newer version when the signed list of updates names one.
+
 ## HexRS 5.1
 
 ### Updates
