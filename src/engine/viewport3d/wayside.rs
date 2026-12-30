@@ -386,7 +386,7 @@ impl EngineWorkspaceView {
             Part::Press(PATH_COLLISION) => self.write_way(PATH_MESH, "collision", |way| Some((!way.model()?.collision).to_string())),
             Part::Press(TUBE_COLLISION) => self.write_way(TUBE, "collision", |way| Some((!way.tube()?.collision).to_string())),
             Part::Pick(SIDE, at) => self.write_way(PATH_MESH, "side", |_| Some(SIDES[usize::from(at).min(3)].to_lowercase())),
-            Part::Pick(FIT, at) => self.write_way(PATH_MESH, "fit", |_| Some(if at == 0 { "repeat" } else { "bend" }.into())),
+            Part::Pick(FIT, at) => self.fit_path_model(if at == 0 { "repeat" } else { "bend" }),
             Part::Pick(CORNERS, at) => self.write_way(path3d::PATH, "corners", |_| Some(if at == 0 { "smooth" } else { "sharp" }.into())),
             Part::Pick(TAB, at) => {
                 if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.wayside.as_mut()) {
@@ -412,6 +412,20 @@ impl EngineWorkspaceView {
         self.change_way(|document, _, index| {
             let component = named_part(document, index, kind, &name).ok_or("Can't find the component")?;
             document.preview_field(index, Some(component), field, value)
+        });
+    }
+
+    fn fit_path_model(&mut self, fit: &str) {
+        let name = self.selected_way_part(PATH_MESH);
+        self.change_way(|document, _, index| {
+            let component = named_part(document, index, PATH_MESH, &name).ok_or("Can't find the component")?;
+            let fields = &document.entities[index].components[component].fields;
+            let offset = super::super::document::field_value(fields, &document.source, &["edge_distance"]);
+            let mut fields = vec![("fit".to_owned(), fit.to_owned())];
+            if offset.is_none() && let Some(value) = ways::curb_offset(document, index, fit) {
+                fields.push(("edge_distance".to_owned(), value.to_owned()));
+            }
+            document.write_all(vec![(index, Write::Fields(Some(component), fields))], false)
         });
     }
 
@@ -641,8 +655,38 @@ mod tests {
             shown.frame();
         }
         press(&mut shown, Part::Pick(SIDE, 3));
+        press(&mut shown, Part::Pick(FIT, 1));
         let source = shown.source();
         assert!(source.contains("side: both") && source.contains("fence_wood.glb"), "{source}");
+        assert!(!source.contains("edge_distance"), "{source}");
+    }
+
+    #[test]
+    fn bending_a_road_model_defaults_only_the_unset_edge_offset() {
+        let (_folder, mut shown) = way();
+        press(&mut shown, Part::Press(PAVED));
+        press(&mut shown, Part::Pick(TAB, 1));
+        press(&mut shown, Part::Press(ADD_MODEL));
+        let before = shown.source().to_owned();
+        assert!(!before.contains("edge_distance"));
+        let offset = |document: &Document| {
+            let mesh = document.entities[1].component(PATH_MESH).unwrap();
+            super::super::super::document::field_value(&mesh.fields, &document.source, &["edge_distance"])
+                .map(str::to_owned)
+        };
+        press(&mut shown, Part::Pick(FIT, 1));
+        let document = shown.view_mut().document.as_mut().unwrap();
+        assert_eq!(offset(document).as_deref(), Some("0"));
+        document.undo();
+        assert_eq!(document.source, before);
+
+        let part = named_part(document, 1, PATH_MESH, "").unwrap();
+        document.write_field(1, Some(part), "edge_distance", "0.5".to_owned()).unwrap();
+        shown.frame();
+        shown.frame();
+        press(&mut shown, Part::Pick(FIT, 1));
+        let document = shown.view().document.as_ref().unwrap();
+        assert_eq!(offset(document).as_deref(), Some("0.5"));
     }
 
     #[test]
