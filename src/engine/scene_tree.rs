@@ -334,7 +334,7 @@ struct Listed {
     path: PathBuf,
     revision: u64,
     pictures: *const [Option<Rc<Path>>],
-    isolated: Option<*const HashSet<usize>>,
+    isolated: Option<Rc<HashSet<usize>>>,
 }
 
 const HEAD: &str = "head";
@@ -814,7 +814,7 @@ impl SceneTree {
 impl Now<'_> {
     fn listed(&self) -> Option<Listed> {
         let doc = self.doc?;
-        Some(Listed { path: doc.path.clone(), revision: doc.revision(), pictures: Rc::as_ptr(self.pictures), isolated: self.isolated_out.map(Rc::as_ptr) })
+        Some(Listed { path: doc.path.clone(), revision: doc.revision(), pictures: Rc::as_ptr(self.pictures), isolated: self.isolated_out.cloned() })
     }
 }
 

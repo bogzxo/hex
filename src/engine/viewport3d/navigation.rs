@@ -65,6 +65,9 @@ impl Bake {
             let fill = ink.with_alpha(ink.a * 0.5);
             let edge = Color { r: ink.r * 0.65, g: ink.g * 0.65, b: ink.b * 0.65, a: ink.a };
             ground.surface(|tile, triangle| {
+                if !goes_on() {
+                    return;
+                }
                 tiles.insert(tile);
                 triangles += 1;
                 let points = triangle.map(|at| at + LIFT);
@@ -77,11 +80,11 @@ impl Bake {
                     }
                 }
             });
-            if triangles == 0 {
-                return Err("The selected agent has no walkable surface here.".to_owned());
-            }
             if !goes_on() {
                 return Err("The navigation preview was cancelled.".to_owned());
+            }
+            if triangles == 0 {
+                return Err("The selected agent has no walkable surface here.".to_owned());
             }
             Ok(Preview { ground, geometry: Some(geometry), triangles, tiles: tiles.len(), name })
         };
@@ -237,6 +240,7 @@ impl Navigation {
         };
     }
 }
+
 impl Viewport3D {
     pub(in crate::engine) fn pause_navigation(&mut self) {
         self.navigation.invalidate();
@@ -306,5 +310,71 @@ impl Viewport3D {
             nav.find_path();
         }
         (changed || nav.working.is_some() || !nav.waiting.is_empty()).then_some(changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::engine::script_saved_tests::Shown;
+    use crate::engine::viewport3d::Chip;
+
+    fn displayed(shown: &Shown) -> Option<DebugDrawing3D> {
+        let viewport = shown.view().view3d.borrow();
+        let world = &viewport.as_ref().unwrap().scene.world;
+        let drawings = world.resources.get::<DebugDraw3D>();
+        let handle = world.resources.get::<Drawing>();
+        match handle {
+            Some(handle) => {
+                assert!(drawings.is_some_and(|drawings| !drawings.is_empty()));
+                Some(handle.0)
+            }
+            None => {
+                assert!(drawings.is_none_or(DebugDraw3D::is_empty), "an old navigation drawing was left behind");
+                None
+            }
+        }
+    }
+
+    fn until_displayed(shown: &mut Shown, previous: Option<DebugDrawing3D>) -> DebugDrawing3D {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            shown.look();
+            if let Some(handle) = displayed(shown).filter(|handle| Some(*handle) != previous) {
+                return handle;
+            }
+            assert!(Instant::now() < deadline, "the navigation mesh did not reach the rendering world");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    #[test]
+    fn the_navigation_drawing_follows_the_editor_scene() {
+        let source = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (18, 1, 18) },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        shown.view_mut().press_3d(Chip::Navigation);
+        let first = until_displayed(&mut shown, None);
+
+        shown.view_mut().document.as_mut().unwrap().write_field(0, Some(0), "size", "(24, 1, 24)".into()).unwrap();
+        let second = until_displayed(&mut shown, Some(first));
+        shown.view_mut().press_3d(Chip::Navigation);
+        shown.look();
+        assert_eq!(displayed(&shown), None);
+
+        shown.view_mut().press_3d(Chip::Navigation);
+        let third = until_displayed(&mut shown, Some(second));
+        shown.view_mut().set_runtime(true, false);
+        shown.look();
+        assert_eq!(displayed(&shown), None);
+        shown.view_mut().set_runtime(false, false);
+
+        let fourth = until_displayed(&mut shown, Some(third));
+        shown.view_mut().scene_files_changed_3d(&[PathBuf::from("Floor.prefab.hor")], false);
+        shown.look();
+        assert_eq!(displayed(&shown), None);
+        until_displayed(&mut shown, Some(fourth));
     }
 }
