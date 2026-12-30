@@ -1046,6 +1046,26 @@ mod tests {
         assert!(std::fs::read_to_string(&target).unwrap().contains("another.glb"));
     }
 
+    #[test]
+    fn undo_restores_a_garment_after_accepting_its_deletion() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let target = own.root.join(garment.as_str());
+        own.saved_texts.insert(garment.clone(), own.saved[&garment].write().unwrap().into());
+        own.change(&garment, "support arms", |file| file.support.arms = 0.5);
+        own.save().unwrap();
+        assert!(own.finished_saves(None).is_empty());
+        assert_eq!(own.asks(), [target.clone()]);
+        own.take_other(&target).unwrap();
+        assert!(!own.now.files.contains_key(&garment));
+        own.history(false);
+        own.save().unwrap();
+        assert_eq!(own.finished_saves(None), [Ok(target.clone())]);
+        assert_eq!(GarmentFile::read(&std::fs::read_to_string(target).unwrap()).unwrap().support.arms, 0.5);
+    }
+
     fn worn(own: &Outfit) -> Vec<&str> {
         own.now.worn.iter().map(|own| short(own.garment.as_str(), GARMENTS)).collect()
     }

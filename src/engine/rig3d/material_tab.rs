@@ -743,6 +743,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn undo_restores_a_material_after_accepting_its_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+        page.bench.learn(Texts::from([(material.clone(), "material Brick {}".into())]), &mut page.now);
+        page.bench.choose(material.clone());
+        page.now.insert(material.clone(), "material Brick { roughness: 0.4 }".into());
+        page.save().unwrap();
+        assert!(page.finished_saves(None).is_empty());
+        assert_eq!(page.asks(), [file.clone()]);
+        page.take_other(&file).unwrap();
+        assert!(!page.now.contains_key(&material));
+        page.history(false);
+        page.save().unwrap();
+        assert_eq!(page.finished_saves(None), [Ok(file.clone())]);
+        assert!(std::fs::read_to_string(file).unwrap().contains("roughness: 0.4"));
+    }
+
+    #[test]
+    fn save_as_from_the_material_editor_writes_a_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let original = "material Brick { roughness: 0.8 }";
+        let changed = "material Brick { roughness: 0.4 }";
+        std::fs::write(&file, original).unwrap();
+
+        let mut view = EngineWorkspaceView::new();
+        view.project = Some(root.path().to_owned());
+        view.open_editor(&file, |library| {
+            let mut tab = MaterialTab::new(library, &file)?;
+            let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+            page.bench.learn(Texts::from([(material.clone(), original.into())]), &mut page.now);
+            page.bench.choose(material.clone());
+            page.now.insert(material, changed.into());
+            tab.page = Paged::new(Rc::new(RefCell::new(page)));
+            Ok(Box::new(tab))
+        });
+
+        let copy = root.path().join("brick_copy.material.hor");
+        assert!(view.is_unsaved(&file) && view.save_as(&file, &copy));
+        view.finish_saves();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), changed);
+    }
+
+    #[test]
     fn only_activating_a_used_by_row_opens_the_garment_as_text() {
         let root = tempfile::tempdir().unwrap();
         let material = AssetPath::new("brick.material.hor");

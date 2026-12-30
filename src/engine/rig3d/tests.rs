@@ -549,15 +549,18 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     let file = view.open_changed_rig(&folder.0);
     assert_eq!(file, folder.file());
     let asked = |view: &mut EngineWorkspaceView| {
+        view.finish_saves();
         view.saves_tick().0.into_iter().filter(|news| *news == SaveNews::Changed(folder.file())).count()
     };
     let is_theirs = || std::fs::read_to_string(folder.file()).unwrap() == THEIRS;
     std::fs::write(&file, THEIRS).unwrap();
     // Ctrl+S, Save All and closing Hex with "Save" all stop at the question, also behind a scene.
     assert!(!view.save() && asked(&mut view) == 1 && is_theirs());
-    assert!(!view.save_aside() && asked(&mut view) == 1 && is_theirs());
+    view.save_aside();
+    assert!(asked(&mut view) == 1 && is_theirs());
     view.editors.go_behind();
-    assert!(view.save_all_aside().is_none() && asked(&mut view) == 1 && is_theirs());
+    view.save_all_aside();
+    assert!(asked(&mut view) == 1 && is_theirs());
     assert!(view.save_unsaved_documents().is_err() && asked(&mut view) == 1 && is_theirs());
     assert!(view.is_unsaved(&file) && !view.unsaved_documents().is_empty());
     assert_eq!(asked(&mut view), 0, "once for each");
@@ -571,6 +574,7 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     // Under another name the own changes lie beside it, and the editor has the other file.
     let copy = folder.0.join("models/Mine.rig.hor");
     assert!(view.save_as(&file, &folder.0.join("models/Mine")));
+    view.finish_saves();
     assert_eq!(RigFile::read(&std::fs::read_to_string(&copy).unwrap()).unwrap().bones.len(), 1);
     assert!(!view.is_unsaved(&file) && std::fs::read_to_string(&file).unwrap() == other);
     // The three answers go to the editor that has the file.
@@ -582,7 +586,40 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     view.history(false);
     std::fs::remove_file(&file).unwrap();
     assert!(!view.save() && !file.exists() && view.keep_mine(&file));
+    view.finish_saves();
     assert!(!view.is_unsaved(&file) && on_disk(&folder).bones.len() == 1);
+}
+
+#[test]
+fn save_as_from_outfit_writes_the_copy_and_retains_the_original() {
+    use horizon_ui::details::DetailsEvent;
+    use horizon_ui::view::Said;
+    let folder = Folder::new("copy-outfit");
+    let path = folder.0.join("models/coat.garment.hor");
+    let original = r#"let garment = { slot: "outer", model: "models/giant.glb" };"#;
+    std::fs::write(&path, original).unwrap();
+    let mut names = ProjectNames::default();
+    names.read_now(&folder.0, std::slice::from_ref(&path));
+    let model = folder.0.join(MODEL);
+    let mut view = EngineWorkspaceView::new();
+    view.project = Some(folder.0.clone());
+    view.open_editor(&model, |library| {
+        let mut tab = RigTab::new(library, &model)?;
+        tab.learn(&names.index);
+        let mut outfit = tab.pages.iter().find(|(page, _)| *page == Page::Outfit).unwrap().1.page.borrow_mut();
+        outfit.heard(super::page::Side::Cards, "cards", Said::Chose(Some(0)));
+        outfit.heard(super::page::Side::Right, "garment", Said::Details(DetailsEvent::Number("support arms".into(), 0.5)));
+        drop(outfit);
+        Ok(Box::new(tab))
+    });
+    assert!(view.is_unsaved(&path));
+    let copy = folder.0.join("models/coat_copy.garment.hor");
+    assert!(view.save_as(&path, &copy));
+    view.finish_saves();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    let text = std::fs::read_to_string(copy).unwrap();
+    assert_eq!(horizon::components3d::GarmentFile::read(&text).unwrap().support.arms, 0.5);
+    assert!(!view.is_unsaved(&path));
 }
 
 #[test]
