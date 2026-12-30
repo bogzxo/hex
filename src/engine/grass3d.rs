@@ -955,6 +955,7 @@ impl EngineWorkspaceView {
         }
         let stream = view.brush.stroke.as_ref().filter(|stroke| matches!(stroke.on, On::Landscape(_)))
             .and_then(|_| view.scene.world.resources.get::<Streaming3D>());
+        let _time = stream.is_some().then(|| SlowRender::scope("landscape brush", "viewport stroke"));
         let at = if let Some(stream) = stream { landscape_brush::touch(stream, ray, FAR) } else { ground(&view.scene, &view.brush.canvas, layer, ray) };
         let Some(at) = at else { return };
         let Brush { stroke, canvas, radius, wide, .. } = &mut view.brush;

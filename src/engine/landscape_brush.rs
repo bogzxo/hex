@@ -7,6 +7,7 @@ use std::sync::Arc;
 use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{GroundPart3D, Landscape3D};
 use horizon::content::{ContentStore, DiskSource};
+use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, CellKey, Edits, Layer, Paint, PlantId, Record, Stroke as Records}};
 
 use super::document::{self, Document};
@@ -82,6 +83,7 @@ impl Stroke {
     }
 
     pub fn dab(&mut self, stream: &Streaming3D, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> Result<(), String> {
+        let _time = SlowRender::scope("landscape brush", "paint stroke");
         let records = match self.target {
             Target::Trees(_) => self.trees(stream, places, radius, wanted, strength, erase),
             _ => self.paint(places, radius, wanted, strength, erase).map_err(|why| format!("Can't read the landscape cells: {why}"))?,

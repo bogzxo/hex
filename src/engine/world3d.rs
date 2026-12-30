@@ -439,6 +439,9 @@ impl DocumentWorld3D {
                 Ok(_) => self.light_landscape(),
                 Err(why) => self.problems.push(why),
             }
+            if let Some(warning) = landscape::take_warning(&mut self.world) {
+                self.problems.push(warning.to_owned());
+            }
         }
         // The models of a landscape are cooked for it, so this comes before anybody asks for them.
         trial::landscape(landscape::is_started(&self.world));

@@ -382,15 +382,22 @@ impl<'a> Index<'a> {
         found
     }
 
-    /// The files directly in a folder that a text names, such as the `edits` of a landscape.
+    /// The committed cell files directly in the folder named by a landscape's `edits`.
     fn folder(&self, owner: &str, text: &str) -> Vec<&'a File> {
         let name = text.trim_end_matches('/');
         if name.is_empty() || name.len() > 512 {
             return Vec::new();
         }
         let places: Vec<_> = script_files::places(owner, name).iter().map(|place| place.to_ascii_lowercase()).collect();
-        let is_in = |path: &str| path.rsplit_once('/').is_some_and(|(folder, _)| places.iter().any(|place| place == folder));
-        self.by_path.iter().filter(|(path, _)| is_in(path)).map(|(_, file)| *file).collect()
+        self.by_path.iter().filter_map(|(path, file)| {
+            let (folder, name) = path.rsplit_once('/')?;
+            if !places.iter().any(|place| place == folder) {
+                return None;
+            }
+            let journal = name == ".landscape-saving";
+            let backup = name.ends_with(".tile-before-save") && self.by_path.contains_key(&format!("{folder}/.landscape-saving"));
+            (name.ends_with(".tile") || journal || backup).then_some(*file)
+        }).collect()
     }
 
     /// The file that a model names. The engine looks for it from the folder of the model and nowhere else.
@@ -900,14 +907,19 @@ mod tests {
             ("models/fern.glb", ""),
             ("landscape/Valley/-3_12.plants", ""),
             ("landscape/Valley/-3_12.paint", ""),
+            ("landscape/Valley/-3_12.tile", ""),
             ("landscape/Hills/0_0.tile", ""),
-            ("landscape/Valley2/0_0.paint", ""),
-            ("landscape/Old/0_0.paint", ""),
+            ("landscape/Hills/.landscape.lock", ""),
+            ("landscape/Hills/.landscape-saving", ""),
+            ("landscape/Hills/.0_0.tile-before-save", ""),
+            ("landscape/Valley/.0_0.tile-before-save", ""),
+            ("landscape/Valley2/0_0.tile", ""),
+            ("landscape/Old/0_0.tile", ""),
         ]);
-        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/0_0.tile", "models/fern.glb"] {
+        for path in ["landscape/Valley/-3_12.tile", "landscape/Hills/0_0.tile", "landscape/Hills/.landscape-saving", "landscape/Hills/.0_0.tile-before-save", "models/fern.glb"] {
             assert!(kept.contains(path), "{path} is missing in {kept:?}");
         }
-        for path in ["landscape/Valley2/0_0.paint", "landscape/Old/0_0.paint"] {
+        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/.landscape.lock", "landscape/Valley/.0_0.tile-before-save", "landscape/Valley2/0_0.tile", "landscape/Old/0_0.tile"] {
             assert!(!kept.contains(path), "nothing names {path}");
         }
     }
