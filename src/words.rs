@@ -83,7 +83,7 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 39] = [
+    const TITLES: [(&str, &str); 49] = [
         ("CHANGELOG.md", "HexRS 5.0"),
         ("CHANGELOG.md", "HexRS 5.1"),
         ("CHANGELOG.md", "HexRS 5.2"),
@@ -101,15 +101,22 @@ mod tests {
         ("packaging/linux.sh", "/HexRS-<version>-linux-x64"),
         ("packaging/linux.sh", "\"HexRS-${VERSION}-linux-x64"),
         ("packaging/linux_build.sh", "HexRS-<version>-linux-x64"),
+        ("packaging/linux_build.sh", "\"HexRS-$version-linux-x64"),
         ("packaging/linux_install.sh", "Name=HexRS"),
         ("packaging/modules.json", "\"HexRS\": \"hex-ide.exe\""),
+        ("packaging/modules.json", "\"HexRS.app\""),
         ("packaging/macos/Info.plist", "<string>HexRS</string>"),
         ("packaging/macos/Info.plist", "HexRS.app"),
         ("packaging/macos.sh", "HexRS.app"),
         ("packaging/macos.sh", "\"HexRS $VERSION\""),
         ("packaging/macos_pack.sh", "HexRS-<version>-macos-arm64"),
-        ("packaging/RELEASE.md", "`HexRS-<version>-macos-arm64.dmg`"),
-        ("packaging/RELEASE.md", "`HexRS-<version>-linux-x64.tar.gz`"),
+        ("packaging/macos_pack.sh", "\"HexRS-$version-macos-arm64"),
+        ("packaging/macos_app.sh", "HexRS.app"),
+        ("packaging/macos_app.sh", "HexRS-<version>-macos-arm64"),
+        ("packaging/macos_app.sh", "HexRS HexRS games."),
+        ("packaging/macos_app.sh", "\"Install HexRS\""),
+        ("packaging/macos_app.sh", "\"HexRS $VERSION\""),
+        ("packaging/RELEASE.md", "`HexRS-<version>-"),
         ("packaging/mark.py", "aria-label=\"HexRS\""),
         ("packaging/mark.py", "for letter in \"HexRS\""),
         ("src/app.rs", "TitleBar::new(\"HexRS\")"),
@@ -122,6 +129,9 @@ mod tests {
         ("src/app/workspace.rs", "\"HexRS\".to_owned()"),
         ("src/app/workspace.rs", " — HexRS\""),
         ("src/app/updates.rs", "program(\"HexRS\")"),
+        ("src/app/updates.rs", "\"HexRS.app\""),
+        ("src/app/updates.rs", "\"HexRS.sh\""),
+        ("src/app/updates.rs", "\"HexRS{suffix}\""),
         ("src/main.rs", "EngineConfig::new(\"HexRS\""),
     ];
 
