@@ -123,6 +123,7 @@ pub(super) enum Chip {
     Cameras,
     /// The tools that don't fit on the toolbar.
     MoreTools,
+    MoreLooks,
     Ruler,
     Navigation,
     NavigationPath,
@@ -731,6 +732,7 @@ pub(super) struct Viewport3D {
     /// How far down the plates reach, whose menus and panels are below them.
     top: f32,
     more_tools: Vec<(String, Hit)>,
+    more_looks: Vec<(String, Hit)>,
     /// Where the panels were in the last frame. The brush paints nothing below them.
     panels: Vec<Rect>,
     /// Whether the sliders are open, and whether the counts are shown.
@@ -794,6 +796,7 @@ impl Viewport3D {
             own_detail: false,
             top: plates::BELOW,
             more_tools: Vec::new(),
+            more_looks: Vec::new(),
             panels: Vec::new(),
             sliders: false,
             counts: false,
@@ -948,6 +951,7 @@ impl Viewport3D {
         self.forget_fall();
         self.scene.clear_isolation();
         self.more_tools.clear();
+        self.more_looks.clear();
         self.ruler = ruler::Ruler::default();
         self.navigation = navigation::Navigation::default();
         self.range_drag = None;
@@ -1591,7 +1595,8 @@ impl EngineWorkspaceView {
         let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
         let (tools, more_tools) = self.tools_3d(view, &snap, ctx.font, area.width);
         view.more_tools = more_tools;
-        let looks = self.looks_3d(view);
+        let (looks, more_looks) = self.looks_3d(view, ctx.font, area.width);
+        view.more_looks = more_looks;
         let plates = Plates::new(ctx.font, area, &tools, &looks);
         plates.cover(hits);
         view.top = plates.below - area.y;
@@ -1663,6 +1668,7 @@ impl EngineWorkspaceView {
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
+            Chip::MoreLooks => return self.turn_menu(Popup::MoreLooks),
             Chip::ManageViews(menu) if !self.running => {
                 self.popup = Some(Popup::ManageViews(menu));
                 return;
@@ -1681,7 +1687,7 @@ impl EngineWorkspaceView {
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools | Chip::ManageViews(_) | Chip::RenameView(_) | Chip::DeleteView(_) => {}
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools | Chip::MoreLooks | Chip::ManageViews(_) | Chip::RenameView(_) | Chip::DeleteView(_) => {}
             Chip::Ruler => {
                 view.ruler.active = !view.ruler.active;
                 view.ruler.clear();

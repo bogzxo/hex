@@ -176,9 +176,7 @@ impl EngineWorkspaceView {
         let button = self.popup.as_ref().and_then(Popup::opened_by).or_else(|| self.edit.as_ref()?.opened_by());
         let region_of = |hit: &Hit| hits.iter().rfind(|region| &region.hit == hit);
         let button = button.and_then(|hit| {
-            region_of(&hit).or_else(|| {
-                if self.is_hidden_tool_3d(&hit) { region_of(&Hit::View3D(viewport3d::Chip::MoreTools)) } else { None }
-            })
+            region_of(&hit).or_else(|| self.overflow_anchor_3d(&hit).as_ref().and_then(region_of))
         }).map(|region| region.area);
         let button = button.unwrap_or(Rect::new(area.x + space::INNER, area.y, 0.0, height::BAR));
         let plate = list.beside(ctx.font, button, area);
