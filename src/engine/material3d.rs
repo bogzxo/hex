@@ -3,6 +3,7 @@
 //! and a [`Bench`] changes the texts.
 
 pub(super) mod file;
+mod samples;
 pub(super) mod shots;
 mod values;
 mod wear;
@@ -18,7 +19,7 @@ use horizon::components3d::{Material3D, Materials3D};
 use horizon::hidl::Value;
 use horizon::hidl::documents::{PresetKind, set_preset_field};
 use horizon_ui::controls::Tool;
-use horizon_ui::lists::{LineSource, ListLine, Taken};
+use horizon_ui::lists::{LineSign, LineSource, ListLine, Taken};
 use horizon_ui::look::parts::Variant;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Field, Parts, Rows, Said};
@@ -28,6 +29,8 @@ use super::schema3d;
 use super::thumbs::Shot;
 use crate::words::counted;
 use file::{Texts, beside, is_name, name_of, read, variant_of};
+pub(super) use samples::PreviewOn;
+use samples::{SAMPLES, Sample};
 use shots::{Shots, Shown};
 
 /// The component with the fields of a material.
@@ -56,6 +59,15 @@ pub(super) struct User {
     pub name: String,
     pub says: String,
     pub shot: Option<Shot>,
+    pub is_scene: bool,
+}
+
+impl User {
+    pub fn scene(path: &Path) -> Self {
+        let says = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = says.strip_suffix(".scene.hor").unwrap_or(&says).to_owned();
+        Self { name, says, shot: None, is_scene: true }
+    }
 }
 
 /// What came of something that somebody did in the panels.
@@ -95,6 +107,7 @@ pub(super) struct Bench {
     open: BTreeMap<&'static str, bool>,
     /// The images of the project, and the thread that looks for them.
     images: Option<Rc<[String]>>,
+    map_images: super::thumbs::ThumbCache,
     finds: Option<Receiver<Vec<String>>>,
     naming: Option<Naming>,
     asks: Vec<AssetPath>,
@@ -102,6 +115,9 @@ pub(super) struct Bench {
     /// The effect of the wear that is open, by its number in the file.
     effect: Option<usize>,
     lifts: Option<usize>,
+    preview_on: PreviewOn,
+    sample: Option<Sample>,
+    preview_rain: Option<usize>,
 }
 
 /// The images below a folder, by their places in the project.
@@ -166,20 +182,25 @@ impl Bench {
     /// The images of the project may be others now.
     pub fn files_changed(&mut self, files: &[PathBuf]) {
         if self.images.is_some() && (files.is_empty() || files.iter().any(|file| is_image(file))) {
+            self.map_images.clear();
             self.find_images();
         }
     }
 
     /// Takes the images once they are found. Whether they are there now, and whether they are still to come.
     pub fn poll(&mut self) -> (bool, bool) {
-        let Some(finds) = &self.finds else { return (false, false) };
+        let turn = self.map_images.turn();
+        self.map_images.poll();
+        let drawn = self.map_images.turn() != turn;
+        let pending = self.map_images.pending();
+        let Some(finds) = &self.finds else { return (drawn, pending) };
         let found = match finds.try_recv() {
-            Err(TryRecvError::Empty) => return (false, true),
+            Err(TryRecvError::Empty) => return (drawn, true),
             Ok(found) => found,
             Err(TryRecvError::Disconnected) => vec![],
         };
         (self.finds, self.images) = (None, Some(found.into()));
-        (true, false)
+        (true, pending)
     }
 
     /// Whether the files say what they did.
@@ -385,11 +406,12 @@ impl Bench {
         let lines: Vec<_> = all.iter().enumerate().map(line).collect();
         let chosen = all.iter().position(|path| Some(path) == self.chosen.as_ref());
         parts.list(VARIANTS, Rows::new(Rc::new(lines) as Rc<dyn LineSource>).chosen(chosen));
-        match &self.naming {
+        match self.naming.as_ref().filter(|_| self.look().is_some()) {
             None => {
                 let base = self.chosen.as_ref().map_or("", name_of);
                 let tip = format!("A new material file that takes each value from {base} until it is changed");
-                parts.actions(MAKES, vec![Tool::new(NEW, "Create Variant").with_variant(Variant::Secondary).with_tip(tip)]);
+                let unavailable = if self.look().is_none() { "The base material can't be read" } else { "" };
+                parts.actions(MAKES, vec![Tool::new(NEW, "Create Variant").with_variant(Variant::Secondary).with_tip(tip).off_because(unavailable)]);
             }
             Some(naming) => {
                 parts.field(NAME, Field { hint: "Name, for example leather_red", is_code: true, is_wrong: !naming.wrong.is_empty(), ..Field::new(&naming.name) });
@@ -402,8 +424,11 @@ impl Bench {
             }
         }
         parts.rule(RULE);
-        parts.head(USED, "Used By", vec![Tool::words(counted(users.len(), "garment"))]);
+        let scenes = users.iter().filter(|user| user.is_scene).count();
+        let used = [counted(users.len() - scenes, "garment"), counted(scenes, "scene")];
+        parts.head(USED, "Used By", vec![Tool::words(used.join(" · "))]);
         let line = |user: &User| ListLine {
+            sign: user.is_scene.then(|| LineSign::File(horizon_ui::look::files::kind_of(&user.says).0)),
             picture: user.shot.as_ref().map(|shot| shot.over(f32::MAX).clone()),
             is_pictured: true,
             name: user.name.clone(),
@@ -411,11 +436,14 @@ impl Bench {
             ..ListLine::default()
         };
         let lines: Vec<_> = users.iter().map(line).collect();
-        parts.list(USERS, Rows::new(Rc::new(lines) as Rc<dyn LineSource>).empty("No garment uses this material."));
+        parts.list(USERS, Rows::new(Rc::new(lines) as Rc<dyn LineSource>).empty("No scenes or garments use this material."));
     }
 
     /// Makes the file that somebody has typed a name for.
     fn create(&mut self, now: &mut Texts) -> Done {
+        if self.look().is_none() {
+            return Done::Looked;
+        }
         let (Some(chosen), Some(naming)) = (self.chosen.clone(), &mut self.naming) else { return Done::Looked };
         let name = naming.name.trim().to_owned();
         let is_taken = now.keys().any(|path| name_of(path) == name);
@@ -438,6 +466,12 @@ impl Bench {
     /// Somebody did something with a part of a panel.
     pub fn heard(&mut self, now: &mut Texts, part: &'static str, said: Said) -> Done {
         match (part, said) {
+            (SAMPLES, Said::Chose(Some(at)) | Said::Took(at, Taken::Pressed | Taken::Twice | Taken::Entered)) => {
+                if let Some(sample) = Sample::ALL.get(at).copied() {
+                    self.sample = Some(sample);
+                    self.preview_rain = Some(if sample == Sample::Rain { 3 } else { 0 });
+                }
+            }
             (VARIANTS, Said::Chose(Some(line)) | Said::Took(line, _)) => {
                 if let Some(path) = self.family(now).get(line) {
                     self.choose(path.clone());
@@ -448,7 +482,7 @@ impl Bench {
                 return self.chosen.as_ref().filter(|path| self.saved.contains_key(*path)).cloned().map_or(Done::Looked, Done::OpenSource);
             }
             (MAKES, Said::Pressed(id)) => match &*id {
-                NEW => self.naming = Some(Naming::default()),
+                NEW if self.look().is_some() => self.naming = Some(Naming::default()),
                 CREATE => return self.create(now),
                 _ => self.naming = None,
             },
@@ -486,6 +520,10 @@ impl Bench {
     pub fn problem(&self) -> Option<&str> {
         let path = self.chosen.as_ref()?.as_str();
         self.wrong.iter().find(|why| why.strip_prefix(path).is_some_and(|rest| rest.starts_with(':'))).map(String::as_str)
+    }
+
+    pub fn preview_problem(&self) -> Option<&'static str> {
+        (self.chosen.is_some() && self.look().is_none()).then_some("This material can't be shown.")
     }
 }
 

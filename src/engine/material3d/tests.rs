@@ -41,6 +41,43 @@ fn roughness(bench: &Bench, path: &str) -> f32 {
 }
 
 #[test]
+fn worn_and_rain_change_the_preview_without_editing_a_material() {
+    let folder = Folder::new("comparison");
+    let (mut bench, mut now) = open(&folder);
+    let path = AssetPath::new(WET);
+    let before = now.clone();
+    let wear = bench.materials(false).get(&path).unwrap().wear.amount;
+    assert_eq!(bench.sampled_material(false).unwrap().wear.amount, wear);
+
+    bench.heard(&mut now, SAMPLES, Said::Took(2, Taken::Pressed));
+    assert_eq!(bench.take_preview_rain(), Some(0));
+    assert_eq!(bench.sampled_material(false).unwrap().wear.amount, 0.6);
+    assert_eq!(bench.sampled_materials(false).get(&path).unwrap().wear.amount, 0.6);
+    assert_eq!(bench.materials(false).get(&path).unwrap().wear.amount, wear);
+
+    bench.heard(&mut now, SAMPLES, Said::Took(1, Taken::Pressed));
+    assert_eq!(bench.take_preview_rain(), Some(3));
+    assert_eq!(bench.sampled_material(false).unwrap().wear.amount, 0.0);
+    assert_eq!(now, before);
+}
+
+#[test]
+fn a_variant_cannot_be_created_from_a_broken_material() {
+    let folder = Folder::new("broken-variant");
+    let (mut bench, mut now) = open(&folder);
+    now.insert(AssetPath::new(WET), "material Broken {".into());
+    bench.read_again(&now);
+    let before = now.clone();
+    assert!(bench.preview_problem().is_some());
+
+    assert_eq!(bench.heard(&mut now, MAKES, Said::Pressed(NEW.into())), Done::Looked);
+    assert!(bench.naming.is_none());
+    bench.heard(&mut now, NAME, Said::Typed("brick_blue".into()));
+    assert_eq!(bench.heard(&mut now, NAME, Said::Entered), Done::Looked);
+    assert_eq!(now, before);
+}
+
+#[test]
 fn a_value_that_is_reset_is_that_of_the_base_again() {
     let folder = Folder::new("reset");
     let (mut bench, mut now) = open(&folder);

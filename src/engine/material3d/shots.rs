@@ -23,7 +23,7 @@ use super::super::thumbs::{self, Shot};
 enum MadeOf {
     /// What counts of a garment, and what its fabric is like.
     Garment(Box<GarmentFile>, Option<Arc<Material3D>>),
-    Ball(Arc<Material3D>),
+    Ball(Arc<Material3D>, bool),
     /// It has to be made again.
     Old,
 }
@@ -66,7 +66,7 @@ fn name_of(root: &Path, name: &str, of: &MadeOf) -> PathBuf {
     let mut hash = DefaultHasher::new();
     let (file, looks) = match of {
         MadeOf::Garment(garment, fabric) => (garment.model.file().to_owned(), format!("{fabric:?}")),
-        MadeOf::Ball(material) => (name.to_owned(), format!("{material:?}")),
+        MadeOf::Ball(material, rain) => (name.to_owned(), format!("{material:?} {rain}")),
         MadeOf::Old => Default::default(),
     };
     looks.hash(&mut hash);
@@ -83,7 +83,10 @@ fn make(root: &Path, store: &ThumbnailStore, (name, of, materials): &Wanted) -> 
     let draw = || {
         let (scene, files) = match of {
             MadeOf::Garment(garment, _) => ThumbnailScene::of_garment(thumbs::LARGE, root, garment, materials)?,
-            MadeOf::Ball(material) => ThumbnailScene::of_material(thumbs::LARGE, root, material)?,
+            MadeOf::Ball(material, rain) => {
+                let (scene, files) = ThumbnailScene::of_material(thumbs::LARGE, root, material)?;
+                (if *rain { scene.in_rain() } else { scene }, files)
+            }
             MadeOf::Old => return Err("the file changed".to_owned()),
         };
         Ok((scene.draw().ok_or("the model has no surface")?, files))
@@ -115,7 +118,11 @@ impl Shots {
 
     /// The same for a material. `name` is its file, or what else there is only one of.
     pub fn ball(&self, name: &str, material: &Arc<Material3D>, materials: &Arc<Materials3D>) -> Shown {
-        self.of(name, MadeOf::Ball(material.clone()), materials)
+        self.ball_in(name, material, materials, false)
+    }
+
+    pub fn ball_in(&self, name: &str, material: &Arc<Material3D>, materials: &Arc<Materials3D>, rain: bool) -> Shown {
+        self.of(name, MadeOf::Ball(material.clone(), rain), materials)
     }
 
     fn of(&self, name: &str, of: MadeOf, materials: &Arc<Materials3D>) -> Shown {

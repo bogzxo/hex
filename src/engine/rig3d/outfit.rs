@@ -31,8 +31,8 @@ use horizon_ui::view::{Cards, Field, Parts, Rows, Said};
 use super::super::file_editor::{ProjectSave, ProjectTask, TextSaveResult, TextSaves, TextWrite, TextWritten, project_file};
 use super::super::material3d::file::{ENDING as MATERIALS, Texts, name_of};
 use super::super::material3d::shots::{Shots, Shown};
-use super::super::material3d::{Bench, Done, User};
-use super::super::project_names::{Index, Looks};
+use super::super::material3d::{Bench, Done, PreviewOn, User};
+use super::super::project_names::{Index, Looks, MaterialScenes};
 use super::super::thumbs::kept;
 use super::page::{PageModel, Side};
 use super::{Swap, Wearer};
@@ -76,6 +76,7 @@ pub(super) struct Outfit {
     /// The garment that is compared with the body on a thread.
     finds: Option<(AssetPath, Receiver<Result<BodyZones, String>>)>,
     looks: Option<Looks>,
+    scenes: MaterialScenes,
     /// What edits the materials, and the garment that it was opened from while it is in front.
     bench: Bench,
     edits: Option<AssetPath>,
@@ -296,7 +297,7 @@ impl Outfit {
                 is_pictured: true,
                 name: spoken(path),
                 second: Some(file.map_or_else(|| "garment file not found".to_owned(), |file| self.says(file))),
-                dots: color.map(|color| (color, "Color of the fabric")).into_iter().collect(),
+                swatch: color.map(|color| (color, "Color of the fabric")),
                 tools: vec![LineTool::new(Icon::CLOSE, "Take off"), LineTool { is_kept: true, ..eye.on(is_hidden) }],
                 is_quiet: is_hidden,
                 ..ListLine::default()
@@ -481,6 +482,7 @@ impl Outfit {
     fn edit_fabric(&mut self, garment: &AssetPath) {
         let Some(fabric) = self.now.files.get(garment).map(|file| file.fabric.clone()).filter(|fabric| self.now.materials.contains_key(fabric)) else { return };
         self.bench.choose(fabric);
+        self.bench.set_preview_on(PreviewOn::Garment);
         (self.edits, self.about) = (Some(garment.clone()), None);
         self.changed();
     }
@@ -491,19 +493,27 @@ impl Outfit {
         self.now.files.iter().filter(|(_, file)| of == Some(&file.fabric)).map(|(path, file)| (path, &**file)).collect()
     }
 
+    fn scene_users(&self) -> &[PathBuf] {
+        self.bench.chosen().and_then(|material| self.scenes.get(material)).map_or(&[], Vec::as_slice)
+    }
+
     fn build_material(&self, side: Side, parts: &mut Parts<'_>) {
         let now = &self.now.materials;
         match side {
             Side::Left => {
                 let user = |(path, file): (&AssetPath, &GarmentFile)| {
                     let worn = if self.is_worn(path) { " \u{b7} worn" } else { "" };
-                    User { name: spoken(path), says: format!("{}{worn}", file.slot.name()), shot: self.shot(path, file).shot }
+                    User { name: spoken(path), says: format!("{}{worn}", file.slot.name()), shot: self.shot(path, file).shot, is_scene: false }
                 };
-                let users: Vec<_> = self.users().into_iter().map(user).collect();
-                let uses = |material: &AssetPath| self.now.files.values().filter(|file| file.fabric == *material).count();
+                let users: Vec<_> = self.users().into_iter().map(user).chain(self.scene_users().iter().map(|path| User::scene(path))).collect();
+                let uses = |material: &AssetPath| self.now.files.values().filter(|file| file.fabric == *material).count()
+                    + self.scenes.get(material).map_or(0, Vec::len);
                 self.bench.build_family(now, &users, uses, parts);
             }
-            Side::Cards => self.bench.build_wear(parts),
+            Side::Cards => {
+                self.bench.build_samples(parts);
+                self.bench.build_wear(parts);
+            }
             Side::Right => self.bench.build_values(now, parts),
         }
     }
@@ -526,10 +536,15 @@ impl Outfit {
                     Rc::make_mut(file).fabric = material;
                 }
             }
-            Done::Shows(user, _) => {
-                self.chosen = self.users().get(user).map(|(path, _)| (*path).clone());
-                self.edits = None;
-                self.changed();
+            Done::Shows(user, taken) => {
+                let users = self.users();
+                if let Some(garment) = users.get(user).map(|(path, _)| (*path).clone()) {
+                    self.chosen = Some(garment);
+                    self.edits = None;
+                    self.changed();
+                } else if matches!(taken, Taken::Twice | Taken::Entered) {
+                    self.open_source = self.scene_users().get(user.saturating_sub(users.len())).cloned();
+                }
             }
             Done::OpenSource(path) => self.open_source = Some(self.root.join(path.as_str())),
             Done::Looked => self.changed(),
@@ -710,13 +725,35 @@ impl PageModel for Outfit {
     }
 
     fn compares(&self) -> Option<bool> {
-        Some(self.shows_saved)
+        self.preview_problem().is_none().then_some(self.shows_saved)
     }
 
     fn compare(&mut self, shows_saved: bool) {
         if std::mem::replace(&mut self.shows_saved, shows_saved) != shows_saved {
             self.revision += 1;
         }
+    }
+
+    fn preview_problem(&self) -> Option<&'static str> {
+        self.edits.as_ref().and(self.bench.preview_problem())
+    }
+
+    fn preview_on(&self) -> Option<(PreviewOn, bool)> {
+        self.edits.as_ref().map(|garment| self.bench.preview_on(self.now.files.contains_key(garment)))
+    }
+
+    fn set_preview_on(&mut self, on: PreviewOn) {
+        self.bench.set_preview_on(on);
+        self.revision += 1;
+    }
+
+    fn preview_object(&self) -> Option<Material3D> {
+        let (on, _) = self.preview_on()?;
+        (on == PreviewOn::Object).then(|| self.bench.sampled_material(self.shows_saved)).flatten()
+    }
+
+    fn take_preview_rain(&mut self) -> Option<usize> {
+        self.bench.take_preview_rain()
     }
 
     fn has_picks(&self) -> bool {
@@ -778,6 +815,10 @@ impl PageModel for Outfit {
     }
 
     fn learn(&mut self, names: &Index) {
+        if !Arc::ptr_eq(&self.scenes, &names.material_scenes) {
+            self.scenes = names.material_scenes.clone();
+            self.revision += 1;
+        }
         if self.saves_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
@@ -865,12 +906,33 @@ impl PageModel for Outfit {
         let mut worn = if is_in_front { before.unwrap_or(&self.now.worn).clone() } else { vec![] };
         worn.retain(|own| !self.hidden.contains(&own.garment));
         if is_in_front {
-            // Only worn garments are submitted to this preview world.
-            Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
             let files = if self.shows_saved { &self.saved } else { &self.now.files };
+            let editing = self.edits.as_ref().zip(self.bench.chosen());
+            if let Some((garment, _)) = editing
+                && let Some(file) = files.get(garment)
+                && !worn.iter().any(|own| own.garment == *garment)
+            {
+                worn.retain(|own| files.get(&own.garment).is_none_or(|other| !file.slot.replaces(other.slot)));
+                worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
+            }
+            if let Some((garment, _)) = editing
+                && self.bench.shows_sample()
+                && let Some(own) = worn.iter_mut().find(|own| own.garment == *garment)
+            {
+                own.wear = 1.0;
+            }
+            if editing.is_some() {
+                self.bench.sampled_materials(self.shows_saved).provide(world);
+            } else {
+                Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
+            }
             let worn_files = worn.iter().filter_map(|own| {
                 let file = files.get(&own.garment)?;
-                Some((own.garment.clone(), (**file).clone()))
+                let mut file = (**file).clone();
+                if let Some((_, material)) = editing.filter(|(garment, _)| **garment == own.garment) {
+                    file.fabric = material.clone();
+                }
+                Some((own.garment.clone(), file))
             });
             Garments3D::new(worn_files).provide(world);
         }
@@ -1519,6 +1581,27 @@ mod tests {
         own.chosen = Some(path("shirt"));
         own.edit_fabric(&path("shirt"));
         own
+    }
+
+    #[test]
+    fn a_material_opens_on_its_garment_and_back_restores_the_outfit() {
+        let mut own = sewn();
+        own.now.worn.clear();
+        let mut world = World::new();
+        let figure = world.spawn("Figure");
+
+        assert_eq!(own.preview_on(), Some((PreviewOn::Garment, true)));
+        own.show(&mut world, figure, true);
+        assert_eq!(own.shown, [path("shirt")]);
+        assert!(own.now.worn.is_empty());
+
+        own.set_preview_on(PreviewOn::Object);
+        assert_eq!(own.preview_object().unwrap().roughness, 0.8);
+        own.go_back();
+        own.show(&mut world, figure, true);
+        assert!(own.preview_object().is_none());
+        assert!(own.shown.is_empty());
+        assert_eq!(own.chosen, Some(path("shirt")));
     }
 
     #[test]

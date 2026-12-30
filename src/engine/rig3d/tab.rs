@@ -10,7 +10,7 @@ use std::time::Instant;
 use glam::{Affine3A, Quat, Vec2, Vec3, vec2, vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
-use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
+use horizon::components3d::{Anatomy, Animator3D, BlockKind3D, Collider3D, DirectionalLight3D, Environment3D, Material3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
 use horizon::graphics::Card;
 use horizon::nature::Weather;
 use horizon::render3d::{PickAnswer, PickTicket};
@@ -25,14 +25,16 @@ use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
+use super::super::material3d::PreviewOn;
 use super::super::ROW;
 use super::super::EngineWorkspaceView;
 use super::super::project_names::Index;
 use super::desk::{BarNow, Desk, Facing, MotionNow, RigTools, Room, ViewNow, Want, is_plain};
+use super::material_tab::block;
 use super::motion::{Light, Motion};
 use super::outfit::Outfit;
 use super::page::{Look, Page, PageModel, Paged};
-use super::panel::{Layout, Needs, layout, paint_lines};
+use super::panel::{Layout, Needs, layout, paint_lines, paint_preview_problem};
 use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
 
@@ -94,6 +96,9 @@ pub(in super::super) struct RigTab {
     pub(super) stage: SceneView,
     pub(super) world: World,
     figure: EntityId,
+    object: EntityId,
+    object_shape: BlockKind3D,
+    shown_object: Option<(u64, BlockKind3D)>,
     pub(super) sun: EntityId,
     sky: EntityId,
     walker: Option<EntityId>,
@@ -139,6 +144,10 @@ impl RigTab {
         let figure = world.spawn("Model");
         world.set_spatial(figure, Spatial::D3(Transform3D::default()));
         world.add(figure, Mesh3D { asset: asset.clone(), ..Mesh3D::default() });
+        let object = world.spawn("Material preview");
+        let object_shape = BlockKind3D::Sphere;
+        world.add(object, block(object_shape, 0.5));
+        world.set_entity_enabled(object, false);
         let mut stage = SceneView::new(&library.meshes).with_steering(Steering::EDIT);
         library.models.borrow_mut().need(stage.layer(), vec![model.clone()]);
         // It goes to where the front of the model is seen, which only the bones say.
@@ -171,6 +180,9 @@ impl RigTab {
             stage,
             world,
             figure,
+            object,
+            object_shape,
+            shown_object: None,
             sun,
             sky,
             walker: None,
@@ -434,7 +446,12 @@ impl RigTab {
                 }
                 Want::Save => ctx.emit(Action::Custom("engine:shortcut-save".into())),
                 Want::Look(facing) => self.look_from(facing),
-                Want::Shape(_) => {},
+                Want::Shape(shape) => self.object_shape = shape,
+                Want::PreviewOn(on) => {
+                    if let Some(paged) = self.paged() {
+                        paged.page.borrow_mut().set_preview_on(on);
+                    }
+                }
                 Want::Turn => self.turned = if self.turned.is_some() { None } else { Some(0.0) },
                 Want::View(view) => self.stage.debug = view,
                 Want::Quality(quality) => self.stage.quality = quality,
@@ -464,9 +481,11 @@ impl RigTab {
         let of_rig = self.seen_page().is_none();
         let model = self.model.rsplit('/').next().unwrap_or(&self.model);
         let mut bar = BarNow { page: self.page, title: model.to_owned(), is_changed: self.is_unsaved(), ..BarNow::default() };
+        let mut preview = None;
         if let Some(paged) = self.seen_page() {
             let page = paged.page.borrow();
             (bar.steps, bar.compares, bar.back) = (page.steps(), page.compares(), page.back());
+            preview = page.preview_on();
             if bar.back.is_some() {
                 bar.title = page.title();
             }
@@ -482,6 +501,9 @@ impl RigTab {
         let view = ViewNow {
             says,
             facing,
+            facing_tools: true,
+            shape: self.shown_object.is_some().then_some(self.object_shape),
+            preview,
             turns: self.turned.is_some(),
             view: self.stage.debug,
             quality: self.stage.quality,
@@ -508,6 +530,10 @@ impl RigTab {
 
     /// The light, the weather and the clip that the page in front has, and the time that goes by for them. Whether something moves.
     fn go_on(&mut self, dt: f32) -> bool {
+        let rain = self.seen_page().and_then(|paged| paged.page.borrow_mut().take_preview_rain());
+        if let Some(rain) = rain {
+            self.motion.rain = rain;
+        }
         if self.room.is_none() {
             return false;
         }
@@ -549,6 +575,10 @@ impl RigTab {
         }
         let rotation = Quat::from_rotation_y(self.turned.unwrap_or(0.0));
         self.world.set_spatial(self.figure, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
+        if self.shown_object.is_some() {
+            let position = self.room.map_or(Vec3::ZERO, |(low, high)| (low + high) * 0.5);
+            self.world.set_spatial(self.object, Spatial::D3(Transform3D { position, rotation, ..Transform3D::default() }));
+        }
         self.rest += dt;
         while self.rest >= TICK {
             self.rest -= TICK;
@@ -561,6 +591,44 @@ impl RigTab {
             animator.set_time(clip.map_or(0.0, |(_, seconds)| seconds));
         }
         true
+    }
+
+    fn show_material_object(&mut self) {
+        let object = self.room.and_then(|_| self.seen_page()).and_then(|paged| {
+            let page = paged.page.borrow();
+            (page.preview_problem().is_none() && matches!(page.preview_on(), Some((PreviewOn::Object, _))))
+                .then(|| (page.revision(), self.object_shape))
+        });
+        let old = std::mem::replace(&mut self.shown_object, object);
+        if old == object {
+            return;
+        }
+        if old.is_some() != object.is_some() {
+            self.world.set_entity_enabled(self.figure, object.is_none());
+            self.world.set_entity_enabled(self.object, object.is_some());
+            self.stage.extractor.cut();
+        }
+        let Some((_, kind)) = object else { return };
+        let material = self.seen_page().and_then(|paged| paged.page.borrow().preview_object());
+        let (Some(material), Some((low, high))) = (material, self.room) else { return };
+        let shape = block(kind, (high.y - low.y) * 0.55);
+        if old.is_none() {
+            self.world.set_spatial(self.object, Spatial::D3(Transform3D::at((low + high) * 0.5)));
+        }
+        if self.world.get::<PrototypeBlock3D>(self.object) != Some(&shape)
+            && let Some(there) = self.world.get_mut::<PrototypeBlock3D>(self.object)
+        {
+            *there = shape;
+        }
+        match self.world.get::<Material3D>(self.object) {
+            Some(there) if *there == material => {}
+            Some(_) => {
+                if let Some(there) = self.world.get_mut::<Material3D>(self.object) {
+                    *there = material;
+                }
+            }
+            None => { self.world.add(self.object, material); }
+        }
     }
 
     /// Where the figure is in the window.
@@ -1089,6 +1157,7 @@ impl FileEditor for RigTab {
             }
             None => self.walk(),
         }
+        self.show_material_object();
         if self.go_on(dt) {
             ctx.redraw();
             ctx.request_smooth();
@@ -1145,6 +1214,12 @@ impl FileEditor for RigTab {
         self.area = area;
         let room = self.room(area);
         let view = room.view;
+        if let Some(why) = self.seen_page().and_then(|paged| paged.page.borrow().preview_problem()) {
+            paint_preview_problem(ctx, view, why);
+            paint_lines(ctx, &room);
+            self.keys.paint(ctx, &self.all_panes());
+            return;
+        }
         self.stage.paint_in(ctx, view);
         self.spots.clear();
         if let Some(paged) = self.seen_page() {
@@ -1192,7 +1267,7 @@ impl FileEditor for RigTab {
             return;
         }
         let view = self.room(area).view;
-        if view.width < 1.0 || view.height < 1.0 {
+        if view.width < 1.0 || view.height < 1.0 || self.seen_page().is_some_and(|page| page.page.borrow().preview_problem().is_some()) {
             return;
         }
         // The rig says where the front is, and comes with the mesh.
