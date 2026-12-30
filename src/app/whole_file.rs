@@ -323,6 +323,9 @@ impl HexApp {
     /// For `tools_handle_lsp_response`, first thing. True when the answer was for one of the commands here, for an action
     /// that was being prepared or for a save.
     pub(super) fn whole_file_answered(&mut self, done: &LspCompleted) -> bool {
+        if self.convert_all_answered(done) {
+            return true;
+        }
         if let Some((_, what)) = self.whole_file.asked.take_if(|asked| asked.0 == done.id) {
             self.whole_file_take(done, what);
             return true;

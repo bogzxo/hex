@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glam::{Affine3A, Quat, Vec2, Vec3, vec3};
@@ -16,6 +18,7 @@ use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
 use super::super::project_names::ProjectNames;
 use super::super::{EngineWorkspaceView, Hit, SaveNews};
+use super::page::{Look, PageModel, Paged};
 use super::panel::layout;
 use super::tab::RigTab;
 use super::*;
@@ -530,7 +533,7 @@ impl EngineWorkspaceView {
         wait(&mut editor, &person(&[("LeftForeArm", "Lever")]));
         press(&mut editor, Press::ConfirmAll);
         tab.editor = editor;
-        let file = tab.file();
+        let file = tab.files().swap_remove(0);
         self.open_editor(&root.join(MODEL), |_| Ok(Box::new(tab)));
         file
     }
@@ -1004,6 +1007,110 @@ fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     press(&mut tab, to_rig);
     show(&mut tab);
     assert_eq!((worn(&tab), tab.page), (0, Page::Rig));
+}
+
+/// A page that takes every drag, and notes what it is told.
+#[derive(Default)]
+struct Combs {
+    said: Vec<String>,
+    refuses: bool,
+}
+
+impl PageModel for Combs {
+    fn build(&self, _: page::Side, _: &mut horizon_ui::view::Parts<'_>) {}
+    fn heard(&mut self, _: page::Side, _: &'static str, _: horizon_ui::view::Said) {}
+    fn revision(&self) -> u64 {
+        0
+    }
+    fn show(&mut self, _: &mut horizon::scene::World, _: horizon::scene::EntityId, _: bool) {}
+    fn status(&self) -> (String, bool) {
+        Default::default()
+    }
+    fn title(&self) -> String {
+        String::new()
+    }
+    fn unsaved(&self) -> Vec<PathBuf> {
+        vec![]
+    }
+    fn steps(&self) -> [bool; 2] {
+        [true; 2]
+    }
+    fn history(&mut self, _: bool) {
+        self.said.push("undo".into());
+    }
+    fn save(&mut self) -> Result<(), String> {
+        self.said.push("save".into());
+        Ok(())
+    }
+    fn hover(&mut self, look: Option<&Look>) {
+        self.said.push(if look.is_some() { "hover" } else { "away" }.into());
+    }
+    fn grab(&mut self, _: &Look, _: Modifiers) -> bool {
+        self.said.push("grab".into());
+        !self.refuses
+    }
+    fn drag(&mut self, _: &Look) {
+        self.said.push("drag".into());
+    }
+    fn let_go(&mut self, keeps: bool) {
+        self.said.push(format!("let go {keeps}"));
+    }
+    fn key(&mut self, key: Key, _: Modifiers) -> bool {
+        self.said.push(format!("{key:?}"));
+        true
+    }
+}
+
+#[test]
+fn a_page_has_the_drags_in_the_viewport() {
+    let folder = Folder::new("combs");
+    let (mut tab, _) = tab(&folder);
+    let combs = Rc::new(RefCell::new(Combs::default()));
+    tab.pages = vec![(Page::Outfit, Paged::new(combs.clone()))];
+    let button = |down, at| InputEvent::mouse(MouseButton::Left, down, at);
+    let goes = |at: Vec2| {
+        let InputEvent::Pointer(mut pointer) = button(true, at) else { unreachable!() };
+        pointer.phase = horizon_input::Phase::Move;
+        InputEvent::Pointer(pointer)
+    };
+    let said = || combs.borrow_mut().said.drain(..).filter(|said| said != "hover" && said != "away").collect::<Vec<_>>();
+    let (middle, outside) = (layout(WINDOW).view.center(), layout(WINDOW).right.center());
+    send(&mut tab, button(true, middle), middle);
+    send(&mut tab, button(false, middle), middle);
+    assert!(said().is_empty(), "the page of the rig is in front");
+
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    combs.borrow_mut().said.clear();
+    send(&mut tab, goes(middle), middle);
+    send(&mut tab, goes(outside), outside);
+    assert_eq!(std::mem::take(&mut combs.borrow_mut().said), ["hover", "away"]);
+
+    send(&mut tab, button(true, middle), middle);
+    send(&mut tab, goes(outside), outside);
+    send(&mut tab, button(false, outside), outside);
+    assert_eq!(said(), ["grab", "drag", "let go true"]);
+    // Escape takes it back, and the button that goes up after it is no news.
+    send(&mut tab, button(true, middle), middle);
+    send(&mut tab, InputEvent::key(Key::Escape, true), middle);
+    send(&mut tab, button(false, middle), middle);
+    assert_eq!(said(), ["grab", "let go false"]);
+    for ends in [InputEvent::Focus(false), InputEvent::key(Key::B, true)] {
+        send(&mut tab, button(true, middle), middle);
+        send(&mut tab, ends, middle);
+        tab.save().unwrap();
+        send(&mut tab, button(false, middle), middle);
+    }
+    assert_eq!(said(), ["grab", "let go false", "save", "grab", "B", "let go true", "save"]);
+    // The camera has it with Alt, and where the page doesn't want it.
+    let with_alt = Event { time: 0.0, event: button(true, middle), modifiers: Modifiers { alt: true, ..Modifiers::default() }, mouse: middle };
+    tab.event(&mut event_ctx(), &with_alt, WINDOW);
+    send(&mut tab, button(false, middle), middle);
+    assert!(said().is_empty() && !tab.stage.is_held());
+    combs.borrow_mut().refuses = true;
+    send(&mut tab, button(true, middle), middle);
+    send(&mut tab, goes(outside), outside);
+    send(&mut tab, button(false, outside), outside);
+    assert_eq!(said(), ["grab"]);
 }
 
 #[test]

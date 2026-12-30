@@ -1,7 +1,7 @@
 //! The Character Editor in the place of the scene: a world of its own with the model in it, the camera, and which click is for whom.
 //! What there is to edit is in [`RigEditor`] for the page Rig, and in a [`PageModel`](super::page::PageModel) for each of the others.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use horizon::scene::{EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::note_beside;
+use horizon_ui::overlay::{Shapes, note_beside};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::file_editor::FileEditor;
@@ -24,7 +24,7 @@ use super::super::ROW;
 use super::super::EngineWorkspaceView;
 use super::super::project_names::Index;
 use super::outfit::Outfit;
-use super::page::{Page, Paged};
+use super::page::{Look, Page, PageModel, Paged};
 use super::panel::{layout, paint_page};
 use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
@@ -46,7 +46,11 @@ pub(in super::super) struct RigTab {
     pub(super) editor: RigEditor,
     pub(super) page: Page,
     /// All pages but the one of the rig.
-    pages: Vec<(Page, Paged)>,
+    pub(super) pages: Vec<(Page, Paged)>,
+    /// The page in front has the drag in the viewport.
+    drags: bool,
+    /// The pointer was captured for it, and still is after a drag that ended before the button went up.
+    is_captured: bool,
     /// Where it was painted last.
     area: Rect,
     pub(super) stage: SceneView,
@@ -93,6 +97,8 @@ impl RigTab {
             editor: RigEditor::new(&library.root, &model),
             page: Page::default(),
             pages: vec![(Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone())))))],
+            drags: false,
+            is_captured: false,
             area: Rect::default(),
             model,
             asset,
@@ -120,6 +126,76 @@ impl RigTab {
 
     fn seen_page(&self) -> Option<&Paged> {
         self.pages.iter().find(|(page, _)| *page == self.page).map(|(_, paged)| paged)
+    }
+
+    /// The one that writes this file.
+    fn page_of(&self, file: &Path) -> Option<RefMut<'_, dyn PageModel + 'static>> {
+        let mut pages = self.pages.iter().map(|(_, paged)| paged.page.borrow_mut());
+        pages.find(|page| page.unsaved().iter().any(|own| own == file))
+    }
+
+    fn look(&self, at: Vec2, view: Rect) -> Look {
+        Look { ray: self.stage.ray(at, view), ahead: self.stage.camera.ahead(), model: self.place() }
+    }
+
+    /// Ends what the page in front does with the pointer in the viewport. Without `keeps` it is taken back.
+    fn end_drag(&mut self, keeps: bool) {
+        if std::mem::take(&mut self.drags)
+            && let Some(paged) = self.paged()
+        {
+            paged.page.borrow_mut().let_go(keeps);
+        }
+    }
+
+    /// What the pointer does in the viewport of a page. Whether the event was for the page.
+    fn page_event(&mut self, ctx: &mut EventCtx, event: &Event, view: Rect) -> bool {
+        match &event.event {
+            InputEvent::Pointer(p) if self.drags => match p.phase {
+                Phase::Move => {
+                    let look = self.look(p.position, view);
+                    if let Some(paged) = self.paged() {
+                        paged.page.borrow_mut().drag(&look);
+                    }
+                }
+                Phase::Up | Phase::Cancel if p.button == MouseButton::Left => {
+                    self.end_drag(p.phase == Phase::Up);
+                    self.is_captured = false;
+                    ctx.release();
+                }
+                // Another button does nothing meanwhile.
+                _ => {}
+            },
+            InputEvent::Pointer(p) if self.is_captured && matches!(p.phase, Phase::Up | Phase::Cancel) && p.button == MouseButton::Left => {
+                self.is_captured = false;
+                ctx.release();
+            }
+            InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left && view.contains(p.position) => {
+                if event.modifiers.alt || self.stage.hand || self.stage.is_held() || self.room.is_none() {
+                    return false;
+                }
+                let look = self.look(p.position, view);
+                if !self.paged().is_some_and(|paged| paged.page.borrow_mut().grab(&look, event.modifiers)) {
+                    return false;
+                }
+                (self.drags, self.is_captured) = (true, true);
+                ctx.capture();
+                ctx.focus();
+            }
+            InputEvent::Key { key: Key::Escape, down: true, .. } if self.drags => self.end_drag(false),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Says to the page where the pointer is.
+    fn hover(&mut self, view: Rect) {
+        let is_free = !self.drags && !self.stage.is_held() && self.room.is_some() && self.seen_page().is_some_and(|page| !page.is_under_pointer());
+        let look = self.pointer.filter(|at| is_free && view.contains(*at)).map(|at| self.look(at, view));
+        if !self.drags
+            && let Some(paged) = self.paged()
+        {
+            paged.page.borrow_mut().hover(look.as_ref());
+        }
     }
 
     pub(super) fn turn_to(&mut self, ctx: &mut EventCtx, page: Page) {
@@ -266,6 +342,8 @@ impl RigTab {
     }
 
     fn let_go(&mut self, ctx: &mut EventCtx) {
+        self.end_drag(false);
+        self.is_captured = false;
         self.editor.let_go();
         self.stage.let_go();
         self.pressed = None;
@@ -354,7 +432,7 @@ impl RigTab {
                 self.frame(layout(area).view.size());
                 ctx.request_smooth();
             }
-            _ if self.page != Page::Rig => return false,
+            _ if self.page != Page::Rig => return self.paged().is_some_and(|paged| paged.page.borrow_mut().key(key, event.modifiers)),
             _ => {
                 let was_sliding = self.editor.is_sliding();
                 if !self.editor.key(key, event.modifiers) {
@@ -394,11 +472,17 @@ impl FileEditor for RigTab {
         self.editor.is_changed() || self.pages.iter().any(|(_, paged)| paged.page.borrow().is_changed())
     }
 
-    fn file(&self) -> PathBuf {
-        self.editor.path()
+    fn files(&self) -> Vec<PathBuf> {
+        let pages = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow().unsaved());
+        std::iter::once(self.editor.path()).chain(pages).collect()
+    }
+
+    fn has_changes_for(&self, file: &Path) -> bool {
+        if self.editor.path() == file { self.editor.is_changed() } else { self.page_of(file).is_some() }
     }
 
     fn save(&mut self) -> Result<(), String> {
+        self.end_drag(true);
         // One that can't be written doesn't keep the other from it.
         let pages = self.pages.iter().fold(Ok(()), |result, (_, paged)| result.and(paged.page.borrow_mut().save()));
         let files = self.editor.save()?;
@@ -406,25 +490,39 @@ impl FileEditor for RigTab {
         pages
     }
 
-    fn asks(&mut self) -> bool {
-        self.editor.asks()
+    fn asks(&mut self) -> Vec<PathBuf> {
+        let mut files: Vec<_> = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().asks()).collect();
+        if self.editor.asks() {
+            files.push(self.editor.path());
+        }
+        files
     }
 
-    fn keep_mine(&mut self) -> Result<(), String> {
+    fn keep_mine(&mut self, file: &Path) -> Result<(), String> {
+        if let Some(mut page) = self.page_of(file) {
+            return page.keep_mine(file);
+        }
         let files = self.editor.keep_mine()?;
         self.written(&files);
         Ok(())
     }
 
-    fn take_other(&mut self) -> Result<(), String> {
+    fn take_other(&mut self, file: &Path) -> Result<(), String> {
+        if let Some(mut page) = self.page_of(file) {
+            return page.take_other(file);
+        }
         self.editor.take_other()
     }
 
-    fn save_as(&mut self, target: &Path) -> Result<(), String> {
+    fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
+        if let Some(mut page) = self.page_of(file) {
+            return page.save_as(file, target);
+        }
         self.editor.save_as(target)
     }
 
     fn history(&mut self, redo: bool) {
+        self.end_drag(true);
         match self.paged() {
             Some(paged) => paged.page.borrow_mut().history(redo),
             None => self.editor.press(if redo { Press::Redo } else { Press::Undo }, Rect::default(), 0.0),
@@ -433,6 +531,7 @@ impl FileEditor for RigTab {
 
     fn files_changed(&mut self, files: &[PathBuf]) {
         self.editor.changed(files);
+        self.pages.iter().for_each(|(_, paged)| paged.page.borrow_mut().files_changed(files));
     }
 
     fn learn(&mut self, names: &Index) {
@@ -508,6 +607,9 @@ impl FileEditor for RigTab {
             ctx.redraw();
             ctx.request_smooth();
         }
+        if self.pages.iter().fold(false, |waits, (_, paged)| paged.page.borrow_mut().poll() || waits) {
+            ctx.redraw_after(LOADING);
+        }
         let parts = layout(self.area);
         match self.pages.iter_mut().find(|(page, _)| *page == self.page) {
             Some((_, paged)) => paged.tick(ctx, dt, (&mut self.world, self.figure), [parts.left, parts.right]),
@@ -529,10 +631,15 @@ impl FileEditor for RigTab {
         }
         ctx.redraw();
         // The panels have what they are pressed with or typed into, but not while the camera is moved.
-        let is_free = !self.stage.is_held() && !self.stage.looks_around();
+        let view = layout(area).view;
+        let is_free = !self.stage.is_held() && !self.drags;
         if is_free && self.paged().is_some_and(|paged| paged.event(ctx, event)) {
-            return;
+            return self.hover(view);
         }
+        if self.page_event(ctx, event, view) {
+            return ctx.consume();
+        }
+        self.hover(view);
         if self.pointer_event(ctx, event, area) || self.key_event(ctx, event, area) {
             return ctx.consume();
         }
@@ -545,6 +652,11 @@ impl FileEditor for RigTab {
         let view = layout(area).view;
         self.stage.paint_in(ctx, view);
         if let Some((_, paged)) = self.pages.iter().find(|(page, _)| *page == self.page) {
+            let model = self.world.world_matrix(self.figure).map_or(Affine3A::IDENTITY, Affine3A::from);
+            if self.room.is_some() {
+                let shapes: Shapes = paged.page.borrow().shapes(ctx.theme, &model).into_iter().collect();
+                shapes.paint_in(ctx.canvas, view, &self.stage.sight(view));
+            }
             self.spots.clear();
             paint_page(ctx, area, self.page, &*paged.page.borrow(), &mut self.spots);
             return paged.paint(ctx);

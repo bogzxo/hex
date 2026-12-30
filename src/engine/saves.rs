@@ -352,7 +352,7 @@ impl EngineWorkspaceView {
     pub(crate) fn keep_mine(&mut self, path: &Path) -> bool {
         self.is_behind = true;
         self.finish_saves();
-        if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine()) {
+        if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine(path)) {
             return self.end_editors(kept, false);
         }
         let (saves, document) = self.kept(path);
@@ -371,7 +371,7 @@ impl EngineWorkspaceView {
     /// Shows what another program wrote into the file. One step back brings the changes made here again.
     pub(crate) fn take_other(&mut self, path: &Path) -> bool {
         self.is_behind = true;
-        if let Some(taken) = self.editors.of_file(path).map(|editor| editor.take_other()) {
+        if let Some(taken) = self.editors.of_file(path).map(|editor| editor.take_other(path)) {
             return self.end_editors(taken, false);
         }
         let read = std::fs::read_to_string(path);
@@ -430,9 +430,9 @@ impl EngineWorkspaceView {
         }
         let editor = self.editors.of_file(path).ok_or("Nothing to save")?;
         if same {
-            return editor.keep_mine();
+            return editor.keep_mine(path);
         }
-        editor.save_as(&target)?;
+        editor.save_as(path, &target)?;
         self.saves.news.push(SaveNews::Saved(target));
         Ok(())
     }
