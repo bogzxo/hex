@@ -12,6 +12,7 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 | `src/engine/character/animations/laytoidle.glb`, `burpee.glb`, `strafe_left.glb`, `strafe_right.glb`, `walk_backwards.glb` | Five clips of [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), the first two unchanged, the three steps fitted to the player character | Mesh2Motion | CC0 1.0 |
 | `assets/grounds` | The textures of a new terrain, changed: grass and rock from [ambientCG](https://ambientcg.com), the path from [Poly Haven](https://polyhaven.com). The forest floor is our own. `SOURCES.md` there has each page | ambientCG, Rob Tuytel and Rico Cilliers of Poly Haven | CC0 1.0 |
 | `samples` | The sprites of the three sample games, which are a download of their own and not in the program | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
+| `samples/bistro` | [Amazon Lumberyard Bistro, Open Research Content Archive](https://developer.nvidia.com/orca/amazon-lumberyard-bistro), July 2017. See the module's `SOURCES.md` for changes and its `credits.json` for each work. | Amazon Lumberyard | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 
 `src/engine/character/SOURCES.md` says what else the player character is made of.
 

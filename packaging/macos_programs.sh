@@ -4,7 +4,8 @@
 #   bash packaging/macos_programs.sh SOURCES TARGET PROGRAMS [NAME ...]
 #
 # SOURCES has hex, horizon and hidl side by side, each clean at its commit of the release. TARGET is the folder for the builds, empty for
-# a public release. PROGRAMS receives the programs. Without a NAME it builds hidl, horizon-app, horizon-player and hex-ide.
+# a public release. PROGRAMS receives the programs. Without a NAME it builds all of them:
+# hidl, horizon-app, horizon-player, hex-ide and the installer with its starter, hexrs-setup-window and hexrs-start.
 #
 # PROFILE=fast builds in a fraction of the time, for a trial of the packages. Such programs are slow and never published.
 set -euo pipefail
@@ -18,7 +19,7 @@ esac
 mkdir -p "$2" "$3"
 S=$(cd "$1" && pwd -P) T=$(cd "$2" && pwd -P) P=$(cd "$3" && pwd -P) profile=${PROFILE:-release}
 shift 3
-[ $# -gt 0 ] || set -- hidl horizon-app horizon-player hex-ide
+[ $# -gt 0 ] || set -- hidl horizon-app horizon-player hex-ide hexrs-setup-window hexrs-start
 
 export CARGO_TARGET_DIR="$T" CARGO_BUILD_INCREMENTAL=false
 # The same number as LSMinimumSystemVersion in Info.plist.
@@ -32,14 +33,17 @@ for repo in hex horizon hidl; do
   echo "$repo $(git -C "$S/$repo" rev-parse HEAD)"
 done
 
+# HIDL and the installer have no profile of this name of their own.
+small=(--config 'profile.fast.inherits="release"' --config profile.fast.lto=false --config profile.fast.codegen-units=16)
 for name in "$@"; do
   more=()
   case $name in
-    # HIDL has no profile of this name of its own.
     hidl)           folder=hidl/rust    more=(--package hidl-cli --config 'profile.fast.inherits="dev"' --config profile.fast.opt-level=1) ;;
     horizon-app)    folder=horizon/rust more=(--package horizon-app) ;;
     horizon-player) folder=horizon/rust more=(--package horizon --features scripting,nanite,assets,tools) ;;
     hex-ide)        folder=hex          more=(--package hex-ide) ;;
+    hexrs-start)    folder=hex/setup    more=("${small[@]}") ;;
+    hexrs-setup-window) folder=hex/setup/window more=("${small[@]}") ;;
     *) echo "unknown program: $name" >&2; exit 1 ;;
   esac
   begun=$(date +%s)

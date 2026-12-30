@@ -17,21 +17,26 @@ cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs
 ```
 
    - `<kept>` stores files from previous versions to generate delta updates from the last two releases, so back it up safely.
-6. Sign the manifest: `hexrs-pack sign --to publish --kept <kept> --keys <keys>` (scans packed artifacts for private keys or passwords first; public releases must use a key embedded in the installer, never a test key).
-7. Build the installers: `hexrs-pack finish --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe` (verifies signatures and downloads identically to the installer).
+   - Repeat with `--platform macos-arm64` and `--platform linux-x64`. Each system needs its own `--kept` and `--to`, and as its first `--files` the unpacked `HexRS-<version>-<system>-files.tar` from steps 11 and 13. The other `--files` are the same. `modules.json` names programs as on Windows, and `hexrs-pack` drops `.exe` for the other systems.
+   - An extra file root supplies `bistro/project.hor`. The plan adds the Bistro credits and MIT notice from this repository. `hexrs-pack credits --files FOLDER` checks an unpacked module's credits before staging. The release checks the credits against `THIRD_PARTY.md`.
+6. Sign each manifest: `hexrs-pack sign --to publish --kept <kept> --keys <keys>` (scans packed artifacts for private keys or passwords first; public releases must use a key embedded in the installer, never a test key).
+7. Build the installers with `hexrs-pack finish --plan packaging/modules.json --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe`. It verifies signatures and downloads as the installer does. `download_only` in the plan keeps those modules out of the default online installation and leaves their exclusive downloads out of the offline installers. The signed list still names every module. For the other systems pass their `hexrs-setup-window` and omit `--starter`:
+   - Linux: `HexRS-<version>-linux-x64.tar.gz` with the installer, `HexRS-<version>-offline-linux-x64`, `HexRS-Setup-linux-x64`, and the version file `hexrs-linux-x64.json`.
+   - macOS: `HexRS-Setup-macos-arm64` and the version file `hexrs-macos-arm64.json`. The `.dmg` with the installer comes from step 13. There is no offline installer, because data behind the end of a program breaks its signature on macOS.
 8. Test installation from `publish` into a clean directory: `HexRS-Setup --quiet --into <new folder> --from publish/hexrs-windows-x64.json`.
-9. Create the GitHub release on the tag without marking it "Latest", upload every file in `publish`, and set "Latest" manually only after verifying the installer and upgrading from Hex 4 (unchecking "Latest" stops the update offer immediately).
+9. Create the GitHub release on the tag without marking it "Latest", upload every file of the three `publish` folders, and set "Latest" manually only after verifying the installers and upgrading from Hex 4 (unchecking "Latest" stops the update offer immediately).
+   - Downloads are named after their checksum, so files that are the same on several systems have the same name and are uploaded once.
 10. Package standalone HIDL: `python packaging/hidl_alone.py --programs programs --licences build/licences --version 5.0.0 --out alone`. Publish this package in the HIDL repository, not Hex, because older Hex versions treat a `.zip` in the Hex release as an update.
-11. Build and package Linux on Ubuntu 22.04 from the exact same three commits: `bash packaging/linux_build.sh <sources> <target> <programs> <web> <out>` (where `<web>` is `targets/web` from the Windows release).
-    - Produces `HexRS-<version>-linux-x64.tar.gz` (all modules) and `hidl-<version>-linux-x64.tar.gz`, verifying glibc 2.35 compatibility and absence of builder paths.
-    - Embedded `install.sh` (`packaging/linux_install.sh`) installs into `~/.local/opt/hexrs` without touching settings in `~/.local/share/hexrs` and deletes only manifest-listed files.
-12. Sign the Linux and standalone HIDL archives: `hexrs-pack sign-file --files <file> --keys <keys>` writes `<file>.minisig` to upload alongside the archive and its `.sha256`.
-13. Trigger the `macos.yml` workflow manually on the release commit with profile `release` (profile `fast` produces labeled trial builds).
+11. Build Linux on Ubuntu 22.04 from the exact same three commits before step 5: `bash packaging/linux_build.sh <sources> <target> <programs> <web> <out>` (where `<web>` is `targets/web` from the Windows release).
+    - Produces `HexRS-<version>-linux-x64-files.tar` for step 5 and `hidl-<version>-linux-x64.tar.gz`, verifying glibc 2.35 compatibility and absence of builder paths.
+    - `HexRS-<version>-linux-x64-folder.tar.gz` is Hex without the installer, only for trials.
+12. Sign the standalone HIDL archives, the `.dmg`, the Linux `.tar.gz` and both version files: `hexrs-pack sign-file --files <file> --keys <keys>` writes `<file>.minisig` to upload alongside.
+    - Hex on macOS and Linux reads the version files from the newest release. A Hex from 5.1.1 on that has no installer offers the one that the file names. Remove `installer` from the file before signing to send people to the download page instead. Leave the file out if the release has no package for the system.
+13. Trigger the `macos.yml` workflow manually on the release commit with profile `release` before step 5 (profile `fast` produces labeled trial builds).
     - Runs `packaging/macos_programs.sh`, `packaging/macos_pack.sh`, `packaging/macos_trial.sh` on two macOS versions, and the Hex, Horizon, and HIDL test suites on macOS and Linux.
-    - Compare checksums of `HexRS-<version>-macos-arm64.dmg` for Hex and `hidl-<version>-macos-arm64.tar.gz` for HIDL against the workflow log before signing via step 12.
+    - `installer/HexRS-<version>-macos-arm64-files.tar` is for step 5 and `installer/HexRS-<version>-macos-arm64.dmg` for the release. Both have the same installer. Compare their checksums and that of `hidl-<version>-macos-arm64.tar.gz` against the workflow log.
+    - `HexRS-<version>-macos-arm64-app.dmg` is Hex as one whole app, only for the trial.
     - Unsigned app bundles prompt macOS Gatekeeper on first launch.
-
-14. Write the version files for Linux and macOS, one line each, and sign them as in step 12: `hexrs-linux-x64.json` and `hexrs-macos-arm64.json` with `{"program":"hexrs","platform":"linux-x64","version":"5.1.0"}`. Hex on these systems reads them from the newest release to find updates. Leave the file out if the release has no package for the system.
 
 ## Bundled runtime dependencies
 

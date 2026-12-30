@@ -4,13 +4,18 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 use hexrs_setup::keys;
+use hexrs_setup::list::PLATFORM;
 use hexrs_setup::names::Name;
-use hexrs_setup::release::{Order, RELEASES, finish, list, published};
+use hexrs_setup::release::{Order, RELEASES, check_credits, finish, list, published};
 
 const HELP: &str = "\
 hexrs-pack list --plan packaging/modules.json --changes CHANGELOG.md --version 5.0.0 --date 2027-01-03
-           --files FOLDER [--files FOLDER]... --kept FOLDER --to FOLDER [--level 19] [--trial yes]
-    packs the files and writes the list, which then has to be signed. A trial has its downloads beside the list
+           --files FOLDER [--files FOLDER]... --kept FOLDER --to FOLDER [--platform linux-x64] [--level 19] [--trial yes]
+    packs the files and writes the list, which then has to be signed. A trial has its downloads beside the list.
+    Each system has folders of its own for --kept and --to
+
+hexrs-pack credits --files FOLDER
+    checks the asset credits in one unpacked module
 
 hexrs-pack sign --to FOLDER --kept FOLDER --keys FOLDER [--name spare]
     looks for private keys in everything that was packed and signs the list. A release for the public takes only a key that is
@@ -19,8 +24,9 @@ hexrs-pack sign --to FOLDER --kept FOLDER --keys FOLDER [--name spare]
 hexrs-pack sign-file --files FILE [--files FILE]... --keys FOLDER [--name spare] [--trial yes]
     signs downloads that no installer reads, such as the archive for Linux, each into a file beside it
 
-hexrs-pack finish --to FOLDER --installer hexrs-setup-window.exe --starter hexrs-start-window.exe
-    checks the signature and makes the installers and the package for Hex up to 4.0.9
+hexrs-pack finish --plan packaging/modules.json --to FOLDER --installer hexrs-setup-window.exe [--starter hexrs-start-window.exe]
+    checks the signature and makes the installers. For Windows it makes the package for Hex up to 4.0.9 too and needs the starter for it,
+    for macOS and Linux the file with the version, which has to be signed with sign-file
 
 hexrs-pack keys --to FOLDER --copy FOLDER [--trial yes]
     makes the two pairs of keys and prints the public ones, which belong into KEYS in setup/src/list.rs
@@ -50,7 +56,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if rest.len() % 2 != 0 {
         return Err(HELP.into());
     }
-    let known = ["--plan", "--changes", "--version", "--date", "--files", "--kept", "--to", "--level", "--installer", "--starter", "--trial", "--keys", "--copy", "--name"];
+    let known = ["--plan", "--changes", "--version", "--date", "--files", "--kept", "--to", "--level", "--installer", "--starter", "--trial", "--keys", "--copy", "--name", "--platform"];
     let given: Vec<_> = rest.as_chunks::<2>().0.iter().map(|pair| (pair[0].as_str(), pair[1].as_str())).collect();
     if let Some((name, _)) = given.iter().find(|(name, _)| !known.contains(name)) {
         return Err(format!("{name} isn't known\n\n{HELP}").into());
@@ -61,9 +67,16 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let name = all("--name").pop().unwrap_or(keys::NAMES[0]);
     match what.as_str() {
+        "credits" => {
+            let folder = path("--files")?;
+            check_credits(&folder)?;
+            println!("The credits in {} cover its files", folder.display());
+        }
         "list" => {
             let is_trial = !all("--trial").is_empty();
+            let platform = all("--platform").pop().unwrap_or(PLATFORM);
             let order = Order {
+                platform: platform.into(),
                 address: (!is_trial).then(|| one("--version").map(|version| format!("{RELEASES}/v{version}"))).transpose()?,
                 plan: path("--plan")?,
                 changes: path("--changes")?,
@@ -83,11 +96,12 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
             let changes: Vec<_> = list.packs.iter().filter(|pack| pack.from.is_some()).map(|pack| pack.size).collect();
             println!("  {} downloads with only what changed, {:.1} MB", changes.len(), changes.iter().sum::<u64>() as f64 / 1e6);
-            println!("Now {} has to be signed", order.to.join(published()).display());
+            println!("Now {} has to be signed", order.to.join(published(platform)).display());
         }
         "finish" => {
+            let plan = path("--plan")?;
             let to = path("--to")?;
-            let signed = finish(&to, &path("--installer")?, &path("--starter")?, &hexrs_setup::world()?.0)?;
+            let signed = finish(&plan, &to, &path("--installer")?, all("--starter").pop().map(PathBuf::from).as_deref(), &hexrs_setup::world()?.0)?;
             println!("Hex {} is ready in {}. Its tag is v{}", signed.list().version, to.display(), signed.list().version);
         }
         #[cfg(windows)]
@@ -153,4 +167,13 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(windows)]
 fn print_keys(public: &[String; 2]) {
     keys::NAMES.iter().zip(public).for_each(|(name, key)| println!("{name:<6} {key}"));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finishing_requires_the_plan() {
+        let arguments = ["finish", "--to", "publish", "--installer", "setup"].map(str::to_owned);
+        assert!(super::run(&arguments).unwrap_err().to_string().starts_with("--plan is missing"));
+    }
 }

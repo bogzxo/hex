@@ -851,8 +851,8 @@ entity House {
             view.follow_plan();
             let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
             let camera = ViewCamera::towards(Vec3::new(-8.0, 11.0, -12.0), Vec3::ZERO);
-            view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
             let sight = camera.sight(area);
+            view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
             let place: Affine3 = view.document.as_ref().unwrap().world3(0).into();
             let at = |x, z| sight.on_screen(place.transform_point3(Vec3::new(x, 3.0, z))).unwrap();
             let joint = at(0.0, -3.0);

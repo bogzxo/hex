@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 mod windows;
 #[cfg(all(windows, not(feature = "testing")))]
 pub use self::windows::Windows;
+#[cfg(unix)]
+mod commands;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use self::macos::Macos;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::Linux;
 
 /// What Windows, macOS or Linux should know about HexRS.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,7 +109,12 @@ pub fn settings_folder(root: &Path) -> Option<PathBuf> {
 
 /// Where programs of this user are put if nobody says otherwise.
 pub fn usual_root() -> Option<PathBuf> {
-    if cfg!(windows) { user_folder().map(|folder| folder.join("Programs").join("HexRS")) } else { home().map(|home| home.join(".hexrs")) }
+    match std::env::consts::OS {
+        "windows" => user_folder().map(|folder| folder.join("Programs").join("HexRS")),
+        // Not beside the settings, as an uninstall clears this folder.
+        "macos" => user_folder().map(|folder| folder.join("HexRS Versions")),
+        _ => home().map(|home| home.join(".local/opt/hexrs")),
+    }
 }
 
 fn home() -> Option<PathBuf> {
@@ -117,46 +132,6 @@ fn user_folder() -> Option<PathBuf> {
         "windows" => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
         "macos" => home().map(|home| home.join("Library/Application Support")),
         _ => std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home().map(|home| home.join(".local/share"))),
-    }
-}
-
-/// Linux and macOS, where the starters are all there is so far.
-#[cfg(all(not(windows), not(feature = "testing")))]
-pub struct Plain;
-
-#[cfg(all(not(windows), not(feature = "testing")))]
-impl System for Plain {
-    fn free(&self, folder: &Path) -> io::Result<u64> {
-        fs4::available_space(folder)
-    }
-
-    fn recycle(&self, path: &Path) -> Result<(), String> {
-        Err(format!("{} can't be put into the trash yet", path.display()))
-    }
-
-    fn enter(&self, _: &Entries) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn withdraw(&self, _: &Path) -> Result<(), String> {
-        Ok(())
-    }
-
-    // An earlier Hex on Linux or macOS can be replaced when HexRS runs there.
-    fn installed(&self) -> Option<PathBuf> {
-        None
-    }
-
-    fn earlier(&self) -> Vec<PathBuf> {
-        Vec::new()
-    }
-
-    fn earlier_endings(&self, _: &Path) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn withdraw_earlier(&self, _: &Path) -> Result<(), String> {
-        Ok(())
     }
 }
 

@@ -1,0 +1,56 @@
+{
+  "about": "Run and modify the Bistro sample under the terms stated for each work. SOURCES.md lists the changes and where the original assets came from.",
+  "works": [
+    {
+      "name": "Amazon Lumberyard Bistro, Open Research Content Archive (ORCA)",
+      "files": [
+        "models/street.gltf", "models/street.bin",
+        "models/street_glass.gltf", "models/street_glass.bin",
+        "models/lit_windows.gltf", "models/lit_windows.bin",
+        "models/bistro.gltf", "models/bistro.bin",
+        "models/bistro_glass.gltf", "models/bistro_glass.bin",
+        "models/maps", "models/chunks"
+      ],
+      "by": "Amazon Lumberyard",
+      "license": "CC-BY-4.0",
+      "text": "licenses/CC-BY-4.0.txt",
+      "source": "https://developer.nvidia.com/orca/amazon-lumberyard-bistro",
+      "read": "2026-12-30",
+      "changes": "Converted the models and textures, adjusted scale and light materials, reduced texture sizes, and reworked and split breakable objects. SOURCES.md records the changes."
+    },
+    {
+      "name": "Microsoft Rocketbox",
+      "files": ["models/figure.glb"],
+      "by": "Microsoft",
+      "license": "MIT",
+      "text": "models/figure.license.txt",
+      "source": "https://github.com/microsoft/Microsoft-Rocketbox",
+      "read": "2026-12-30",
+      "changes": "Changed the avatar's face, hands, clothing, textures and skeleton for the sample character."
+    },
+    {
+      "name": "Mesh2Motion human animations",
+      "files": [
+        "animations/burpee.glb", "animations/laytoidle.glb", "animations/strafe_left.glb",
+        "animations/strafe_right.glb", "animations/walk_backwards.glb"
+      ],
+      "by": "Mesh2Motion",
+      "license": "CC0-1.0",
+      "text": "licenses/CC0-1.0.txt",
+      "source": "https://github.com/Mesh2Motion/mesh2motion-app",
+      "read": "2026-12-30",
+      "changes": "Retargeted the strafe and backwards walking clips to the sample character."
+    },
+    {
+      "name": "Original Bistro sample files and footsteps",
+      "files": [
+        "project.hor", "README.md", "SOURCES.md", "scenes", "scripts", "layouts", "prefabs", "tests",
+        "models/figure.clips.hor", "models/figure.glb", "audio/steps"
+      ],
+      "by": "bogzxo",
+      "license": "MIT",
+      "text": "LICENSE",
+      "ours": true
+    }
+  ]
+}

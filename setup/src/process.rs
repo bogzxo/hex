@@ -47,7 +47,8 @@ pub(crate) fn start(command: &mut Command) -> io::Result<Option<Child>> {
     command.spawn().map(Some)
 }
 
-/// Deletes the file of this program when it has ended. Windows doesn't let a program do that while it runs.
+/// Deletes the file of this program, and its folder if nothing else is in it. Windows doesn't let a program do that while it runs, so there it
+/// happens when it has ended, and the folder stays.
 pub(crate) fn delete_own() {
     #[cfg(feature = "testing")]
     if crate::testing::own().is_some() {
@@ -55,4 +56,10 @@ pub(crate) fn delete_own() {
     }
     #[cfg(windows)]
     let _ = self_replace::self_delete();
+    #[cfg(unix)]
+    if let Ok(own) = std::env::current_exe()
+        && std::fs::remove_file(&own).is_ok()
+    {
+        let _ = own.parent().map(std::fs::remove_dir);
+    }
 }

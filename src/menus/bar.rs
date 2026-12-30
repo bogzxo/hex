@@ -125,7 +125,7 @@ pub fn titles_of(state: &MenuState) -> Vec<&'static str> {
 /// What has no row in a menu but stays a command. The palette is where it is.
 pub(super) fn aside() -> Vec<(&'static str, Vec<Row>)> {
     let mut file = vec![super::row::does("Refresh Explorer", AppAction::RefreshWorkspace)];
-    file.extend(crate::hidl_project::samples::listed().map(|sample| run(format!("Open Sample Project {}", sample.title), sample.command_id)));
+    file.extend(crate::hidl_project::samples::SAMPLES.iter().map(|sample| run(format!("Open Sample Project {}", sample.title), sample.command_id)));
     vec![
         ("File", file),
         ("View", vec![run("Toggle Compact Title Bar", "view.toggle_compact_title_bar")]),

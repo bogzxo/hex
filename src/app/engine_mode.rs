@@ -451,7 +451,7 @@ impl super::HexApp {
 
     /// The Engine commands for the palette and the menus.
     pub(super) fn engine_commands() -> Vec<CommandDescriptor> {
-        let mut all = vec![
+        vec![
             command("engine.enter", "Engine: Show Engine Workspace", ""),
             command("engine.leave", "Engine: Show Code Workspace", ""),
             command("engine.run", "Engine: Play Current Scene", "F5"),
@@ -504,11 +504,8 @@ impl super::HexApp {
                 "",
             ),
             command("sample.open_forest", "Sample: Open Forest (Streamed 3D Landscape)", ""),
-        ];
-        if crate::hidl_project::samples::is_installed("bistro") {
-            all.push(command("sample.open_bistro", "Sample: Open Bistro (Breakable 3D Street)", ""));
-        }
-        all
+            command("sample.open_bistro", "Sample: Open Bistro (Breakable 3D Street)", ""),
+        ]
     }
 
     /// Whether the Engine workspace is the one on show in the first window.

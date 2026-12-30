@@ -11,11 +11,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, io};
 
-use hexrs_setup::earlier::{INSTALLER, RECORD};
+use hexrs_setup::earlier::{ARCHIVE, ARCHIVE_PROGRAM, INSTALLER, RECORD};
 use hexrs_setup::list::{List, Module, Notes, Trust};
 use hexrs_setup::make::{Item, Recipe, make};
 use hexrs_setup::names::{Digest, Name};
-use hexrs_setup::source::{Source, bundle};
+use hexrs_setup::source::{Source, bundle_modules};
 use hexrs_setup::testing;
 use minisign::KeyPair;
 
@@ -26,6 +26,8 @@ pub const EXE: &str = std::env::consts::EXE_SUFFIX;
 /// The folder of the earlier Hex and the name of its program.
 pub const EARLIER: &str = "Hex";
 pub use hexrs_setup::earlier::PROGRAM;
+/// The folder of the settings, as Hex calls it on this system.
+pub const SETTINGS: &str = if cfg!(target_os = "linux") { "hexrs" } else { "HexRS" };
 
 pub fn name(text: &str) -> Name {
     Name::new(text).unwrap()
@@ -66,6 +68,8 @@ pub struct World {
     pub real_setup: bool,
     /// Each release has other starters than the one before.
     pub new_starters: bool,
+    /// The release offers one module that is a separate download.
+    pub bistro: bool,
     /// Its programs can't run and its files are short, for a test that installs some hundred times and starts nothing. Windows looks into
     /// every real program that is written, and that takes longer than all of the work.
     pub small: bool,
@@ -93,7 +97,7 @@ fn stand_in(what: &str, version: &str) -> Vec<u8> {
 
 impl World {
     pub fn new() -> Self {
-        Self { key: Key::new(), changes: String::new(), folder: tempfile::tempdir().unwrap(), versions: Vec::new(), real_setup: false, new_starters: false, small: false }
+        Self { key: Key::new(), changes: String::new(), folder: tempfile::tempdir().unwrap(), versions: Vec::new(), real_setup: false, new_starters: false, bistro: false, small: false }
     }
 
     pub fn small(versions: &[&str]) -> Self {
@@ -163,7 +167,8 @@ impl World {
             let module = Module { id: id.into(), name: id.into(), about: format!("About {id}"), needs: needs.iter().map(|need| (*need).into()).collect(), always: id == "hexrs", restart, files: vec![] };
             (module, paths.iter().map(|path| item(&path.replace(".exe", EXE))).collect())
         };
-        let recipe = Recipe {
+        let mut recipe = Recipe {
+            platform: hexrs_setup::list::PLATFORM.into(),
             serial,
             version: name(version),
             date: "2027-01-03".into(),
@@ -178,6 +183,11 @@ impl World {
             ],
             level: 1,
         };
+        if self.bistro {
+            write("samples/bistro/project.hor", format!("Bistro {version}").as_bytes());
+            write("samples/bistro/shared.json", b"{}");
+            recipe.modules.push(module("bistro", &["engine"], false, &["samples/bistro/project.hor", "samples/bistro/shared.json"]));
+        }
         let older: Vec<_> = self.versions.iter().rev().take(1).map(|old| (old.list.clone(), old.files.clone())).collect();
         let mut list = make(recipe, &older, &self.published()).unwrap();
         for pack in &list.packs {
@@ -188,12 +198,13 @@ impl World {
         self.publish(&list);
     }
 
-    /// The installer with everything in it, as it is in the package for an earlier Hex.
+    /// The installer with the defaults in it, as it is in the package for an earlier Hex.
     pub fn offline(&self) -> PathBuf {
         let to = self.folder.path().join(format!("offline-{}{EXE}", fs::read_dir(self.folder.path()).unwrap().count()));
         if self.small { fs::write(&to, "installer").unwrap() } else { fs::copy(SETUP, &to).map(drop).unwrap() }
         let signed = Source::Folder(self.list_file()).list(&Trust::of_the_test(&self.key.public())).unwrap();
-        bundle(&signed, &self.published(), &to).unwrap();
+        let included: Vec<_> = signed.list().modules.iter().filter(|module| module.id != "bistro").map(|module| module.id.clone()).collect();
+        bundle_modules(&signed, &self.published(), &to, &included).unwrap();
         to
     }
 
@@ -422,7 +433,7 @@ impl Person {
     pub fn with(world: &World, folder: &str, from: String) -> Self {
         let place = tempfile::tempdir().unwrap();
         let root = place.path().join(folder);
-        fs::create_dir_all(place.path().join("profile/Local/HexRS/local_history")).unwrap();
+        fs::create_dir_all(place.path().join("profile/Local").join(SETTINGS).join("local_history")).unwrap();
         let person = Self { place, root, from, key: world.key.public(), small: world.small };
         fs::write(person.settings().join("settings.hor"), "of the user").unwrap();
         fs::write(person.settings().join("local_history/old.txt"), "an older text").unwrap();
@@ -434,7 +445,7 @@ impl Person {
     }
 
     pub fn settings(&self) -> PathBuf {
-        self.home().join("Local/HexRS")
+        self.home().join("Local").join(SETTINGS)
     }
 
     /// A program that knows only this profile.
@@ -639,7 +650,46 @@ fn write_all<'f>(folder: &Path, files: impl IntoIterator<Item = (&'f str, &'f [u
     for (name, bytes) in files {
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
+        runnable(&path);
+    }
+}
+
+/// Linux and macOS start only what is marked as a program.
+pub fn runnable(path: &Path) {
+    #[cfg(unix)]
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _ = path;
+}
+
+/// What an archive for Linux up to 5.1 has in it, without the file that names the others.
+const ARCHIVED: [(&str, &str); 5] = [("Assets/hex/extensions/changes.json", "of 5.1"), ("share/hex-ide.svg", "a sun"), ("LICENSE", "MIT"), ("hidl", "a compiler"), ("licences/Crates.txt", "crates")];
+
+/// A Hex from an archive for Linux, in any folder.
+impl Person {
+    pub fn has_archive(&self, root: &Path) {
+        write_all(root, ARCHIVED.map(|(name, text)| (name, text.as_bytes())));
+        fs::copy(STAND_IN, root.join(ARCHIVE_PROGRAM)).unwrap();
+        fs::write(root.join("my notes.txt"), "mine").unwrap();
+        let names: Vec<_> = ARCHIVED.iter().map(|(name, _)| *name).chain([ARCHIVE_PROGRAM]).collect();
+        fs::write(root.join(ARCHIVE), names.join("\n") + "\n").unwrap();
+    }
+
+    #[track_caller]
+    pub fn archive_is_whole(&self, root: &Path) {
+        for (name, text) in ARCHIVED {
+            assert!(fs::read_to_string(root.join(name)).is_ok_and(|there| there == text), "{name} is gone or changed");
+        }
+        assert!(root.join(ARCHIVE).is_file() && fs::read(root.join(ARCHIVE_PROGRAM)).unwrap() == fs::read(STAND_IN).unwrap());
+    }
+
+    #[track_caller]
+    pub fn archive_is_gone(&self, root: &Path) {
+        for name in ARCHIVED.iter().map(|(name, _)| *name).chain([ARCHIVE_PROGRAM, ARCHIVE, "Assets", "share", "licences"]) {
+            assert!(fs::symlink_metadata(root.join(name)).is_err(), "{name} is left");
+        }
+        assert_eq!(fs::read_to_string(root.join("my notes.txt")).unwrap(), "mine");
+        assert!(self.settings().join("settings.hor").is_file() && self.recycled().is_empty(), "{:?}", self.recycled());
     }
 }
 

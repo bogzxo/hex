@@ -25,28 +25,29 @@ Actions:
   --repair           verify all files against the signed list and download missing or damaged ones
   --go-back          use the previous version from the next start on
   --uninstall        uninstall Hex. Settings and projects are kept
-  --finish           list this version in Windows and remove Hex 4, if this version has run since it was installed. Hex does this on its own
+  --finish           list this version in the system and remove the earlier Hex, if this version has run since it was installed. Hex does this on its own
   --list             list the installed version and all modules
   --set              only change the integration options that are given
   --status           print the state as one line of JSON. --third, --daily or --now also checks for an update and downloads it.
                      --started counts a start of Hex, --third checks at every third one
 
 Options:
-  --into FOLDER      installation folder
+  --into FOLDER      installation folder, on Windows and Linux
   --from SOURCE      URL, path of a signed list, or offline installer
-  --settings recycle with --uninstall, also move settings and the Time Machine to the Recycle Bin
+  --take-over FOLDER replace the Hex in this folder, which came without an installer. It is removed after the new version has run once
+  --settings recycle with --uninstall, also move settings and the Time Machine to the Recycle Bin or the trash
 
-Integration, each with its opposite, such as --desktop and --no-desktop:
-  --start-menu       Start menu shortcut (default)
-  --desktop          desktop shortcut
-  --command          hex command in the terminal (default)
-  --files            open .hor files with Hex (default)
-  --images           list Hex under Open With for images
-  --explorer         add Open in Hex to the context menu of files and folders
+Integration, each with its opposite, such as --files and --no-files:
+  --start-menu       Start menu shortcut, on Linux the application menu entry (default)
+  --desktop          desktop shortcut, on Windows
+  --command          hex and hidl commands in the terminal (default)
+  --files            open .hor files with Hex, on Windows and Linux (default)
+  --images           list Hex under Open With for images, on Windows
+  --explorer         add Open in Hex to the context menu of files and folders, on Windows
   --look             check for updates at every third start (default)
   --load             download updates in the background (default)
 
-An installed Hex 4 is replaced: it is removed after the new version has run once. Its settings are kept.
+An installed Hex 4, or one from an archive for Linux or a disk image for macOS, is replaced: it is removed after the new version has run once. Its settings are kept.
 
 Exit codes:
   0  success                        23  Hex is running
@@ -93,6 +94,7 @@ pub fn read(arguments: &[String]) -> std::result::Result<Order, String> {
             "--remove" => (order.what, order.remove) = (What::Change, several(next()?)),
             "--into" => order.into = Some(next()?.into()),
             "--from" => order.from = Some(next()?),
+            "--take-over" => order.replaces = Some(next()?.into()),
             "--after" => order.after = Some(next()?.into()),
             "--settings" => {
                 order.recycle_settings = match next()?.as_str() {
@@ -124,7 +126,7 @@ impl Talk for Lines<'_> {
     fn say(&mut self, event: Event<'_>) {
         let _ = match event {
             // A script has no use for every byte.
-            Event::Loaded { .. } => Ok(()),
+            Event::Loaded { .. } | Event::BundleDownload(_) => Ok(()),
             Event::Waits { seconds, why } => writeln!(self.0, "no connection: {why}. Retrying in {seconds} s"),
             Event::InPlace(id) => writeln!(self.0, "{id} installed"),
             Event::Gone(id) => writeln!(self.0, "{id} removed"),

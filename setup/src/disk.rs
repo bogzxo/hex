@@ -298,7 +298,29 @@ pub(crate) fn read_small(path: &Path, most: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Whether this program runs. macOS lets everybody write into one that does, so there the programs of this user are asked where they come from.
+/// The same file under another name counts as well, as on the other systems.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+pub(crate) fn runs(program: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let file = |path: &Path| fs::metadata(path).ok().map(|about| (about.dev(), about.ino()));
+    let Some(wanted) = file(program) else { return false };
+    let mut running = vec![0_i32; 8192];
+    // SAFETY: The size is that of the list in bytes, and nothing is written behind it.
+    let count = unsafe { libc::proc_listallpids(running.as_mut_ptr().cast(), (running.len() * size_of::<i32>()) as i32) };
+    running.truncate(usize::try_from(count).unwrap_or(0));
+    let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    running.into_iter().filter(|number| *number > 0).any(|number| {
+        // SAFETY: The size is that of the text, and the call gives back how much of it was written.
+        let length = unsafe { libc::proc_pidpath(number, path.as_mut_ptr().cast(), path.len() as u32) };
+        usize::try_from(length).is_ok_and(|length| length > 0 && file(Path::new(std::ffi::OsStr::from_bytes(&path[..length]))) == Some(wanted))
+    })
+}
+
 /// Whether this program runs. Windows and Linux let nobody write into one that does. A scanner looks the same for a moment.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn runs(program: &Path) -> bool {
     // Windows says 32 here. With 5 it means that this user may not write there at all.
     let busy = |error: &io::Error| error.raw_os_error() == Some(32) && cfg!(windows) || error.kind() == io::ErrorKind::ExecutableFileBusy;
