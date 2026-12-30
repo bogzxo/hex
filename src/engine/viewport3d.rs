@@ -33,7 +33,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
-use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
+use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Growths3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, has_path_geometry, show_path_geometry, show_path_meshes};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
@@ -55,7 +55,7 @@ use super::cells::parts::PartWish;
 use super::{biomes3d, blockout, clips, environment3d, grounds3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
-use super::library3d::Library3D;
+use super::library3d::{Library3D, show_growth};
 use super::markers3d::Sight;
 use super::models::News;
 use super::nature_set::Offer;
@@ -1076,10 +1076,11 @@ impl Viewport3D {
         show_path_geometry(&mut self.scene.world);
         horizon::components3d::show_buildings(&mut self.scene.world);
         let waits_for_path_models = show_path_meshes(&mut self.scene.world);
-        // The strands come from a file, which may be another one at any time.
-        if self.scene.world.query::<Hair3D>().next().is_some() {
+        // Hair and growth need assets before the scene is drawn.
+        if self.scene.world.resources.contains::<Growths3D>() || self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
         }
+        show_growth(&mut self.scene.world, frame);
         self.navigation.present(&mut self.scene.world, game.is_none());
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
@@ -4475,6 +4476,58 @@ mod tests {
         assert_eq!(grown(&mut view), 33 * 33, "opened again");
         view.document = Some(read("Meadow.scene.hor", &land));
         assert_eq!(grown(&mut view), 33 * 33, "opened for the first time");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_view_draws_growth_painted_on_an_imported_model() {
+        use horizon::components3d::GrowthFile3D;
+        use horizon::surface::{Brush as SurfaceBrush, Cells, Paint as SurfacePaint, Patch};
+
+        let root = std::env::temp_dir().join(format!("hex-growth-wall-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let points = [Vec3::new(-2.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.0)];
+        let mesh: Vec<_> = points.iter().flat_map(|p| p.to_array()).flat_map(f32::to_le_bytes).collect();
+        std::fs::write(root.join("wall.bin"), &mesh).unwrap();
+        std::fs::write(root.join("wall.gltf"), r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":36,"uri":"wall.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-2,0,0],"max":[2,4,0]}]}"#).unwrap();
+
+        let at = Vec3::new(0.05, 1.05, 0.0);
+        let cells = Cells::new(&points, &[[0, 1, 2]], 0.125);
+        let mut moss = SurfacePaint::default();
+        let brush = SurfaceBrush { radius: 0.6, strength: 1.0, ..SurfaceBrush::default() };
+        assert!(moss.dab(&cells.reach(at, Vec3::Z, brush.radius), &brush, &mut Patch::default()));
+        let paint = GrowthFile3D { size: cells.size(), kinds: BTreeMap::from([("moss".into(), Arc::new(moss))]) };
+        std::fs::write(root.join("wall.growth"), paint.bytes()).unwrap();
+
+        let source = r#"scene 3d
+entity Wall {
+    Mesh3D wall { asset: "wall.gltf" },
+    Growth3D moss { amount: 0, painted: "wall.growth#moss" },
+}
+"#;
+        let mut view = view();
+        view.document = Some(Document::parse("Wall.scene.hor".into(), source.into()).unwrap());
+        open_3d(&mut view, &root);
+        view.view_area.set(BOUNDS);
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+            view.draw_3d(None, &mut frame);
+            let picture = frame.world3d.expect("the edited scene is drawn");
+            let moss = picture.growths.iter().flat_map(|set| set.kinds.iter().map(move |kind| (set.size, kind)));
+            if moss.into_iter().any(|(size, kind)| kind.cover.at(at, size) > 0.9) {
+                break;
+            }
+            assert!(frame.wake_after.is_some(), "growth still needs a frame");
+            assert!(Instant::now() < until, "the painted growth never reached the editor picture");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert_eq!(std::fs::read(root.join("wall.bin")).unwrap(), mesh);
+        drop(view);
         let _ = std::fs::remove_dir_all(&root);
     }
 

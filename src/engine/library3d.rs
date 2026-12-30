@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use horizon::Frame;
 use horizon::assets3d::CookService;
+use horizon::components3d::{Growths3D, LookFiles3D};
 use horizon::core::diagnostics::SlowRender;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::OwnLayer;
 use horizon::scene::World;
-use horizon::scene_view::{SceneView, Steering};
+use horizon::scene_view::{LOADING, SceneView, Steering, wake};
 use horizon::scene3d::Meshes3D;
 
 use super::ahead::Ahead;
@@ -31,6 +33,20 @@ pub(super) struct Library3D {
     pub scattered: OwnLayer,
     /// What is cooked before a scene needs it.
     pub ahead: Ahead,
+}
+
+/// Brings growth in a viewport up to date with its cooked models before extraction.
+pub(super) fn show_growth(world: &mut World, frame: &mut Frame) {
+    if !world.resources.contains::<Growths3D>() {
+        return;
+    }
+    if Growths3D::grow(world) {
+        wake(frame, 0.0);
+    } else if world.resources.get::<Growths3D>().is_some_and(Growths3D::is_growing)
+        || world.resources.get::<LookFiles3D>().is_some_and(LookFiles3D::awaits_growth)
+    {
+        wake(frame, LOADING);
+    }
 }
 
 /// Holds the models of the open project for everything in one window that shows them. Empty until something does.
