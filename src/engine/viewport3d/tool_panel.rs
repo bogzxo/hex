@@ -21,6 +21,8 @@ pub(in super::super) enum Part {
     Pick(u8, u8),
     Press(u8),
     Row(u8, usize),
+    RowMenu(u8, usize),
+    List(u8),
     /// The line with the name, which the panel is moved by, and the arrow in it.
     Grip,
     Fold,
@@ -60,6 +62,7 @@ pub(super) enum Line {
     Section(&'static str),
     Switch(u8, &'static str, bool, &'static str),
     Choice(u8, usize, String, bool, &'static str),
+    Choices { which: u8, first: usize, total: usize, rows: Vec<(String, bool)> },
     /// A name and what is chosen for it, which opens a list.
     Menu(u8, &'static str, String, &'static str),
     /// A model or prefab with a slider, and what it says at the end. Under the pointer that is a cross, which the second number is for.
@@ -120,6 +123,7 @@ pub(super) fn paint(
             Line::Pick(..) | Line::Menu(..) => height::BUTTON + space::INNER,
             Line::Switch(..) | Line::Choice(..) | Line::NamedPick(..) | Line::Number(..) | Line::NumberAction { .. } => height::BUTTON,
             Line::Readout(..) => NOTE_LINE + space::INNER,
+            Line::Choices { rows, .. } => rows.len() as f32 * height::BUTTON,
             Line::Swatches(..) => tool_rows::SWATCH_ROW,
             Line::Section("") => space::INNER,
             Line::Section(_) => height::BADGE + space::INNER,
@@ -286,6 +290,22 @@ pub(super) fn paint(
                     chosen_in(ctx, area, words, label, *chosen, over(area));
                     hit(area, Part::Row(*which, *index), says);
                 }
+                Line::Choices { which, first, total, rows } => {
+                    let scrolls = *total > rows.len();
+                    let wide = row.width - if scrolls { space::INNER } else { 0.0 };
+                    hit(row, Part::List(*which), "Saved cuts");
+                    for (at, (label, chosen)) in rows.iter().enumerate() {
+                        let high = height::BUTTON - space::HAIR;
+                        let area = Rect::new(row.x, row.y + at as f32 * height::BUTTON, wide, high);
+                        let more = Rect::new(area.right() - high, area.y, high, high);
+                        let words = Rect::new(area.x + space::INNER, area.y, more.x - area.x - space::INNER, high);
+                        chosen_in(ctx, area, words, label, *chosen, over(area));
+                        tool_rows::more_button(ctx, more, over(more));
+                        hit(Rect { width: more.x - area.x, ..area }, Part::Row(*which, first + at), label);
+                        hit(more, Part::RowMenu(*which, first + at), "More Actions");
+                    }
+                    tool_rows::scroll_thumb(ctx, row, *total as f32 * height::BUTTON, *first as f32 * height::BUTTON);
+                }
                 Line::Switch(which, name, is_on, says) => {
                     parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.ink());
                     parts::switch(ctx.canvas, t, row, Some(*is_on), over(row));
@@ -297,10 +317,7 @@ pub(super) fn paint(
                         parts::word(ctx.canvas, ctx.font, area, line, text::SMALL, t.warning());
                     }
                 }
-                Line::Readout(label, value) => {
-                    parts::word(ctx.canvas, ctx.font, row, label, text::SMALL, t.quiet());
-                    parts::word_at_end(ctx.canvas, ctx.font, row, value, text::SMALL, t.ink());
-                }
+                Line::Readout(label, value) => tool_rows::readout(ctx, row, label, value),
                 Line::Progress(said) => tool_rows::progress_label(ctx, row, said),
                 Line::Buttons(all) | Line::Actions(all, _) | Line::Footer(all, _) => {
                     let wide = (row.width - space::INNER * (all.len() - 1) as f32) / all.len() as f32;

@@ -25,7 +25,7 @@ pub(super) mod surface;
 pub(super) mod tool_panel;
 mod tool_lines;
 mod wayside;
-pub(super) use breaking::{CutTrashResult, region::RENAME as RENAME_CUT};
+pub(super) use breaking::{CutTrashResult, region::SAVED_FIRST as CUT_ROWS};
 pub(super) use saved_views::{SelectionSet, SetMenu, ViewMenu};
 
 use std::cell::RefCell;
@@ -3167,6 +3167,12 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
                 let free = self.view3d.get_mut().as_ref().is_some_and(|view| !view.stage.is_held());
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::RowMenu(CUT_ROWS, _))))) = (free, open, p.button, &hit) {
+                    ctx.open_context_menu(p.position);
+                    ctx.focus();
+                    ctx.consume();
+                    return true;
+                }
                 if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Slide(which))))) = (free, open, p.button, &hit) {
                     self.slide_tool(*which, p.position.x);
                     if let Some(view) = self.view3d.get_mut() {
@@ -3428,7 +3434,14 @@ impl EngineWorkspaceView {
                 } else {
                     scroll.pixels(area.size()).y
                 };
-                if let Some(view) = self.view3d.get_mut() {
+                let rows = if scroll.unit == horizon_input::ScrollUnit::Lines {
+                    -scroll.delta.y
+                } else {
+                    -delta / horizon_ui::look::height::BUTTON
+                };
+                if !open && self.cut_list_at(event.mouse) && self.scroll_cut_list(rows) {
+                    ctx.focus();
+                } else if let Some(view) = self.view3d.get_mut() {
                     view.tool_stands.scroll_at(event.mouse, delta);
                 }
                 ctx.consume();
@@ -3442,6 +3455,12 @@ impl EngineWorkspaceView {
                 }
                 let scene = &view.scene;
                 view.stage.event_in(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing
+            }
+            InputEvent::Key { key, down: true, .. } if !open && self.cut_list_key(*key, event.modifiers) =>
+            {
+                ctx.consume();
+                ctx.redraw();
+                true
             }
             InputEvent::Key { key, down: true, .. }
                 if let Some((hold @ (Hold::Plan | Hold::ShapeEdit), at)) = self.view3d.get_mut().as_ref().and_then(|view| view.hold)

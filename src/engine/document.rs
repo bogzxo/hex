@@ -2614,6 +2614,15 @@ impl Document {
         self.patch(vec![(here.name_range.clone(), entity_label(name))], true)
     }
 
+    pub(super) fn copy_component(&mut self, entity: usize, at: usize, name: &str) -> Result<(), String> {
+        let part = self.entities[entity].components.get(at).ok_or("This component is no longer available.")?;
+        let mut copy = self.source[part.range.clone()].to_owned();
+        let start = part.name_range.start - part.range.start;
+        let end = part.name_range.end - part.range.start;
+        copy.replace_range(start..end, &entity_label(name));
+        self.add_parts(entity, &[copy])
+    }
+
     /// Adds components that are written already as a scene has them, all of them as one edit.
     pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
         self.as_one_edit(|document| document.preview_parts(index, parts))

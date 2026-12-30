@@ -15,7 +15,8 @@ use horizon::render3d::nanite::CollisionMesh;
 use horizon::scene::{ComponentId, EntityId};
 use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
-use horizon_ui::{Cursor, Theme};
+use horizon_input::{Key, Modifiers};
+use horizon_ui::{ContextMenuEntry, Cursor, Theme};
 use horizon_ui::overlay::{Form, Handle, HandleForm, Knob, Shape};
 
 use super::super::super::cutting::{self, CUT};
@@ -40,17 +41,13 @@ const THICKNESS: u8 = 88;
 const CHUNKS: u8 = 89;
 const SEED: u8 = 90;
 pub(super) const ADD: u8 = 91;
-pub(super) const REMOVE: u8 = 92;
 const NEW: u8 = 93;
-const PREVIOUS: u8 = 94;
-const NEXT: u8 = 95;
 const STATUS: u8 = 96;
-pub(super) const SAVED_FIRST: u8 = 97;
+pub(in crate::engine) const SAVED_FIRST: u8 = 97;
 const SAVED_ROWS: usize = 3;
 const SUPPORT_WIDTH: u8 = 100;
 pub(super) const APPLY_ALL: u8 = 101;
 const ADVANCED: u8 = 108;
-pub(in crate::engine) const RENAME: u8 = 109;
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -102,7 +99,9 @@ pub(super) struct Regions {
     triangles: Vec<[Vec3; 3]>,
     saved: Vec<(String, Cut3D)>,
     selected: Option<String>,
-    page: usize,
+    first: usize,
+    list_focused: bool,
+    wheel: f32,
     pub(super) writing: bool,
     error: Option<String>,
     bake: Option<BakeState>,
@@ -141,17 +140,17 @@ impl Regions {
             self.bake = None;
             self.not_applied = false;
         }
-        self.page = self.page.min(self.saved.len().saturating_sub(1) / SAVED_ROWS);
-        if let Some(name) = &self.selected {
-            match self.saved.iter().find(|(known, _)| name == known) {
-                Some((_, cut)) if previous.as_ref() != Some(cut) => {
-                    self.draft = cut.clone();
-                    self.placed = true;
-                    self.picking = false;
-                }
-                Some(_) => {}
-                None => self.fresh(),
+        self.first = self.first.min(self.last_first());
+        if let Some(at) = self.selected_row() {
+            let cut = &self.saved[at].1;
+            if previous.as_ref() != Some(cut) {
+                self.draft = cut.clone();
+                self.placed = true;
+                self.picking = false;
+                self.reveal(at);
             }
+        } else if self.selected.is_some() {
+            self.fresh();
         }
     }
 
@@ -256,6 +255,19 @@ impl Regions {
         self.error = None;
     }
 
+    fn selected_row(&self) -> Option<usize> {
+        let name = self.selected.as_ref()?;
+        self.saved.iter().position(|(saved, _)| saved == name)
+    }
+
+    fn last_first(&self) -> usize {
+        self.saved.len().saturating_sub(SAVED_ROWS)
+    }
+
+    fn reveal(&mut self, index: usize) {
+        self.first = self.first.clamp(index.saturating_sub(SAVED_ROWS - 1), index).min(self.last_first());
+    }
+
     fn select(&mut self, index: usize) {
         if let Some((name, cut)) = self.saved.get(index) {
             self.selected = Some(name.clone());
@@ -263,7 +275,16 @@ impl Regions {
             self.placed = true;
             self.picking = false;
             self.error = None;
+            self.sizing = None;
+            self.reveal(index);
         }
+    }
+
+    fn scroll(&mut self, rows: f32) {
+        self.wheel += rows;
+        let steps = self.wheel.trunc() as isize;
+        self.wheel = self.wheel.fract();
+        self.first = self.first.saturating_add_signed(steps).min(self.last_first());
     }
 
     pub(super) fn set_interior(&mut self, name: &str) {
@@ -305,26 +326,17 @@ impl Regions {
         lines.push(Line::NumberAction { which: SEED, name: "Seed", value: cut.seed.to_string(), action: SEED, label: "Reseed" });
         if !self.saved.is_empty() {
             lines.push(Line::Section("Cuts"));
-            for (row, (name, cut)) in self.saved.iter().skip(self.page * SAVED_ROWS).take(SAVED_ROWS).enumerate() {
+            let rows = self.saved.iter().enumerate().skip(self.first).take(SAVED_ROWS).map(|(index, (name, cut))| {
                 let result = if cut.removed == CutRemoved3D::Rubble {
                     format!("{} chunks", cut.chunks)
                 } else {
                     "Vanish".to_owned()
                 };
-                let index = self.page * SAVED_ROWS + row;
                 let label = cut_label(name, index);
                 let shape = SHAPES.iter().position(|shape| *shape == cut.shape).unwrap_or(0);
-                lines.push(Line::Choice(SAVED_FIRST, index, format!("{label}, {}  \u{b7}  {result}", SHAPE_NAMES[shape]), self.selected.as_ref() == Some(name), "Edit this cut"));
-            }
-        }
-        if self.selected.is_some() {
-            lines.push(Line::Actions(vec![(RENAME, "Rename Cut".into(), "Change the name of the selected cut")], None));
-        }
-        if self.saved.len() > SAVED_ROWS {
-            lines.push(Line::Actions(vec![
-                (PREVIOUS, "Previous".to_owned(), "Show the previous cuts"),
-                (NEXT, "Next".to_owned(), "Show the next cuts"),
-            ], None));
+                (format!("{label}, {}  \u{b7}  {result}", SHAPE_NAMES[shape]), self.selected.as_ref() == Some(name))
+            }).collect();
+            lines.push(Line::Choices { which: SAVED_FIRST, first: self.first, total: self.saved.len(), rows });
         }
         lines.push(Line::Switch(PLACE, if cut.shape == RegionShape::Stroke { "Draw Stroke" } else { "Place Region" }, self.picking, "Place the cut in the viewport"));
         lines.push(Line::Add(ADVANCED, if self.advanced { "Hide Advanced" } else { "Advanced" }, "Thickness and support settings"));
@@ -342,7 +354,6 @@ impl Regions {
         self.unused.lines(&mut lines);
         let mut buttons = Vec::new();
         if self.selected.is_some() {
-            buttons.push((REMOVE, "Remove Cut".into(), "Remove this cut and apply the others"));
             buttons.push((NEW, "New".into(), "Start another region"));
         }
         let primary = if self.placed {
@@ -556,6 +567,127 @@ fn cut_label(name: &str, index: usize) -> String {
 }
 
 impl EngineWorkspaceView {
+    fn cut_list_mut(&mut self) -> Option<&mut Regions> {
+        let view = self.view3d.get_mut().as_mut()?;
+        if view.tool_stands.is_folded {
+            return None;
+        }
+        let state = &mut view.breaking.as_mut()?.region;
+        (state.active && !state.writing && !state.unused.reviewing()).then_some(state)
+    }
+
+    pub(in crate::engine) fn focus_cut_list(&mut self, focused: bool) {
+        if let Some(state) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()).map(|open| &mut open.region) {
+            state.list_focused = focused;
+        }
+    }
+
+    pub(in crate::engine) fn scroll_cut_list(&mut self, rows: f32) -> bool {
+        let Some(state) = self.cut_list_mut() else { return false };
+        if rows == 0.0 || (rows < 0.0 && state.first == 0) || (rows > 0.0 && state.first == state.last_first()) {
+            state.wheel = 0.0;
+            return false;
+        }
+        state.list_focused = true;
+        state.scroll(rows);
+        true
+    }
+
+    fn step_cut_list(&mut self, down: bool) {
+        let Some(state) = self.cut_list_mut().filter(|state| !state.saved.is_empty()) else { return };
+        let selected = state.selected_row();
+        let at = selected.map_or(state.first, |at| {
+            if down { (at + 1).min(state.saved.len() - 1) } else { at.saturating_sub(1) }
+        });
+        if selected != Some(at) {
+            state.select(at);
+        }
+    }
+
+    pub(in crate::engine) fn cut_list_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        let focused = self.view3d.get_mut().as_ref().and_then(|view| view.breaking.as_ref())
+            .is_some_and(|open| open.region.active && open.region.list_focused);
+        if !focused {
+            return false;
+        }
+        let primary = modifiers.primary();
+        let unmodified = !primary && !modifiers.alt && !modifiers.shift;
+        let action = match key {
+            Key::Up | Key::Down if unmodified => {
+                self.step_cut_list(key == Key::Down);
+                return true;
+            }
+            Key::F2 if unmodified => "rename",
+            Key::D if primary && !modifiers.alt && !modifiers.shift => "duplicate",
+            Key::Delete if unmodified => "delete",
+            Key::F2 | Key::Delete => return true,
+            _ => return false,
+        };
+        if let Some(name) = self.cut_list_mut().and_then(|state| state.selected.clone()) {
+            self.act_on_named_cut(action, &name);
+        }
+        true
+    }
+
+    pub(in crate::engine) fn cut_row_menu(&self, row: usize) -> Vec<ContextMenuEntry> {
+        let view = self.view3d.borrow();
+        let Some(state) = view.as_ref().and_then(|view| view.breaking.as_ref()).map(|open| &open.region)
+            .filter(|state| state.active && !state.writing) else { return Vec::new() };
+        let Some((name, _)) = state.saved.get(row) else { return Vec::new() };
+        let menu = |action, label, shortcut| ContextMenuEntry::new(format!("cut-row-{action}:{name}"), label).with_shortcut(shortcut);
+        vec![
+            menu("rename", "Rename", "F2"),
+            menu("duplicate", "Duplicate", if cfg!(target_os = "macos") { "Cmd+D" } else { "Ctrl+D" }),
+            menu("delete", "Delete", "Delete").with_danger(true),
+        ]
+    }
+
+    pub(in crate::engine) fn act_on_cut_row(&mut self, id: &str) -> bool {
+        let Some((action, name)) = id.strip_prefix("cut-row-").and_then(|id| id.split_once(':')) else { return false };
+        self.act_on_named_cut(action, name)
+    }
+
+    fn act_on_named_cut(&mut self, action: &str, name: &str) -> bool {
+        let Some(state) = self.cut_list_mut() else { return true };
+        let Some(row) = state.saved.iter().position(|(saved, _)| saved == name) else { return true };
+        state.list_focused = true;
+        match action {
+            "rename" | "delete" => {
+                if state.selected_row() != Some(row) {
+                    state.select(row);
+                }
+                if action == "rename" {
+                    state.reveal(row);
+                    self.begin_edit(super::super::super::Edit::CutName(row), cut_label(name, row));
+                } else {
+                    self.apply_region(Edit::Remove);
+                }
+            }
+            "duplicate" => {
+                let base = format!("{} Copy", cut_label(name, row));
+                let result = self.copy_cut(name, &base);
+                self.result(result);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn copy_cut(&mut self, name: &str, base: &str) -> Result<(), String> {
+        let index = self.break_now().ok_or("This cut is no longer open.")?;
+        let document = self.document.as_mut().ok_or("The scene isn't open.")?;
+        let at = document.entities[index].components.iter().position(|part| part.kind == CUT && part.name == name)
+            .ok_or("This cut is no longer available.")?;
+        let copy = std::iter::once(base.to_owned()).chain((2usize..).map(|number| format!("{base} {number}")))
+            .find(|name| !document.part_name_taken(index, name)).expect("a scene uses only finitely many cut names");
+        document.copy_component(index, at, &copy)?;
+        if let Some(state) = self.cut_list_mut() {
+            state.selected = Some(copy);
+        }
+        self.follow_break(0.0);
+        Ok(())
+    }
+
     pub(in crate::engine) fn type_cut_name(&mut self, name: &str) -> Result<(), String> {
         let index = self.break_now().ok_or("This cut is no longer open.")?;
         let state = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut())
@@ -650,29 +782,20 @@ impl EngineWorkspaceView {
             Part::Press(INTERIOR) => self.offer(super::Offers::Interiors),
             Part::Press(SEED) => state.draft.seed = state.draft.seed.wrapping_add(1),
             Part::Press(ADVANCED) => state.advanced = !state.advanced,
-            Part::Press(RENAME) => {
-                if let Some((index, (name, _))) = state.saved.iter().enumerate().find(|(_, (name, _))| Some(name) == state.selected.as_ref()) {
-                    let label = cut_label(name, index);
-                    self.begin_edit(super::super::super::Edit::CutName, label);
-                }
-            }
             Part::Number(which) => {
                 if let Some(value) = state.number(which) {
                     self.begin_edit(super::super::super::Edit::ToolNumber(which), value);
                 }
             }
-            Part::Row(SAVED_FIRST, index) => state.select(index),
-            Part::Press(PREVIOUS) => state.page = state.page.saturating_sub(1),
-            Part::Press(NEXT) => state.page = (state.page + 1).min(state.saved.len().saturating_sub(1) / SAVED_ROWS),
-            Part::Press(row) if (SAVED_FIRST..SAVED_FIRST + SAVED_ROWS as u8).contains(&row) => {
-                state.select(state.page * SAVED_ROWS + usize::from(row - SAVED_FIRST))
+            Part::Row(SAVED_FIRST, index) => {
+                state.list_focused = true;
+                state.select(index);
             }
             Part::Press(NEW) => {
                 state.fresh();
                 state.picking = true;
             }
             Part::Press(ADD) if state.placed => self.apply_region(Edit::Draft),
-            Part::Press(REMOVE) if state.selected.is_some() => self.apply_region(Edit::Remove),
             Part::Press(APPLY_ALL) => self.apply_region(Edit::ApplyAll),
             _ => {}
         }
@@ -943,6 +1066,9 @@ pub(super) fn bake_state(open: &Breaking) -> Option<BakeState> {
 
 #[cfg(test)]
 mod panel_tests {
+    use horizon_input::{InputEvent, Key, Scroll};
+    use horizon_ui::Widget;
+
     use crate::engine::script_saved_tests::Shown;
     use crate::engine::viewport3d::Chip;
     use crate::engine::Hit;
@@ -1016,7 +1142,35 @@ entity Wall {
         shown.look();
         shown.view_mut().begin_region();
         shown.look();
-        shown.view_mut().press_region(Part::Row(SAVED_FIRST, 0));
+        let row = |at| move |hit: &Hit| *hit == Hit::View3D(Chip::Tool(Part::Row(SAVED_FIRST, at)));
+        let first = shown.area(row(0)).center();
+        shown.click(first);
+        for _ in 0..3 {
+            shown.send(InputEvent::key(Key::Down, true));
+            shown.send(InputEvent::key(Key::Down, false));
+        }
+        let fourth = shown.area(row(3)).center();
+        shown.view_mut().type_cut_number(SIZE_X, "1.2").unwrap();
+        shown.send(InputEvent::moved(fourth));
+        shown.send(InputEvent::Scroll(Scroll::lines(Vec2::Y)));
+        shown.area(row(0));
+        let selected = |shown: &Shown| {
+            shown.view().view3d.borrow().as_ref().unwrap().breaking.as_ref().unwrap().region.selected.clone()
+        };
+        assert_eq!(selected(&shown).as_deref(), Some("fourth"));
+        assert_eq!(shown.view().view3d.borrow().as_ref().unwrap().breaking.as_ref().unwrap().region.draft.size.x, 1.2);
+        assert!(!shown.view().hits.borrow().iter().any(|region| row(3)(&region.hit)));
+        shown.send(InputEvent::key(Key::F2, true));
+        let view = shown.view();
+        let edit = view.edit.as_ref().unwrap();
+        assert!(matches!(edit.kind, super::super::super::super::Edit::CutName(3)));
+        assert_eq!(view.edit_spot(edit, &view.hits.borrow()), Some(shown.area(row(3))));
+        shown.send(InputEvent::key(Key::Escape, true));
+        shown.send(InputEvent::key(Key::Up, true));
+        assert_eq!(selected(&shown).as_deref(), Some("third"));
+        shown.send(InputEvent::key(Key::Down, true));
+        shown.area(row(3));
+        assert_eq!(selected(&shown).as_deref(), Some("fourth"));
         shown.view_mut().press_region(Part::Press(ADVANCED));
         shown.frame();
 
@@ -1028,9 +1182,47 @@ entity Wall {
             if let Hit::View3D(Chip::Tool(part)) = region.hit {
                 assert!(region.area.x >= viewport.x && region.area.y >= viewport.y);
                 assert!(region.area.right() <= viewport.right() && region.area.bottom() <= viewport.bottom());
-                main += usize::from(part == Part::Press(ADD) || part == Part::Press(REMOVE));
+                main += usize::from(part == Part::Press(ADD) || part == Part::Press(NEW));
             }
         }
         assert_eq!(main, 2);
+    }
+
+    #[test]
+    fn each_cut_menu_names_its_row_and_copies_authored_fields() {
+        let source = r#"scene 3d
+entity Wall {
+    PrototypeBlock3D wall {},
+    Cut3D first {},
+    Cut3D second { enabled: false, seed: 19 },
+    Cut3D third {},
+    Cut3D fourth {},
+    entity "second Copy" {},
+}
+"#;
+        let mut shown = Shown::new(source);
+        shown.look();
+        shown.view_mut().begin_region();
+        shown.look();
+        let more = shown.area(|hit| *hit == Hit::View3D(Chip::Tool(Part::RowMenu(SAVED_FIRST, 1))));
+        let view = shown.view();
+        let menu = Widget::context_menu_at(view, Shown::BOUNDS, more.center());
+        assert_eq!(menu.iter().map(|entry| entry.label.as_str()).collect::<Vec<_>>(), ["Rename", "Duplicate", "Delete"]);
+        assert!(shown.view_mut().act_on_cut_row(&menu[0].id));
+        assert!(matches!(shown.view().edit.as_ref().map(|edit| &edit.kind), Some(super::super::super::super::Edit::CutName(1))));
+        shown.send(InputEvent::key(Key::Escape, true));
+        let primary = if cfg!(target_os = "macos") { Key::SuperLeft } else { Key::ControlLeft };
+        shown.send(InputEvent::key(primary, true));
+        shown.send(InputEvent::key(Key::D, true));
+        shown.send(InputEvent::key(Key::D, false));
+        shown.send(InputEvent::key(primary, false));
+        shown.look();
+        let view = shown.view();
+        let scene = view.document.as_ref().unwrap();
+        assert!(scene.source.contains(r#"Cut3D "second Copy 2" { enabled: false, seed: 19 }"#));
+        let viewport = view.view3d.borrow();
+        let state = &viewport.as_ref().unwrap().breaking.as_ref().unwrap().region;
+        assert_eq!(state.selected.as_deref(), Some("second Copy 2"));
+        assert!((state.first..state.first + SAVED_ROWS).contains(&state.selected_row().unwrap()));
     }
 }
