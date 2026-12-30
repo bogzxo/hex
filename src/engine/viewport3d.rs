@@ -4457,6 +4457,7 @@ mod tests {
         let mut view = view();
         for (_, hit) in view.block_menu() {
             let Hit::Create(Some(name)) = hit else { continue };
+            if name == KIT_ENTRY { continue; }
             if name.starts_with("Tube: ") {
                 view.select(None);
             }
@@ -4466,8 +4467,9 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        // Of the weathers only the first is made, a scene has one. The last that came were the three tubes.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 36);
+        // A scene has one weather. The floor plan adds one house.
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 37);
+        assert!(document.entities.iter().any(|node| node.component("FloorPlan3D").is_some()));
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.
