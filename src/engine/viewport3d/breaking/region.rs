@@ -182,10 +182,6 @@ impl Regions {
         if let Some(why) = &self.error {
             lines.push(Line::Note(why.clone()));
         }
-        if self.writing {
-            lines.push(Line::Said(STATUS, "Applying cuts… Press Esc to stop.".to_owned(), ""));
-            return lines;
-        }
         let cut = &self.draft;
         let shape = SHAPES.iter().position(|known| *known == cut.shape).unwrap_or(0);
         lines.push(Line::Pick(SHAPE, &SHAPE_NAMES, shape, "Region shape"));
@@ -294,6 +290,9 @@ impl Regions {
         }
         if matches!(self.bake, Some(BakeState::Outdated | BakeState::Missing)) {
             lines.push(Line::Buttons(vec![(APPLY_ALL, "Apply Cuts".to_owned(), "Bake all enabled cuts")]));
+        }
+        if self.writing {
+            lines.push(Line::Said(STATUS, "Applying cuts… Press Esc to stop.".to_owned(), ""));
         }
         lines
     }
@@ -462,22 +461,27 @@ impl EngineWorkspaceView {
         let Some(place) = view.scene.world.world_matrix(id).filter(|place| place.matrix3.determinant().abs() > 1e-8) else {
             return true;
         };
-        let triangles = region.triangles.is_empty().then(|| view.triangles(id, Vec3::ZERO));
+        let mesh = view.scene.world.get::<Mesh3D>(id).and_then(|mesh| view.library.models.borrow().mesh(mesh.asset.as_str()));
+        let triangles = (mesh.is_none() && region.triangles.is_empty()).then(|| view.triangles(id, Vec3::ZERO));
         let Some(open) = &mut view.breaking else { return true };
         let state = &mut open.region;
         if let Some(triangles) = triangles {
             state.triangles = triangles;
         }
         let (from, along) = view.stage.ray(point, area);
-        let Some(away) = state
-            .triangles
-            .iter()
-            .filter_map(|triangle| meets(from, along, triangle))
-            .min_by(f32::total_cmp)
-        else {
-            return true;
+        let local = place.inverse();
+        let local_from = local.transform_point3(from);
+        let local_along = local.transform_vector3(along);
+        let away = if let Some(mesh) = mesh {
+            mesh.indices.iter().filter_map(|face| {
+                let triangle = face.map(|point| Vec3::from(mesh.positions[point as usize]));
+                meets(local_from, local_along, &triangle)
+            }).min_by(f32::total_cmp)
+        } else {
+            state.triangles.iter().filter_map(|triangle| meets(from, along, triangle)).min_by(f32::total_cmp)
         };
-        let at = place.inverse().transform_point3(from + along * away);
+        let Some(away) = away else { return true };
+        let at = local_from + local_along * away;
         if state.draft.shape == RegionShape::Stroke {
             if !state.stroke_started {
                 state.draft.points.clear();

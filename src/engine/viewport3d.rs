@@ -1608,7 +1608,10 @@ impl EngineWorkspaceView {
                 let file = root.join(file.to_string_lossy().split('#').next().unwrap_or_default());
                 super::thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
             };
-            let busy = view.shape_writing && matches!(lines.first(), Some(tool_panel::Line::Title("Edit Shape")));
+            let title = lines.first();
+            let busy = self.saves.shape_save.is_some() && matches!(title, Some(tool_panel::Line::Title("Edit Shape")))
+                || matches!(title, Some(tool_panel::Line::Title("Break")))
+                    && view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_writing);
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), busy, &picture, hits);
             view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {

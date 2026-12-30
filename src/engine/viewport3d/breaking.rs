@@ -316,6 +316,10 @@ impl Breaking {
     }
 
     /// What is anchored, the center of the cuts and where it is hit, for an entity that stands at `place`.
+    pub(super) fn region_is_writing(&self) -> bool {
+        self.region.active && self.region.writing
+    }
+
     pub(super) fn places_region(&self) -> bool {
         self.region.wants_placement()
     }
