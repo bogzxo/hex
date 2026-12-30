@@ -49,7 +49,7 @@ const GROUPS: [Group; 14] = [
         ("maps.occlusion", "Occlusion"),
         ("maps.height", "Height"),
         ("normal_strength", "Normal Scale"),
-        ("occlusion", "Occlusion Strength"),
+        ("occlusion", "AO Strength"),
         ("uv_scale", "UV Scale"),
     ]),
     group("group fabric", "Fabric", false, &[

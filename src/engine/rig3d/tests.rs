@@ -1045,6 +1045,20 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
 }
 
 #[test]
+fn the_character_controls_are_centered_in_their_bars() {
+    let folder = Folder::new("centered-bars");
+    let (mut tab, _) = tab(&folder);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let room = tab.room(WINDOW);
+    for (button, bar) in [(Want::Save, room.bar), (Want::Play, room.motion)] {
+        let difference = tab.desk.button(button).y - bar.center().y;
+        assert!(difference.abs() <= 1.0, "{button:?} is {difference:.1} px from the center");
+    }
+}
+
+#[test]
 fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     let folder = Folder::new("outfit");
     let coat = "let garment = {\n  slot: \"outer\",\n  model: \"models/coat.glb\",\n};\n";
