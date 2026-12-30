@@ -2223,7 +2223,7 @@ mod tests {
 
     #[test]
     fn a_wearers_groom_waits_for_unsaved_hair_and_the_other_file_in_undo() {
-        let (folder, mut page, ..) = page("wearer");
+        let (folder, mut page, ..) = small_page("wearer");
         let old = folder.0.join(GROOM);
         let new = "models/other.groom";
         std::fs::copy(&old, folder.0.join(new)).unwrap();
@@ -2249,7 +2249,7 @@ mod tests {
 
     #[test]
     fn a_groom_notice_during_an_open_is_checked_again() {
-        let (folder, mut page, ..) = page("changed-while-reading");
+        let (folder, mut page, ..) = small_page("changed-while-reading");
         let path = folder.0.join(GROOM);
         let mut newer = Groom::read(&std::fs::read(&path).unwrap()).unwrap();
         let disk = fingerprint(&page.root, &page.file).unwrap();
