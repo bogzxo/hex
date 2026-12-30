@@ -75,6 +75,7 @@ Changes in Hex, by version.
 - **Terrain:** landforms, ramps, terraces and erosion as brushes or for the whole terrain, height maps with 16 bits in PNG and RAW files, openings, and layers by slope and height.
 - **Biomes:** the panel names the models that the project lacks. Copy Models to Project adds those of the module Forest Sample, all under CC0 1.0.
 - **Save as Prefab** links the original entity to the new prefab.
+- **Step** runs one tick immediately. Before, it took two seconds, and Continue within that time left the game paused.
 - **Agents** have all of these tools. All changes of one request are one undo step.
 - **Inspector:** `loading` sets whether an entity is loaded always or near the camera. For `auto`, the line below names the reason, for example the script that uses the entity. Select it to open that line.
 - **Areas:** the component `Area3D` adds another scene file to the open scene. The button Open Area in the Inspector opens that file on its own.

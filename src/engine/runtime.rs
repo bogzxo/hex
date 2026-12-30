@@ -213,7 +213,6 @@ pub(crate) struct Runtime {
     connected: bool,
     refresh: Instant,
     checkpoints: VecDeque<Value>,
-    pending_step: Option<(i64, Instant)>,
     request: i64,
     /// Whether the line heat is on screen. A game counts lines while it is asked for them, and runs its
     /// scripts as compiled code while it is not.
@@ -271,7 +270,6 @@ impl Runtime {
             connected: false,
             refresh: Instant::now(),
             checkpoints: VecDeque::new(),
-            pending_step: None,
             request: 0,
             shows_heat: false,
             shows_drawings: true,
@@ -563,23 +561,14 @@ impl Runtime {
             self.heat_due = Instant::now();
             return self.travel("step", Value::Null, Ask::User);
         }
-        if self.pending_step.is_some() {
-            return true;
-        }
+        // The step goes out right behind the question for the state before it, and the game takes both in this order. A game with a
+        // history of its own answers no such question, and a step that waited for the answer came after what was asked for next.
         self.request += 1;
-        let request = self.request;
-        if self.send(&BridgeMessage::CaptureStateSnapshot {
-            request_id: Some(request),
-        }) {
-            self.pending_step = Some((request, Instant::now()));
-            true
-        } else {
-            false
-        }
+        self.send(&BridgeMessage::CaptureStateSnapshot { request_id: Some(self.request) }) && self.control(BridgeControlAction::Step)
     }
 
     pub fn back(&mut self) -> bool {
-        if !self.connected || self.pending_step.is_some() {
+        if !self.connected {
             return false;
         }
         // The game's own ring goes back with the variables of its scripts; a snapshot of Hex's
@@ -626,7 +615,6 @@ impl Runtime {
                 self.connected = false;
                 self.connection = None;
                 self.debugger = None;
-                self.pending_step = None;
                 self.checkpoints.clear();
                 self.history = None;
                 self.measured = None;
@@ -798,14 +786,7 @@ impl Runtime {
                         sample.worker_tasks = Some(tasks);
                     }
                 }
-                BridgeMessage::StateSnapshot {
-                    request_id,
-                    mut snapshot,
-                } if self
-                    .pending_step
-                    .is_some_and(|(id, _)| Some(id) == request_id) =>
-                {
-                    self.pending_step = None;
+                BridgeMessage::StateSnapshot { mut snapshot, .. } => {
                     // Base bridge snapshots carry pause/timing state alone. Only keep a
                     // checkpoint when the game supplied simulation state of its own.
                     if snapshot.get("game").is_some() {
@@ -815,7 +796,6 @@ impl Runtime {
                         }
                         self.checkpoints.push_back(snapshot);
                     }
-                    self.control(BridgeControlAction::Step);
                 }
                 BridgeMessage::StateRestored {
                     ok: false, error, ..
@@ -827,13 +807,6 @@ impl Runtime {
                 }
                 _ => {}
             }
-        }
-        if self
-            .pending_step
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(2))
-        {
-            self.pending_step = None;
-            self.control(BridgeControlAction::Step);
         }
         if self.is_ready && !self.waiting.is_empty() {
             let scripts = std::mem::take(&mut self.waiting);
@@ -1289,6 +1262,32 @@ pub(crate) mod tests {
         assert_eq!((sample.not_loaded, sample.told), (None, Some(("It writes no saves now".into(), false))));
         drop(runtime);
         let _ = game.join();
+    }
+
+    /// The game answers nothing here, as one that keeps its own history doesn't answer the question for its state.
+    #[test]
+    fn a_game_goes_on_when_continue_comes_right_after_a_step() {
+        let mut runtime = Runtime::listen().expect("a door");
+        let way = WayIn::of(&runtime);
+        let game = std::thread::spawn(move || {
+            let (mut game, mut told) = (way.enter(), vec![]);
+            while told.last() != Some(&BridgeControlAction::Resume)
+                && let Ok(Some(message)) = game.read_message()
+            {
+                if let BridgeMessage::Control { action, .. } = message {
+                    told.push(action);
+                }
+            }
+            told
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !runtime.connected && Instant::now() < deadline {
+            runtime.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        use BridgeControlAction::{Pause, Resume, Step};
+        assert!(runtime.control(Pause) && runtime.step() && runtime.step() && runtime.control(Resume));
+        assert_eq!(game.join().expect("the game"), [Pause, Step, Step, Resume]);
     }
 
     /// It was asked for tick 5 and can only show the whole one before that.
