@@ -384,7 +384,7 @@ struct Loads {
 
 /// Checks the signature and every download and makes what somebody loads by hand: the installer, the one for installing without a network,
 /// and on Windows the package for an earlier Hex. Everything in the folder can be published then. On macOS and Linux the file with the version
-/// still has to be signed. The image for a Mac is made on a Mac, see `packaging/macos.sh`.
+/// still has to be signed. The image for a Mac is made on a Mac, see `packaging/macos_app.sh`.
 pub fn finish(to: &Path, installer: &Path, starter: Option<&Path>, trust: &Trust) -> io::Result<Signed> {
     let path = list_in(to)?;
     let platform = PLATFORMS.into_iter().find(|platform| path.ends_with(published(platform))).unwrap_or(PLATFORM);
@@ -420,7 +420,7 @@ pub fn finish(to: &Path, installer: &Path, starter: Option<&Path>, trust: &Trust
     // Something behind the end of a program for macOS makes its signature invalid, and then it doesn't start.
     if platform == LINUX {
         offline(&signed, installer, to, &format!("HexRS-{version}-offline-{platform}"))?;
-        archive(installer, &to.join(format!("{name}.tar.gz")))?;
+        archive(installer, &to.join(format!("HexRS-{version}-{platform}.tar.gz")))?;
     }
     let all: Vec<_> = list.modules.iter().map(|module| module.id.clone()).collect();
     let installer = Loads { name, size: program.size, sha256: program.sha256, load: load_of(list, &all) };
@@ -673,11 +673,11 @@ mod tests {
         let installer_linux = place("linux").join("hexrs-setup-window");
         assert!(finish(&order_linux.to, &installer, None, &trust).is_err(), "it is the installer for Windows");
         finish(&order_linux.to, &installer_linux, None, &trust).unwrap();
-        for made in ["HexRS-Setup-linux-x64", "HexRS-Setup-linux-x64.tar.gz", "HexRS-5.0.0-offline-linux-x64"] {
+        for made in ["HexRS-Setup-linux-x64", "HexRS-5.0.0-linux-x64.tar.gz", "HexRS-5.0.0-offline-linux-x64"] {
             assert!(order_linux.to.join(made).is_file(), "{made}");
         }
         assert!(!order_linux.to.join("Hex-win-x64.zip").exists());
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(order_linux.to.join("HexRS-Setup-linux-x64.tar.gz")).unwrap()));
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(order_linux.to.join("HexRS-5.0.0-linux-x64.tar.gz")).unwrap()));
         let inside: Vec<_> = archive.entries().unwrap().map(|entry| entry.map(|entry| (entry.path().unwrap().into_owned(), entry.header().mode().unwrap()))).collect::<Result<_, _>>().unwrap();
         assert_eq!(inside, [(PathBuf::from("HexRS-Setup"), 0o755)]);
         let said: serde_json::Value = serde_json::from_slice(&fs::read(order_linux.to.join("hexrs-linux-x64.json")).unwrap()).unwrap();

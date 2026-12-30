@@ -18,6 +18,8 @@ use crate::earlier::{self, APP};
 const ASIDE: &str = ".hexrs-new";
 /// The starter in the app.
 const STARTER: &str = "Contents/MacOS/HexRS";
+/// The files of our starter app, as `packaging/macos_app.sh` makes it.
+const REMOVED: [&str; 4] = ["Contents/_CodeSignature/CodeResources", "Contents/Resources/HexRS.icns", "Contents/Info.plist", STARTER];
 
 /// The part of the system that belongs to one user. A test has a folder of its own for it.
 pub struct Macos {
@@ -185,7 +187,7 @@ fn change_places(new: &Path, app: &Path) -> io::Result<PathBuf> {
 
 /// Deletes our starter, the innermost folders first. It has only files of ours, and with one more in it its folder stays.
 fn remove_starter(app: &Path) -> io::Result<()> {
-    for file in ["Contents/_CodeSignature/CodeResources", "Contents/Resources/HexRS.icns", "Contents/Info.plist", STARTER] {
+    for file in REMOVED {
         gone(fs::remove_file(app.join(file)))?;
     }
     for folder in ["Contents/_CodeSignature", "Contents/Resources", "Contents/MacOS", "Contents", ""] {

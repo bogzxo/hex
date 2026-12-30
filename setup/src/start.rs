@@ -167,6 +167,12 @@ pub fn main(trust: &Trust) -> Result<i32> {
     if let Some(installer) = earlier::installer_beside(&own) {
         return earlier::start_installer(&own, &installer, &std::env::args_os().skip(1).map(|argument| argument.to_string_lossy().into_owned()).collect::<Vec<_>>());
     }
+    // "Install HexRS.app" has the installer beside this starter, see `packaging/macos_app.sh`.
+    if let Some(installer) = own.parent().filter(|folder| cfg!(target_os = "macos") && folder.ends_with("Contents/MacOS")).map(|folder| folder.join("HexRS-Setup")).filter(|path| path.is_file()) {
+        let mut command = Command::new(&installer);
+        command.args(std::env::args_os().skip(1));
+        return run(command, &installer, true);
+    }
     let root = root_of_starter(&own).ok_or_else(|| Fault::NotInstalled(own.clone()))?;
     let home = Home::new(&root)?;
     let starter = own.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
