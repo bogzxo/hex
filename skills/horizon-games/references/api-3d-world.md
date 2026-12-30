@@ -167,8 +167,6 @@ Add `Opening3D` to a child of the plan. `wall` counts from zero and follows the 
 
 `KitPiece3D` goes on the root of a 3D prefab. `size` is the extent of the piece in metres. Its `sides` name connections for +X, -X, +Y, -Y, +Z and -Z. Matching names on facing sides snap together. Put the prefab origin at the base, centred along X and Z.
 
-Use **Building Kit** in the 3D Create menu to choose a kit prefab. R turns it by a quarter turn. Drag in **Row** or **Area** mode to place several pieces at once. **Replace with Art** keeps a disabled block under its art so **Restore Blocks** can bring it back.
-
 ## `Streaming3D`
 
 How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough.

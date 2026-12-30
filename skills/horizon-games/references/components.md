@@ -49,6 +49,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Footsteps3D` | Footstep sounds for a `CharacterBody3D` or anything else that moves on the ground. With an `Animator3D` below it, steps follow the feet of the model, otherwise the distance moved. Add a `FootstepSound3D` for each surface type. |
 | `FootstepSound3D` | The sound of `Footsteps3D` for a surface type. Several for the same type alternate. |
 | `AudioListener3D` | The position from which sounds are heard. |
+| `AudioArea3D` | Plays a sound where the listener is inside an area. The sound and room reverb fade outside the area. |
 
 ## [3D: animation, figures and finding a way](api-3d-characters.md)
 
@@ -67,7 +68,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | Component | |
 | --- | --- |
 | `Hair3D` | Hair as strands on the head of a figure, on the entity with its `Mesh3D` and `Animator3D`. Replaces the hair cards of the model up to about 30 m from the camera. With the quality `performance` and in browsers, the hair cards are drawn. |
-| `Garment3D` | A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two are for the same slot, the last one is worn. |
+| `Garment3D` | A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two use the same slot and layer, the last one is worn. |
 | `Outfit3D` | Lets scripts change the clothes of a figure, on the entity with its `Mesh3D` and `Animator3D`. |
 | `SoftMotion3D` | Adjusts the secondary motion of a character: follow-through of trunk, head and arms, landing, breathing, soft tissue, hair and skirts. Every `Mesh3D` with an `Animator3D` and a known skeleton has it by default, so add this only to change it. Feet and aim stay exact. |
 
@@ -112,4 +113,5 @@ What an entity can have, with the page of its fields. A component of your own is
 | `Landscape3D` | A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene. |
 | `TreeStand3D` | A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree. |
 | `GroundCover3D` | A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome. |
+| `Growth3D` | Moss, lichen or ivy on the `Mesh3D` of the same entity, on walls and undersides too. An entity can have several, one for each kind of growth. The model file isn't changed. |
 | `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
