@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use horizon::components3d::{MeshShapes3D, PathMesh3D, PathMeshFit3D, PathSide3D, Road3D, TerrainHeights3D, Tube3D};
+use horizon::scene3d::MeshLibrary3D;
 use horizon_ui::look::parts;
 
 use super::super::document::{Document, Write, stem_of};
@@ -57,8 +58,8 @@ const UNPAINTED: &str = "None";
 pub(super) struct Wayside {
     /// The names that lead to the path.
     of: Vec<String>,
-    /// The revision of the text and the version of the heights that all of this was read from.
-    seen: (u64, u64),
+    /// The revisions of the text, terrain heights and cooked meshes.
+    seen: (u64, u64, u64),
     width: f32,
     road: Option<Road3D>,
     models: Vec<(String, PathMesh3D)>,
@@ -257,7 +258,8 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
         let Some(index) = chosen else { return view.wayside = None };
         let heights = view.scene.world.resources.get::<TerrainHeights3D>().map_or(0, TerrainHeights3D::version);
-        let (of, seen) = (pipeline::path(document, index), (document.revision(), heights));
+        let cooked = view.library.cooks().lock().map_or(0, |cooks| cooks.version());
+        let (of, seen) = (pipeline::path(document, index), (document.revision(), heights, cooked));
         if view.wayside.as_ref().is_some_and(|open| open.of == of && open.seen == seen) {
             return;
         }
@@ -306,7 +308,13 @@ impl EngineWorkspaceView {
         let (width, has_terrain) = (path.width(), !below.is_empty());
         let sharp = path.corners() == horizon::nature::PathCorners3D::Sharp;
         let tight = id.is_some_and(|id| horizon::components3d::tight_path_meshes(world, id));
-        let issues = id.map_or_else(Vec::new, |id| horizon::components3d::path_issues(world, id).to_vec());
+        let issues = id.map_or_else(Vec::new, |id| {
+            let mut issues = horizon::components3d::path_issues(world, id).to_vec();
+            if let Ok(cooks) = view.library.cooks().lock() {
+                issues.extend(cooks.path_cook_issues(world, id));
+            }
+            issues
+        });
         view.wayside = Some(Wayside { of, seen, width, road, models, model, tubes, tube, tab, sharp, tight, issues, has_terrain, layers, waters, before, tracks });
     }
 

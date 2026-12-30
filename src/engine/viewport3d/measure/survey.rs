@@ -253,6 +253,7 @@ impl Measurer {
     pub fn path_issues(&self, in_area: impl Fn(Vec3) -> bool) -> Vec<String> {
         let world = self.world();
         let mut issues = Vec::new();
+        let cooks = self.view.library.cooks().lock().ok();
         self.view.scene.each(&mut |seen| {
             if !world.hierarchy_enabled(seen.id) {
                 return;
@@ -267,6 +268,9 @@ impl Measurer {
             }
             let name = self.path_of(seen.id);
             issues.extend(horizon::components3d::path_issues(world, seen.id).iter().map(|why| format!("{name}: {why}")));
+            if let Some(cooks) = &cooks {
+                issues.extend(cooks.path_cook_issues(world, seen.id).into_iter().map(|why| format!("{name}: {why}")));
+            }
             let Some(line) = line else { return };
             if horizon::components3d::tight_path_meshes(world, seen.id) {
                 issues.push(format!("{name} has a curve too tight for its inside path mesh offset"));
