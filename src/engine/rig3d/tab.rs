@@ -20,7 +20,7 @@ use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneOverlay, Shape, paint_reference};
+use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneOverlay, Shape, paint_cells, paint_reference};
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
@@ -400,12 +400,6 @@ impl RigTab {
         let camera = &self.stage.camera;
         // The union of nearby visible samples follows the hair without bridging the face or independent locks.
         const STEP: f32 = 6.0;
-        const SIDES: [((i32, i32), (f32, f32), (f32, f32)); 4] = [
-            ((-1, 0), (0.0, 0.0), (0.0, STEP)),
-            ((1, 0), (STEP, 0.0), (STEP, STEP)),
-            ((0, -1), (0.0, 0.0), (STEP, 0.0)),
-            ((0, 1), (0.0, STEP), (STEP, STEP)),
-        ];
         let mut cells = BTreeSet::new();
         let mut top: Option<Vec2> = None;
         for sample in page.region_points() {
@@ -428,17 +422,7 @@ impl RigTab {
                 }
             }
         }
-        ctx.canvas.clipped(view, |canvas| {
-            for &(x, y) in &cells {
-                let at = vec2(x as f32, y as f32) * STEP;
-                canvas.fill_rect(Rect::from_min_size(at, Vec2::splat(STEP)), fill);
-                for ((dx, dy), (from_x, from_y), (to_x, to_y)) in SIDES {
-                    if !cells.contains(&(x + dx, y + dy)) {
-                        canvas.line(at + vec2(from_x, from_y), at + vec2(to_x, to_y), 1.5, edge);
-                    }
-                }
-            }
-        });
+        paint_cells(ctx.canvas, view, &cells, STEP, fill, edge);
         Some((top? + vec2(0.0, -12.0), HairRegion::ALL[region].name().to_owned()))
     }
 
