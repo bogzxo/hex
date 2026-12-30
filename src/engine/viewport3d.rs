@@ -124,6 +124,8 @@ pub(super) enum Chip {
     Ruler,
     Navigation,
     NavigationPath,
+    NavigationAgent,
+    AddNavigation,
     SavedView(usize),
     SaveView(usize),
     ManageViews(ViewMenu),
@@ -1576,6 +1578,16 @@ impl EngineWorkspaceView {
         let plates = Plates::new(ctx.font, area, &tools, &looks);
         plates.cover(hits);
         view.top = plates.below - area.y;
+        let status = view.scene.isolation_counts().map(|(shown, total)| format!("Isolated: {shown} of {total} entities"));
+        let isolation = status.as_deref().map(|status| self.isolation_plate(status));
+        let isolation = isolation.as_ref().and_then(|items| {
+            let plate = plates.underneath(area, ctx.font, items);
+            (plate.bottom() <= area.bottom()).then_some((plate, items))
+        });
+        if let Some((plate, _)) = isolation {
+            hits.push(Region::new(plate, Hit::Note, ""));
+            view.top = plate.bottom() - area.y + super::plates::APART;
+        }
         view.stage.extractor.read_stats(&mut view.stats);
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
@@ -1591,6 +1603,9 @@ impl EngineWorkspaceView {
         }
         // Over the handles, which would lie across the buttons.
         self.paint_plates(ctx, &plates, hits);
+        if let Some((plate, items)) = isolation {
+            self.paint_status_plate(ctx, "Isolation", plate, items, hits);
+        }
         let first = hits.len();
         let below = view.under_the_plates(area);
         if let Some(lines) = view.tool_lines() {
@@ -1643,6 +1658,14 @@ impl EngineWorkspaceView {
                 self.popup = None;
                 return self.delete_view(slot);
             }
+            Chip::NavigationAgent => {
+                self.popup = None;
+                return self.inspect_navigation_agent();
+            }
+            Chip::AddNavigation if !self.running => {
+                self.popup = None;
+                return self.create_3d(None, Some("NavMesh3D"), None, None);
+            }
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
         }
@@ -1667,7 +1690,7 @@ impl EngineWorkspaceView {
                     view.ruler.clear();
                 }
             }
-            Chip::Navigation | Chip::NavigationPath => {}
+            Chip::Navigation | Chip::NavigationPath | Chip::NavigationAgent | Chip::AddNavigation => {}
             Chip::SavedView(slot) if !self.running => view.recall_saved_view(slot),
             Chip::SaveView(slot) if !self.running => {
                 let name = selected.and_then(|index| self.document.as_ref()?.entities.get(index)).map(|entity| entity.name.as_str());

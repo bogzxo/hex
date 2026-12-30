@@ -25,6 +25,7 @@ const LINE: f32 = height::BADGE;
 /// One thing on a plate.
 pub(super) enum Item<'a> {
     Button { face: Face<'a>, is_on: bool, hit: Hit, hint: &'static str },
+    Label(Face<'a>),
     /// Between two groups of them.
     Line,
 }
@@ -45,7 +46,7 @@ impl<'a> Item<'a> {
 
     pub(super) fn width(&self, font: &Font) -> f32 {
         match self {
-            Self::Button { face, .. } => parts::button_width(font, *face, Variant::Ghost),
+            Self::Button { face, .. } | Self::Label(face) => parts::button_width(font, *face, Variant::Ghost),
             Self::Line => space::NEAR * 2.0 + line::THIN,
         }
     }
@@ -102,6 +103,11 @@ impl<'a> Plates<'a> {
     pub(super) fn cover(&self, hits: &mut Vec<Region>) {
         hits.extend(self.shown().map(|(area, _)| Region::new(area, Hit::Note, "")));
     }
+
+    pub(super) fn underneath(&self, view: Rect, font: &Font, items: &[Item<'_>]) -> Rect {
+        let wide = width(items, font).min((view.width - AWAY * 2.0).max(0.0));
+        Rect::new(view.x + AWAY, self.below, wide, HIGH)
+    }
 }
 
 /// What a button is called for a screen reader: what is on it, or the first words of its hint, whose keys stand in brackets.
@@ -138,26 +144,46 @@ impl EngineWorkspaceView {
         }
     }
 
+    pub(super) fn paint_status_plate(&self, ctx: &mut Paint<'_>, name: &str, area: Rect, items: &[Item<'_>], hits: &mut Vec<Region>) {
+        let node = AccessNode::new(Role::Group, name, area).with_children(self.paint_plate(ctx, area, items, hits));
+        self.toolbars.borrow_mut().push(node);
+    }
+
     fn paint_plate(&self, ctx: &mut Paint<'_>, area: Rect, items: &[Item<'_>], hits: &mut Vec<Region>) -> Vec<AccessNode> {
         parts::plate(ctx.canvas, ctx.theme, area);
         let mut nodes = vec![];
         let mut x = area.x + ROOM;
-        for item in items {
-            let place = Rect::new(x, area.y + ROOM, item.width(ctx.font), height::BUTTON);
+        for (index, item) in items.iter().enumerate() {
+            let wide = item.width(ctx.font);
+            let wide = if matches!(item, Item::Label(_)) {
+                let after: f32 = items[index + 1..].iter().map(|other| other.width(ctx.font)).sum();
+                wide.min((area.right() - ROOM - x - after).max(0.0))
+            } else {
+                wide.min((area.right() - ROOM - x).max(0.0))
+            };
+            let place = Rect::new(x, area.y + ROOM, wide, height::BUTTON);
             x = place.right();
-            let Item::Button { face, is_on, hit, hint } = item else {
-                let high = height::BUTTON - space::NEAR * 2.0;
-                ctx.canvas.fill_rect(Rect::new(place.center().x.floor(), place.y + space::NEAR, line::THIN, high), ctx.theme.line());
-                continue;
+            let (face, is_on, action) = match item {
+                Item::Line => {
+                    let high = height::BUTTON - space::NEAR * 2.0;
+                    ctx.canvas.fill_rect(Rect::new(place.center().x.floor(), place.y + space::NEAR, line::THIN, high), ctx.theme.line());
+                    continue;
+                }
+                Item::Button { face, is_on, hit, hint } => (face, *is_on, Some((hit, *hint))),
+                Item::Label(face) => (face, false, None),
             };
             // What opened the menu that is on show stays lit as long as it is.
-            let is_open = self.popup.as_ref().and_then(Popup::opened_by).as_ref() == Some(hit);
-            let weight = if *is_on || is_open { Variant::Chosen } else { Variant::Ghost };
-            let state = State::over(self.hover.is_some_and(|point| place.contains(point)));
+            let is_open = action.is_some_and(|(hit, _)| self.popup.as_ref().and_then(Popup::opened_by).as_ref() == Some(hit));
+            let weight = if is_on || is_open { Variant::Chosen } else { Variant::Ghost };
+            let state = State::over(action.is_some() && self.hover.is_some_and(|point| place.contains(point)));
             parts::button(ctx.canvas, ctx.font, ctx.theme, place, *face, weight, state);
-            hits.push(Region::new(place, hit.clone(), *hint));
-            let node = node_of(face, hint, place);
-            nodes.push(if face.opens { node.expanded(Some(is_open)) } else { node.checked(*is_on) });
+            if let Some((hit, hint)) = action {
+                hits.push(Region::new(place, hit.clone(), hint));
+                let node = node_of(face, hint, place);
+                nodes.push(if face.opens { node.expanded(Some(is_open)) } else { node.checked(is_on) });
+            } else {
+                nodes.push(AccessNode::new(Role::Label, face.text, place));
+            }
         }
         nodes
     }

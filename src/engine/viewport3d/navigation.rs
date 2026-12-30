@@ -17,6 +17,7 @@ use horizon_ui::Theme;
 use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneSurface, Shape};
 
 use super::super::document::Document;
+use super::super::EngineWorkspaceView;
 use super::super::library3d::Library3D;
 use super::measure::{Measurer, OnFoot};
 use super::{OverScene, Viewport3D};
@@ -190,6 +191,13 @@ impl Navigation {
 }
 
 impl Viewport3D {
+    pub(super) fn navigation_agent(&self, selected: Option<usize>) -> Option<EntityId> {
+        let world = &self.scene.world;
+        let selected = selected.and_then(|index| self.scene.id_of(index))
+            .filter(|id| world.get::<NavMesh3D>(*id).is_some() && world.hierarchy_enabled(*id));
+        selected.or_else(|| world.query::<NavMesh3D>().find(|(id, _)| world.hierarchy_enabled(*id)).map(|(id, _)| id))
+    }
+
     pub(super) fn ask_route(&mut self, at: Vec2, area: Rect) -> bool {
         if !self.navigation.shows || !self.navigation.tests_path {
             return false;
@@ -203,9 +211,7 @@ impl Viewport3D {
             return None;
         }
         let world = &self.scene.world;
-        let own = selected.and_then(|index| self.scene.id_of(index))
-            .filter(|id| world.get::<NavMesh3D>(*id).is_some() && world.hierarchy_enabled(*id));
-        let area = own.or_else(|| world.query::<NavMesh3D>().find(|(id, _)| world.hierarchy_enabled(*id)).map(|(id, _)| id));
+        let area = self.navigation_agent(selected);
         let request = (document.state(), area);
         let nav = &mut self.navigation;
         let before = (nav.preview.is_some(), nav.error.is_some());
@@ -249,5 +255,24 @@ impl Viewport3D {
             nav.find_path();
         }
         (changed || nav.working.is_some() || !nav.waiting.is_empty()).then_some(changed)
+    }
+}
+
+impl EngineWorkspaceView {
+    pub(super) fn inspect_navigation_agent(&mut self) {
+        if self.running {
+            return;
+        }
+        let selected = self.selected();
+        let Some(view) = self.view3d.get_mut().as_ref() else { return };
+        let Some(id) = view.navigation_agent(selected).and_then(|id| view.scene.index_of(id)) else { return };
+        self.select(Some(id));
+        self.environment.is_in_front = false;
+        let also = self.also();
+        if let Some(document) = &self.document
+            && let Some(component) = document.entities.get(id).and_then(|entity| entity.components.iter().position(|component| component.kind == "NavMesh3D"))
+        {
+            self.inspector.show_component(document, id, &also, component, self.project.as_deref());
+        }
     }
 }
