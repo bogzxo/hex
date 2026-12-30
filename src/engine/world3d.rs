@@ -461,6 +461,11 @@ impl DocumentWorld3D {
     /// Shows the landscape of the scene as the engine does, and goes on with one that is loading. Call it before the world is
     /// drawn. The answer is in how many seconds that has to be again.
     pub fn show_landscape(&mut self, meshes: &Meshes3D, document: &Document) -> Option<f32> {
+        self.load_landscape(meshes, document, true)
+    }
+
+    /// Reads the same landscape for an agent without changing renderer settings in the editor.
+    pub(super) fn load_landscape(&mut self, meshes: &Meshes3D, document: &Document, draws: bool) -> Option<f32> {
         let now = Instant::now();
         if self.land_due.is_some_and(|due| due <= now) {
             self.land_due = None;
@@ -486,7 +491,9 @@ impl DocumentWorld3D {
             }
         }
         // The models of a landscape are cooked for it, so this comes before anybody asks for them.
-        trial::landscape(landscape::is_started(&self.world));
+        if draws {
+            trial::landscape(landscape::is_started(&self.world));
+        }
         landscape::provide(&mut self.world, meshes);
         let loads = landscape::waits(&self.world).then_some(LOADING);
         loads.or(self.land_due.map(|due| due.saturating_duration_since(now).as_secs_f32()))

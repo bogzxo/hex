@@ -1050,6 +1050,8 @@ pub(super) struct Document {
     pub lands: Lands,
     /// The cell edits that are shared with the viewport while this document is open.
     pub landscapes: std::collections::BTreeMap<String, horizon::scene3d::streaming::edits::Edits>,
+    /// Folders whose binding was removed together with their first stroke.
+    unbound_landscapes: std::collections::BTreeSet<String>,
     pub growth: GrowthPaints,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
     /// numbers mean something else in another text.
@@ -1189,6 +1191,7 @@ impl Document {
             masks: Masks::default(),
             lands: Lands::default(),
             landscapes: Default::default(),
+            unbound_landscapes: Default::default(),
             growth: GrowthPaints::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
@@ -1316,8 +1319,22 @@ impl Document {
     }
 
     pub(super) fn unsaved_landscapes(&self) -> impl Iterator<Item = (&str, &horizon::scene3d::streaming::edits::Edits)> {
-        self.landscapes.iter().filter(|(path, edits)| edits.owner().as_deref() == Some(self.path.as_path()) && edits.is_dirty() && self.source.contains(&quoted(path)))
+        self.landscapes.iter().filter(|(path, edits)| {
+            edits.owner().as_deref() == Some(self.path.as_path()) && edits.is_dirty()
+                && (self.source.contains(&quoted(path)) || self.undid_landscape_field(path))
+        })
             .map(|(path, edits)| (path.as_str(), edits))
+    }
+
+    /// Undo of the first stroke took its edits field out of the text. Its tile removals still need to save.
+    pub(super) fn undid_landscape_field(&self, path: &str) -> bool {
+        self.unbound_landscapes.contains(path) && !self.source.contains(&quoted(path))
+    }
+
+    pub(super) fn recover_landscape_field(&mut self, path: &str) {
+        if !self.source.contains(&quoted(path)) {
+            self.unbound_landscapes.insert(path.to_owned());
+        }
     }
 
     pub(super) fn landscape_copies(&self) -> Vec<(&str, super::landscape_brush::RecoveryCopy)> {
@@ -1463,7 +1480,10 @@ impl Document {
 
     /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
     pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
-        if matches!(stroke, Stroke::Landscape(_)) {
+        if let Stroke::Landscape(change) = &stroke {
+            if self.source.contains(&quoted(&change.path)) {
+                self.unbound_landscapes.remove(&change.path);
+            }
             self.revision = next_revision();
         }
         let step = self.step(before, Some(stroke));
@@ -1591,6 +1611,9 @@ impl Document {
         if let Some(edits) = self.landscapes.remove(old) {
             self.landscapes.insert(new.to_owned(), edits.after_move(new));
         }
+        if self.unbound_landscapes.remove(old) {
+            self.unbound_landscapes.insert(new.to_owned());
+        }
         self.growth.rename(old, new, root);
     }
 
@@ -1623,13 +1646,19 @@ impl Document {
 
     pub(super) fn move_history(&mut self, redo: bool) -> Result<(), String> {
         let next = if redo { self.redo.last_mut() } else { self.undo.last_mut() };
-        if let Some(Step { stroke: Some(Stroke::Landscape(change)), .. }) = next {
+        if let Some(Step { source, stroke: Some(Stroke::Landscape(change)), .. }) = next {
             let edits = self.landscapes.get(&change.path).ok_or("The landscape of this stroke is closed.")?;
-            let (inverse, revision) = edits.apply_from(&self.path, change.inverse.clone(), Some(change.revision))
+            let (inverse, revision) = change.inverse.apply(edits, &self.path, change.revision)
                 .map_err(|why| why.to_string())?;
             let change = Arc::make_mut(change);
             change.inverse = inverse;
             change.revision = revision;
+            let field = quoted(&change.path);
+            if source.contains(&field) {
+                self.unbound_landscapes.remove(&change.path);
+            } else if self.source.contains(&field) {
+                self.unbound_landscapes.insert(change.path.clone());
+            }
             self.revision = next_revision();
         }
         loop {
