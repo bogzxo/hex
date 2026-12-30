@@ -18,7 +18,7 @@ const FILE: &str = "HexRS-Setup";
 /// It has 25 MB. The signed file says the exact size.
 const MOST: u64 = 200_000_000;
 /// Where the installer puts Hex.
-pub(in super::super) const PLACE: &str = if cfg!(target_os = "macos") { "~/Library/Application Support/HexRS Versions" } else { "~/.local/opt/hexrs" };
+pub(in super::super) const PLACE: &str = if cfg!(target_os = "macos") { "Application Support/HexRS Versions" } else { "~/.local/opt/hexrs" };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in super::super) struct Installer {
