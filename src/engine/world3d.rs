@@ -1316,28 +1316,32 @@ entity House {
         let daylight = |world: &DocumentWorld3D| world.world.query::<DirectionalLight3D>().find(|(id, _)| world.is_of_the_document(*id)).unwrap().1.clone();
 
         let mut world = DocumentWorld3D::new(&root);
-        assert!(world.read(&document(land(1))));
+        let mut shown = document(land(1));
+        assert!(world.read(&shown));
         assert!(world.waits_for_landscape());
-        assert!(world.show_landscape(&meshes).is_some());
+        assert!(world.show_landscape(&meshes, &shown).is_some());
         assert_eq!(templates(&world).len(), 3, "a tree, the canopy and the ground");
         assert_eq!(world.problems, ["Landscape edits in landscape/Valley/0_0.paint use an older format and are not loaded."]);
         assert_ne!(daylight(&world), DirectionalLight3D::default());
 
         // Another seed is waited for, as somebody may still be at the slider.
         let first = templates(&world);
-        assert!(world.read(&document(land(2))));
-        world.show_landscape(&meshes);
+        shown = document(land(2));
+        assert!(world.read(&shown));
+        world.show_landscape(&meshes, &shown);
         assert!(!templates(&world).iter().any(|id| !first.contains(id)));
         std::thread::sleep(LAND_RESTS);
-        world.show_landscape(&meshes);
+        world.show_landscape(&meshes, &shown);
         assert!(!templates(&world).iter().any(|id| first.contains(id)));
 
-        assert!(world.read(&document(String::new())));
-        assert_eq!((world.show_landscape(&meshes), templates(&world).len()), (None, 0));
+        shown = document(String::new());
+        assert!(world.read(&shown));
+        assert_eq!((world.show_landscape(&meshes, &shown), templates(&world).len()), (None, 0));
         assert_eq!(daylight(&world), DirectionalLight3D::default());
 
-        assert!(world.read(&document(land(3).replace("forest.prefab", "gone.prefab"))));
-        world.show_landscape(&meshes);
+        shown = document(land(3).replace("forest.prefab", "gone.prefab"));
+        assert!(world.read(&shown));
+        world.show_landscape(&meshes, &shown);
         assert!(world.problems.iter().any(|why| why.contains("gone.prefab.hor")), "{:?}", world.problems);
         assert!(!world.waits_for_landscape());
         std::fs::remove_dir_all(root).unwrap();

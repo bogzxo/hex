@@ -368,7 +368,7 @@ fn tree_spread([x, z]: CellKey, seed: u32) -> [f32; 3] {
 /// The surface that is visible in the streamed cells, independent of ordinary scene objects.
 pub(super) fn touch(stream: &Streaming3D, (from, direction): (Vec3, Vec3), limit: f32) -> Option<Vec3> {
     let direction = direction.try_normalize()?;
-    let signed = |distance| {
+    let signed = |distance: f32| {
         let p = from + direction * distance;
         stream.active.surface(p.xz()).map(|(height, _)| p.y - height)
     };

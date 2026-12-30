@@ -1579,7 +1579,7 @@ impl Document {
             let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
             self.source = named(&self.source);
             for step in self.undo.iter_mut().chain(&mut self.redo) {
-                step.source = named(&step.source);
+                step.source = named(&step.source).into();
             }
             self.rename_strokes(&old, &new);
         }
