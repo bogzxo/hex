@@ -328,8 +328,8 @@ def main(source, figure, target):
     body = b"".join([planes(fine(q)), planes(weights), planes(octahedral(normal)), planes(byte(open_)), planes(byte(width)),
                      *follow_tables(q, guide, guides), planes(fine(guides))])
     text = lambda s: bytes([len(s)]) + s.encode()
-    # Nothing is changed yet: no moved or marked guides, no partings and no rings.
-    start = b"GROOM\0\0\2" + struct.pack("<10I", len(q), POINTS, len(guides), len(BONES), len(pairs), 0, 0, 0, 0, 0) + struct.pack("<6f", *low_, *high)
+    # Nothing is changed yet: no moved or marked guides, no partings, no rings and no new normals.
+    start = b"GROOM\0\0\2" + struct.pack("<11I", len(q), POINTS, len(guides), len(BONES), len(pairs), 0, 0, 0, 0, 0, 0) + struct.pack("<6f", *low_, *high)
     start += text(SLOT) + b"".join(map(text, BONES)) + bytes(np.array(pairs, np.uint8).reshape(-1))
     packed = zlib.compress(body, 9); open(target, "wb").write(start + packed)
     print(f"{len(q)} strands of {POINTS} points, {len(guides)} guides, box {low_.round(3)} to {high.round(3)}")
