@@ -325,7 +325,11 @@ def main(source, figure, target):
     weights = (np.round(share * 4095).astype(np.uint16) << 4) | pair.astype(np.uint16)
     width = np.broadcast_to(RNG.uniform(.75, 1, (len(q), 1)) * np.where(is_short, .6, 1)[:, None], q.shape[:2])
     byte = lambda v: np.round(np.clip(v, 0, 1) * 255).astype(np.uint8)
-    body = b"".join([planes(fine(q)), planes(weights), planes(octahedral(normal)), planes(byte(open_)), planes(byte(width)),
+    widths = byte(width)
+    # Leave the fine tips at the hairline and give the first few points enough width to cover the scalp.
+    root = np.interp(np.linspace(0, 1, POINTS), [0, .2, .6, 1], [1.55, 1.4, 1, 1])
+    widths[is_short] = np.rint(widths[is_short] * root).astype(np.uint8)
+    body = b"".join([planes(fine(q)), planes(weights), planes(octahedral(normal)), planes(byte(open_)), planes(widths),
                      *follow_tables(q, guide, guides), planes(fine(guides))])
     text = lambda s: bytes([len(s)]) + s.encode()
     # Nothing is changed yet: no moved or marked guides, no partings, no rings and no new normals.
