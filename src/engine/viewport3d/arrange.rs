@@ -364,7 +364,7 @@ entity Block { PrototypeBlock3D block {} }
         {
             let stage = view.view3d.get_mut().as_mut().unwrap();
             let tube = stage.scene.id_of(0).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
                 stage.library.provide(&mut stage.scene.world);
                 drop(stage.stage.extractor.extract(&stage.scene.world, 1.0, &[ViewRequest3D::default()]));

@@ -433,10 +433,18 @@ impl Viewport3D {
     /// The box of a block or a model by the corners of its mesh.
     fn exact_box(&self, id: EntityId) -> Option<Span> {
         let world = &self.scene.world;
-        let Some(super::SolidKind::Model(model)) = self.solid_kind(id) else { return self.box_of(id); };
         let place = world.world_matrix(id)?;
-        let mesh = self.library.models.borrow().mesh(model.asset.as_str())?;
-        box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+        match self.solid_kind(id) {
+            Some(super::SolidKind::Building { .. }) => {
+                let mesh = self.building_mesh(id)?;
+                box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+            }
+            Some(super::SolidKind::Model(model)) => {
+                let mesh = self.library.models.borrow().mesh(model.asset.as_str())?;
+                box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+            }
+            _ => self.box_of(id),
+        }
     }
 
     /// The same by the box of the model, which is a little larger for one that is turned. Models that are there a thousand times
@@ -520,6 +528,25 @@ entity Crate {
             (a.z < -3.0 && b.z >= -3.0).then(|| a.lerp(b, (-3.0 - a.z) / (b.z - a.z)).x)
         });
         assert!(crosses.is_some_and(|x| (x + 1.0).abs() < 0.75), "route: {route:?}");
+    }
+
+    #[test]
+    fn measuring_a_turned_l_plan_uses_the_real_vertices() {
+        let root = tempfile::tempdir().unwrap();
+        let document = Document::parse(root.path().join("Turned.scene.hor"), r#"scene 3d
+entity House {
+    rotation: (0, 45, 0),
+    Path3D outline { points: [(0, 0, 0), (8, 0, 0), (8, 0, 3), (4, 0, 3), (4, 0, 8), (0, 0, 8)], closed: true, corners: sharp },
+    FloorPlan3D plan { thickness: 0.2, roof: none },
+}
+"#.into()).unwrap();
+        let measured = Measurer::new(Library3D::new(root.path()), &document, &|| true);
+        let (low, high) = measured.span(0).expect("the house was cooked");
+        let width = high.x - low.x;
+        assert!((width - 12.4 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.08, "{width}");
+        let id = measured.view.scene.id_of(0).unwrap();
+        let (quick_low, quick_high) = measured.view.box_of(id).unwrap();
+        assert!(quick_high.x - quick_low.x > width + 2.0);
     }
 
     #[test]

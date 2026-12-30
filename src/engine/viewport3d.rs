@@ -1359,6 +1359,14 @@ impl Viewport3D {
         self.library.cooks().lock().ok()?.building_mesh(&self.scene.world, id)
     }
 
+    fn solid_loading(&self, id: EntityId) -> bool {
+        match self.solid_kind(id) {
+            Some(SolidKind::Building { .. }) => self.building_mesh(id).is_none(),
+            Some(SolidKind::Model(model)) => self.library.models.borrow().mesh(model.asset.as_str()).is_none(),
+            _ => false,
+        }
+    }
+
     /// The box around the active solid, along the world's axes.
     pub(super) fn box_of(&self, id: EntityId) -> Option<Span> {
         match self.solid_kind(id) {
@@ -1458,7 +1466,7 @@ impl Viewport3D {
         for index in chosen {
             let family = self.families(&[*index]);
             let span = join(family.iter().filter_map(|id| self.box_of(*id)));
-            if span.is_none() && family.iter().any(|id| self.scene.world.get::<Mesh3D>(*id).is_some()) {
+            if span.is_none() && family.iter().any(|&id| self.solid_loading(id)) {
                 return Err(format!("{} is still loading", document.entities[*index].name));
             }
             // A lamp or a mark has no size.

@@ -218,12 +218,7 @@ impl Viewport3D {
             }
             let own = self.families(&[index]);
             let solids = || solids.iter().copied().filter(|id| own.contains(id));
-            let waits = |id| match self.solid_kind(id) {
-                Some(super::SolidKind::Model(model)) => self.library.models.borrow().mesh(model.asset.as_str()).is_none(),
-                Some(super::SolidKind::Building { .. }) => self.building_mesh(id).is_none(),
-                _ => false,
-            };
-            if solids().any(waits) {
+            if solids().any(|id| self.solid_loading(id)) {
                 return Err(format!("{} is still loading", node.name));
             }
             let corners: Vec<_> = solids().map(|id| self.hull_points(id)).filter(|corners| !corners.is_empty()).collect();
