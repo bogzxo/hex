@@ -2,8 +2,9 @@
 //! physics world of its own and writes the chunks or the rubble to files. It is there while the entity is chosen. Each press is a step of
 //! undo, and so is a slider from the press to the release.
 
-mod region;
+pub(in crate::engine) mod region;
 mod unused;
+pub(in crate::engine) use unused::Trashed as CutTrashResult;
 
 use std::sync::PoisonError;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -322,6 +323,14 @@ impl Breaking {
 
     pub(super) fn places_region(&self) -> bool {
         self.region.wants_placement()
+    }
+
+    pub(super) fn region_is_open(&self) -> bool {
+        self.region.active
+    }
+
+    pub(super) fn lay_region_handles(&self, over: &mut super::OverScene, place: Affine3A, sight: &super::CameraSight, theme: &Theme) {
+        self.region.lay_size_knobs(over, place, sight, theme);
     }
 
     pub(super) fn region_hint(&self) -> Option<&'static str> {

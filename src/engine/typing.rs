@@ -200,6 +200,8 @@ impl Editor {
     /// What the field says while nothing is in it, or above it when something is there from the beginning.
     pub fn asks(&self) -> &str {
         match &self.kind {
+            Edit::CutNumber(_) => "Number",
+            Edit::CutName => "Cut name",
             Edit::Values => "Search properties",
             Edit::Component => "Search components",
             Edit::New => "Search entity types",
@@ -238,6 +240,8 @@ impl EngineWorkspaceView {
     pub(super) fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
         let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
         match &editor.kind {
+            Edit::CutName => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Press(super::viewport3d::RENAME_CUT)))),
+            Edit::CutNumber(which) => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Number(*which)))),
             Edit::Values => find(&Hit::FindValues),
             Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset => None,
             Edit::Field(_, property) => {

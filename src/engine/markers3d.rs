@@ -288,12 +288,14 @@ impl Marks {
 
     /// Puts what is in sight over the scene: the icons, and what the kinds of the shown ones look like. `pointer` is where it is while
     /// it is over the scene.
-    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], pointer: Option<Vec2>) {
+    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], pointer: Option<Vec2>, hides_lights: bool) {
         let Self { marks, places, keeps, behind, near, .. } = self;
         // Thousands that are chosen at once are as many as any others.
         let chosen: HashSet<usize> = chosen.iter().copied().take(MOST_CHOSEN).collect();
         let there = marks.iter().zip(&*places).enumerate();
-        let there = there.filter(|(_, (mark, _))| !mark.is_of(&keeps.hidden) && scene.world.hierarchy_enabled(mark.id));
+        let there = there.filter(|(_, (mark, _))| {
+            !mark.is_of(&keeps.hidden) && scene.world.hierarchy_enabled(mark.id) && !(hides_lights && mark.icon == Some("light"))
+        });
         let there = there.map(|(number, (mark, place))| SignPlace {
             id: number as u32,
             at: mark.sign_at(place),
@@ -403,11 +405,11 @@ pub(super) fn half_of(collider: &Collider3D) -> Vec3 {
 
 impl EngineWorkspaceView {
     /// Puts the marks over the scene, and what one sees while one of them is put down.
-    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>) {
+    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>, hides_lights: bool) {
         let Some(document) = &self.document else { return };
         let mut marks = self.marks.borrow_mut();
         marks.follow(sight, document, &self.names);
-        marks.lay(over, camera, sight.scene, &self.chosen(), pointer);
+        marks.lay(over, camera, sight.scene, &self.chosen(), pointer, hides_lights);
         let placing = marks.placing.as_ref().and_then(|kind| self.names.index.kind(kind));
         let Some(kind) = placing else { return };
         let marker = &kind.kind.marker;
@@ -716,7 +718,7 @@ mod tests {
             let from = Instant::now();
             marks.follow(&sight, &document, &names);
             over.clear();
-            marks.lay(&mut over, &camera, &world, &[], None);
+            marks.lay(&mut over, &camera, &world, &[], None, false);
             over.lay(&font, area);
             over.paint(&mut ctx, &camera, None);
             took = took.min(from.elapsed().as_secs_f64());

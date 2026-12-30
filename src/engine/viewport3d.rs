@@ -16,7 +16,8 @@ mod scattering;
 mod shape_edit;
 mod wayside;
 pub(super) mod surface;
-mod tool_panel;
+pub(super) mod tool_panel;
+pub(super) use breaking::{CutTrashResult, region::RENAME as RENAME_CUT};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -483,6 +484,7 @@ enum Hold {
     SlideTool(u8),
     /// Places a regional cut on the selected model.
     CutRegion,
+    ResizeCut,
     /// Moves that panel, which was so far from the pointer.
     MoveTool(Vec2),
     Plan,
@@ -500,6 +502,7 @@ pub(super) enum Grasp {
     Tool(Grip),
     Path(path3d::Held),
     Shape(usize),
+    CutSize(u8),
 }
 
 /// What lies over a 3D scene, but for the plates with buttons and the panels.
@@ -1506,7 +1509,7 @@ impl Viewport3D {
 
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
-        self.dragged.is_some() || self.bend.is_some() || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit, _)))
+        self.dragged.is_some() || self.bend.is_some() || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit | Hold::ResizeCut, _)))
     }
 
     /// Something other than the camera is held from here on.
@@ -1625,6 +1628,16 @@ impl EngineWorkspaceView {
             let sliders = std::array::from_fn(|which| (view.detail.0[which], view.detail.says(which)));
             paint_panel(ctx, panel, hits);
             paint_sliders(ctx, panel, &sliders, hits, Chip::Slide);
+        }
+        if let Some(hint) = view.breaking.as_ref().and_then(breaking::Breaking::region_hint) {
+            let room = (area.width - 24.0).max(0.0);
+            let label = parts::fit(ctx.font, hint, text::SMALL, room - 16.0);
+            let width = (ctx.font.measure(&label, text::SMALL).x + 16.0).min(room);
+            if width > 16.0 {
+                let foot = Rect::new(area.center().x - width * 0.5, area.bottom() - 36.0, width, 26.0);
+                parts::plate(ctx.canvas, ctx.theme, foot);
+                parts::word(ctx.canvas, ctx.font, foot.expand(-8.0), &label, text::SMALL, ctx.theme.ink());
+            }
         }
         view.panels.clear();
         view.panels.extend(hits[first..].iter().filter(|region| region.hit == Hit::View3D(Chip::Panel)).map(|region| region.area));
@@ -2459,7 +2472,7 @@ impl EngineWorkspaceView {
         if node.locked(&document.source) {
             return false;
         }
-        if view.shape_edit.is_some() {
+        if view.shape_edit.is_some() || view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_open) {
             return false;
         }
         let (stand, sight) = (view.stand(document, index), view.stage.sight(area));
@@ -2643,6 +2656,7 @@ impl EngineWorkspaceView {
 
     /// Lets go of a handle. The whole drag is one step of undo, or nothing if it is not kept.
     pub(super) fn release_3d(&mut self, keep: bool) {
+        self.end_region_size(keep);
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
         self.end_plan(keep);
@@ -2779,6 +2793,13 @@ impl EngineWorkspaceView {
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
                 if bare && free && !alt && !self.space && p.button == MouseButton::Left {
+                    if self.begin_region_size(p.position, area) {
+                        ctx.focus();
+                        ctx.capture();
+                        ctx.consume();
+                        ctx.redraw();
+                        return true;
+                    }
                     let region = self.picking_region();
                     if region {
                         self.begin_region_drag();
@@ -2929,6 +2950,7 @@ impl EngineWorkspaceView {
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
                     Hold::CutRegion => { self.pick_region(p.position, area); }
+                    Hold::ResizeCut => self.drag_region_size(p.position),
                     Hold::MoveTool(from) => view.tool_stands.away = p.position + from,
                     Hold::Plan => self.drag_plan(p.position, area, event.modifiers.primary(), None),
                     Hold::ShapeEdit => self.drag_shape(p.position, area, event.modifiers.primary(), None),
@@ -2973,6 +2995,21 @@ impl EngineWorkspaceView {
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
                 ctx.request_smooth();
+                true
+            }
+            InputEvent::Scroll(scroll)
+                if matches!(self.hit(event.mouse), Some(Hit::View3D(Chip::Panel | Chip::Tool(_)))) =>
+            {
+                let delta = if scroll.unit == horizon_input::ScrollUnit::Lines {
+                    scroll.delta.y * 36.0
+                } else {
+                    scroll.pixels(area.size()).y
+                };
+                if let Some(view) = self.view3d.get_mut() {
+                    view.tool_stands.scroll_at(event.mouse, delta);
+                }
+                ctx.consume();
+                ctx.redraw();
                 true
             }
             InputEvent::Scroll(_) | InputEvent::Magnify(_) => {

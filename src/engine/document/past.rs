@@ -118,8 +118,8 @@ impl Document {
     /// The newest step of the person.
     pub(in crate::engine) fn last_own_step(&self) -> Option<OwnStep> {
         let at = self.undo.iter().rposition(|step| step.request.is_none())?;
-        let after = self.undo.get(at + 1).map_or(&self.source, |next| &next.source);
-        Some(OwnStep { before: self.undo[at].source.clone(), after: after.clone(), ground: self.ground_in(at..at + 1) })
+        let after = self.undo.get(at + 1).map_or(&self.source, |next| next.source.as_ref());
+        Some(OwnStep { before: self.undo[at].source.as_ref().clone(), after: after.clone(), ground: self.ground_in(at..at + 1) })
     }
 }
 

@@ -283,6 +283,7 @@ pub(super) struct Component {
     pub fields: Vec<Field>,
     groups: Vec<Group>,
     range: Range<usize>,
+    name_range: Range<usize>,
     block: Block,
 }
 
@@ -890,6 +891,7 @@ impl<'a> Parser<'a> {
                     components.push(Component {
                         kind: kind.to_owned(),
                         name: unquote(name),
+                        name_range: self.tokens[member + 1].range.clone(),
                         fields,
                         groups,
                         range: self.tokens[member].range.start
@@ -1057,7 +1059,7 @@ pub(super) struct Document {
 /// Where undo and redo go to.
 #[derive(Clone)]
 struct Step {
-    source: String,
+    source: Arc<String>,
     /// What was chosen in `source`.
     chosen: Vec<usize>,
     /// The stroke that lies between here and there.
@@ -1395,7 +1397,7 @@ impl Document {
 
     /// The way back to a text in which was chosen what the view said last.
     fn step(&self, source: String, stroke: Option<Stroke>) -> Step {
-        Step { source, chosen: self.chosen.clone(), stroke, files: None, request: self.request }
+        Step { source: Arc::new(source), chosen: self.chosen.clone(), stroke, files: None, request: self.request }
     }
 
     /// Changes from here on belong to this request of an agent, until another one or `None` is said.
@@ -1489,7 +1491,7 @@ impl Document {
             let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
             self.source = named(&self.source);
             for step in self.undo.iter_mut().chain(&mut self.redo) {
-                step.source = named(&step.source);
+                step.source = Arc::new(named(&step.source));
             }
             self.rename_strokes(&old, &new);
             match kept {
@@ -1517,18 +1519,17 @@ impl Document {
     }
 
     /// Scene and prefab texts that this session could still return to.
-    pub(super) fn cut_file_references(&self, mut visit: impl FnMut(&Path, &str)) {
-        visit(&self.path, &self.saved);
-        visit(&self.path, &self.source);
-        for step in self.undo.iter().chain(&self.redo) {
-            visit(&self.path, &step.source);
-            if let Some(files) = &step.files {
-                for file in files.iter() {
-                    visit(&file.path, &file.before);
-                    visit(&file.path, &file.after);
-                }
-            }
+    pub(super) fn cut_file_snapshots(&self) -> (Vec<Arc<String>>, Vec<Arc<[FileChange]>>) {
+        let mut texts = vec![Arc::new(self.source.clone())];
+        if self.saved != self.source {
+            texts.push(Arc::new(self.saved.clone()));
         }
+        let mut changes = Vec::new();
+        for step in self.undo.iter().chain(&self.redo) {
+            texts.push(step.source.clone());
+            changes.extend(step.files.iter().cloned());
+        }
+        (texts, changes)
     }
 
     /// Whether there is a step back and one forward.
@@ -1566,10 +1567,10 @@ impl Document {
             None => {}
         }
         let here = self.source.clone();
-        if source != here {
-            let _ = self.replace_source(source);
+        if *source != here {
+            let _ = self.replace_source(Arc::unwrap_or_clone(source));
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files, request }
+        Step { source: Arc::new(here), chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files, request }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -2430,6 +2431,22 @@ impl Document {
             }
             Ok(())
         })
+    }
+
+    pub(super) fn rename_component(&mut self, entity: usize, at: usize, value: &str) -> Result<(), String> {
+        let name = value.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("Enter a name for the cut.".into());
+        }
+        let parts = &self.entities[entity].components;
+        let here = parts.get(at).ok_or("This cut is no longer available.")?;
+        if here.name == name {
+            return Ok(());
+        }
+        if parts.iter().any(|part| part.name == name) {
+            return Err("A component already uses this name.".into());
+        }
+        self.patch(vec![(here.name_range.clone(), entity_label(name))], true)
     }
 
     /// Adds components that are written already as a scene has them, all of them as one edit.

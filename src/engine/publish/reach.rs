@@ -523,10 +523,10 @@ fn quoted_values(source: &str) -> Vec<String> {
 }
 
 /// The GLBs in ruins that no project text or retained editor text names.
-pub(in crate::engine) fn unreferenced_cut_models(
+pub(in crate::engine) fn unreferenced_cut_models<'a>(
     root: &Path,
-    retained: &[(String, String)],
-    code: Vec<(String, horizon_text::TextDocument)>,
+    retained: impl IntoIterator<Item = (&'a str, &'a str)>,
+    code: Vec<(String, Vec<String>)>,
 ) -> Result<Vec<String>, String> {
     let inventory = Inventory::scan(root, &[]).map_err(|why| why.to_string())?;
     let index = Index::new(&inventory.files);
@@ -549,17 +549,9 @@ pub(in crate::engine) fn unreferenced_cut_models(
     for (owner, source) in retained {
         scan(owner, source);
     }
-    for (owner, draft) in code {
-        scan(&owner, &draft.text());
-        let mut before = draft.clone();
-        while before.can_undo() {
-            before.undo();
-            scan(&owner, &before.text());
-        }
-        let mut after = draft;
-        while after.can_redo() {
-            after.redo();
-            scan(&owner, &after.text());
+    for (owner, lines) in code {
+        for line in lines {
+            scan(&owner, &line);
         }
     }
     Ok(inventory.files.iter().filter(|file| {

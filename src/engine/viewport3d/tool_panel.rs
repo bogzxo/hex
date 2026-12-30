@@ -16,6 +16,7 @@ use super::{Chip, paint_panel, plates};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Part {
     Slide(u8),
+    Number(u8),
     /// One of the names beside each other.
     Pick(u8, u8),
     Press(u8),
@@ -30,6 +31,19 @@ pub(in super::super) enum Part {
 pub(super) struct Stands {
     pub away: Vec2,
     pub is_folded: bool,
+    scroll: f32,
+    most_scroll: f32,
+    panel: Option<Rect>,
+}
+
+impl Stands {
+    pub(super) fn scroll_at(&mut self, point: Vec2, amount: f32) -> bool {
+        if self.most_scroll <= 0.0 || self.panel.is_none_or(|panel| !panel.contains(point)) {
+            return false;
+        }
+        self.scroll = (self.scroll - amount).clamp(0.0, self.most_scroll);
+        true
+    }
 }
 
 pub(super) enum Line {
@@ -39,6 +53,10 @@ pub(super) enum Line {
     /// Two knobs with a number each, from the lower one to the higher one.
     Range([u8; 2], String, [f32; 2], &'static str),
     Pick(u8, &'static [&'static str], usize, &'static str),
+    NamedPick(u8, &'static str, &'static [&'static str], usize, &'static str),
+    Number(u8, &'static str, String, f32, &'static str),
+    NumberAction { which: u8, name: &'static str, value: String, action: u8, label: &'static str },
+    Section(&'static str),
     Switch(u8, &'static str, bool, &'static str),
     Choice(u8, usize, String, bool, &'static str),
     /// A name and what is chosen for it, which opens a list.
@@ -53,6 +71,9 @@ pub(super) enum Line {
     Note(String),
     /// Beside each other. The last one is what the panel is there for.
     Buttons(Vec<(u8, String, &'static str)>),
+    Actions(Vec<(u8, String, &'static str)>, Option<u8>),
+    Progress(&'static str),
+    Footer(Vec<(u8, String, &'static str)>, Option<u8>),
 }
 
 const WIDE: f32 = 252.0;
@@ -79,8 +100,14 @@ pub(super) fn paint(
     hits: &mut Vec<Region>,
 ) -> Tracks {
     let pointer = pointer.filter(|_| !busy);
-    let inside = WIDE - EDGE * 2.0;
+    let wide = if lines.iter().any(|line| matches!(line, Line::NamedPick(..))) { 292.0 } else { WIDE };
+    let wide = wide.min((below.width - plates::AWAY * 2.0).max(0.0));
     let lines = if stands.is_folded { &lines[..lines.len().min(1)] } else { lines };
+    let inside = wide - EDGE * 2.0;
+    if inside <= NAMED || below.height <= 0.0 {
+        stands.panel = None;
+        return Tracks::new();
+    }
     let font = ctx.font;
     let notes = |said: &str| parts::wrap(font, said, text::SMALL, inside);
     let highs: Vec<f32> = lines
@@ -89,145 +116,223 @@ pub(super) fn paint(
             Line::Title(_) => height::HEAD,
             Line::Slide(..) | Line::Range(..) => 38.0,
             Line::Pick(..) | Line::Menu(..) => height::BUTTON + space::INNER,
-            Line::Switch(..) | Line::Choice(..) => height::BUTTON,
+            Line::Switch(..) | Line::Choice(..) | Line::NamedPick(..) | Line::Number(..) | Line::NumberAction { .. } => height::BUTTON,
+            Line::Section("") => space::INNER,
+            Line::Section(_) => height::BADGE + space::INNER,
             Line::Thing { .. } => 30.0,
             Line::Add(..) => 26.0,
             Line::Note(said) | Line::Said(_, said, _) => notes(said).len() as f32 * NOTE_LINE + space::INNER,
             Line::Buttons(_) => height::BUTTON + space::INNER * 2.0,
+            Line::Actions(..) | Line::Footer(..) => height::BUTTON + space::INNER,
+            Line::Progress(_) => height::BUTTON,
         })
         .collect();
-    let size = Vec2::new(WIDE, highs.iter().sum::<f32>());
+    let total = highs.iter().sum::<f32>();
+    let size = Vec2::new(wide, total.min(below.height));
     let first = Vec2::new(below.x + plates::AWAY, below.y);
     let last = (Vec2::new(below.right(), below.bottom()) - size - plates::AWAY).max(first);
     stands.away = (first + stands.away).clamp(first, last) - first;
     let panel = Rect::new(first.x + stands.away.x, first.y + stands.away.y, size.x, size.y);
+    stands.panel = Some(panel);
+    let title = highs.first().copied().filter(|_| matches!(lines.first(), Some(Line::Title(_)))).unwrap_or(0.0);
+    let is_footer = |line: &Line| matches!(line, Line::Progress(_) | Line::Footer(..));
+    let foot = lines.iter().zip(&highs).filter_map(|(line, high)| is_footer(line).then_some(*high)).sum::<f32>();
+    let body_y = (panel.y + title).min(panel.bottom());
+    let footer_y = (panel.bottom() - foot).max(body_y);
+    let body = Rect::new(panel.x, body_y, panel.width, footer_y - body_y);
+    let body_height = (total - title - foot).max(0.0);
+    stands.most_scroll = (body_height - body.height).max(0.0);
+    stands.scroll = stands.scroll.min(stands.most_scroll);
+    let mut y = body.y - stands.scroll;
+    let mut pinned = footer_y;
     let t = ctx.theme;
+    let (bounds, viewport, scale, focused, hovered, pressed, enabled) =
+        (ctx.bounds, ctx.viewport, ctx.scale, ctx.focused, ctx.hovered, ctx.pressed, ctx.enabled);
     paint_panel(ctx, panel, hits);
     let mut tracks = Tracks::new();
-    let mut y = panel.y;
     for (line, high) in lines.iter().zip(highs) {
-        let row = Rect::new(panel.x + EDGE, y, inside, high);
-        y += high;
+        let (top, clip) = if matches!(line, Line::Title(_)) {
+            (panel.y, panel)
+        } else if is_footer(line) {
+            let top = pinned;
+            pinned += high;
+            (top, panel)
+        } else {
+            let top = y;
+            y += high;
+            (top, body)
+        };
+        let row = Rect::new(panel.x + EDGE, top, inside, high);
+        if !row.intersects(clip) {
+            continue;
+        }
         let over = |area: Rect| {
-            if busy { State::Off } else { State::over(pointer.is_some_and(|point| area.contains(point))) }
+            if busy { State::Off } else { State::over(pointer.is_some_and(|point| area.contains(point) && clip.contains(point))) }
         };
         let mut hit = |area: Rect, part: Part, says: &str| {
-            if !busy || matches!(part, Part::Grip | Part::Fold) {
+            if (!busy || matches!(part, Part::Grip | Part::Fold)) && let Some(area) = area.intersection(clip) {
                 hits.push(Region::new(area, Hit::View3D(Chip::Tool(part)), says.to_owned()));
             }
         };
-        match line {
-            Line::Title(name) => {
-                let head = Rect::new(panel.x, row.y, panel.width, high);
-                hit(head, Part::Grip, "Drag to move the panel");
-                parts::word(ctx.canvas, parts::bold(), row, name, text::NAME, t.ink());
-                let arrow = Rect::new(head.right() - high, head.y, high, high);
-                parts::fold(ctx.canvas, t, arrow, !stands.is_folded);
-                hit(arrow, Part::Fold, if stands.is_folded { "Expand" } else { "Collapse" });
-            }
-            Line::Range(which, said, shares, says) => {
-                parts::word(ctx.canvas, ctx.font, Rect { height: 20.0, ..row }, said, text::SIDE, t.ink());
-                let track = Rect::new(row.x, row.y + 18.0, row.width, 18.0);
-                parts::range(ctx.canvas, t, track, *shares, over(track));
-                // Each knob has the half of the way to the other one.
-                let middle = parts::slider_x(track, (shares[0] + shares[1]) * 0.5);
-                let (low, high) = (Rect { width: middle - track.x, ..track }, Rect::new(middle, track.y, track.right() - middle, track.height));
-                for (which, area) in which.iter().zip([low, high]) {
-                    hit(area, Part::Slide(*which), says);
-                    tracks.push((*which, track));
+        ctx.canvas.clipped(clip, |canvas| {
+            let ctx = &mut Paint { canvas, font, theme: t, bounds, viewport, scale, focused, hovered, pressed, enabled };
+            match line {
+                Line::Section(name) => {
+                    let seam = Rect::new(row.x, row.y, row.width, 1.0);
+                    ctx.canvas.fill_rect(seam, t.line());
+                    if !name.is_empty() {
+                        let label = Rect::new(row.x, row.y + space::INNER, row.width, height::BADGE);
+                        parts::word(ctx.canvas, ctx.font, label, name, text::SMALL, t.quiet());
+                    }
                 }
-            }
-            Line::Menu(which, name, chosen, says) => {
-                parts::word(ctx.canvas, ctx.font, Rect { height: height::BUTTON, ..row }, name, text::SIDE, t.quiet());
-                let area = Rect::new(row.x + NAMED, row.y, row.width - NAMED, height::BUTTON);
-                let state = over(area);
-                let arrow = Rect::new(area.right() - height::BUTTON, area.y, height::BUTTON, height::BUTTON);
-                let place = Rect::new(area.x + space::INNER, area.y, arrow.x - area.x - space::INNER, area.height);
-                chosen_in(ctx, area, place, chosen, false, state);
-                parts::sign(ctx.canvas, arrow, Icon::DOWN, icon::ARROW, t.quiet());
-                hit(area, Part::Press(*which), says);
-            }
-            Line::Thing { slide, remove, file, name, share, says } => {
-                let side = high - space::HAIR;
-                let place = Rect::new(row.x, row.y, side, side);
-                let end = Rect::new(row.right() - SHARE, row.y, SHARE, side);
-                let track = Rect::new(row.center().x + space::INNER, row.y, end.x - row.center().x - space::INNER * 2.0, side);
-                let word = Rect::new(place.right() + space::INNER, row.y, track.x - place.right() - space::INNER * 2.0, side);
-                let shown = parts::fit(ctx.font, name, text::SIDE, word.width);
-                parts::word(ctx.canvas, ctx.font, word, &shown, text::SIDE, t.ink());
-                parts::slider(ctx.canvas, t, track, Some(share.clamp(0.0, 1.0)), over(track));
-                hit(Rect::new(row.x, row.y, track.x - row.x, side), Part::Grip, name);
-                hit(track, Part::Slide(*slide), "How often it is placed compared to the others");
-                tracks.push((*slide, track));
-                hit(end, Part::Press(*remove), "Remove");
-                if over(row) == State::Over {
-                    let ink = if over(end) == State::Over { t.ink() } else { t.quiet() };
-                    parts::sign(ctx.canvas, end, Icon::CLOSE, icon::ARROW, ink);
-                } else {
-                    parts::word_at_end(ctx.canvas, ctx.font, end, says, text::SMALL, t.quiet());
+                Line::Title(name) => {
+                    let head = Rect::new(panel.x, row.y, panel.width, high);
+                    hit(head, Part::Grip, "Drag to move the panel");
+                    parts::word(ctx.canvas, parts::bold(), row, name, text::NAME, t.ink());
+                    let arrow = Rect::new(head.right() - high, head.y, high, high);
+                    parts::fold(ctx.canvas, t, arrow, !stands.is_folded);
+                    hit(arrow, Part::Fold, if stands.is_folded { "Expand" } else { "Collapse" });
                 }
-                picture(ctx, place, file);
-            }
-            Line::Add(which, name, says) => {
-                let state = over(row);
-                let ink = if state == State::Over { t.ink() } else { t.quiet() };
-                let sign = Rect::new(row.x, row.y, icon::USUAL, row.height);
-                parts::sign(ctx.canvas, sign, Icon::ADD, icon::ARROW, ink);
-                parts::word(ctx.canvas, ctx.font, Rect::new(sign.right() + space::TIGHT, row.y, row.width, row.height), name, text::SIDE, ink);
-                hit(row, Part::Press(*which), says);
-            }
-            Line::Said(which, said, says) => {
-                let ink = if !says.is_empty() && over(row) == State::Over { t.ink() } else { t.quiet() };
-                for (at, line) in notes(said).iter().enumerate() {
-                    let area = Rect::new(row.x, row.y + at as f32 * NOTE_LINE, row.width, NOTE_LINE);
-                    parts::word(ctx.canvas, ctx.font, area, line, text::SMALL, ink);
+                Line::Range(which, said, shares, says) => {
+                    parts::word(ctx.canvas, ctx.font, Rect { height: 20.0, ..row }, said, text::SIDE, t.ink());
+                    let track = Rect::new(row.x, row.y + 18.0, row.width, 18.0);
+                    parts::range(ctx.canvas, t, track, *shares, over(track));
+                    // Each knob has the half of the way to the other one.
+                    let middle = parts::slider_x(track, (shares[0] + shares[1]) * 0.5);
+                    let (low, high) = (Rect { width: middle - track.x, ..track }, Rect::new(middle, track.y, track.right() - middle, track.height));
+                    for (which, area) in which.iter().zip([low, high]) {
+                        hit(area, Part::Slide(*which), says);
+                        tracks.push((*which, track));
+                    }
                 }
-                if !says.is_empty() {
-                    hit(row, Part::Press(*which), says);
-                }
-            }
-            Line::Slide(which, said, share, says) => {
-                parts::word(ctx.canvas, ctx.font, Rect { height: 20.0, ..row }, said, text::SIDE, t.ink());
-                let track = Rect::new(row.x, row.y + 18.0, row.width, 18.0);
-                parts::slider(ctx.canvas, t, track, Some(share.clamp(0.0, 1.0)), over(track));
-                hit(track.expand(2.0), Part::Slide(*which), says);
-                tracks.push((*which, track));
-            }
-            Line::Pick(which, names, chosen, says) => {
-                let area = Rect::new(row.x, row.y, row.width, height::BUTTON);
-                parts::segments(ctx.canvas, ctx.font, t, area, names, Some(*chosen), pointer);
-                let wide = area.width / names.len() as f32;
-                for at in 0..names.len() {
-                    hit(Rect::new(area.x + at as f32 * wide, area.y, wide, area.height), Part::Pick(*which, at as u8), says);
-                }
-            }
-            Line::Choice(which, index, label, chosen, says) => {
-                let area = Rect { height: row.height - space::HAIR, ..row };
-                let words = Rect::new(row.x + space::INNER, row.y, row.width - 2.0 * space::INNER, area.height);
-                chosen_in(ctx, area, words, label, *chosen, over(area));
-                hit(area, Part::Row(*which, *index), says);
-            }
-            Line::Switch(which, name, is_on, says) => {
-                parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.ink());
-                parts::switch(ctx.canvas, t, row, Some(*is_on), over(row));
-                hit(row, Part::Press(*which), says);
-            }
-            Line::Note(said) => {
-                for (at, line) in notes(said).iter().enumerate() {
-                    let area = Rect::new(row.x, row.y + at as f32 * NOTE_LINE, row.width, NOTE_LINE);
-                    parts::word(ctx.canvas, ctx.font, area, line, text::SMALL, t.warning());
-                }
-            }
-            Line::Buttons(all) => {
-                let wide = (row.width - space::INNER * (all.len() - 1) as f32) / all.len() as f32;
-                for (at, (which, name, says)) in all.iter().enumerate() {
-                    let area = Rect::new(row.x + at as f32 * (wide + space::INNER), row.y + space::INNER, wide, height::BUTTON);
-                    let variant = if at + 1 == all.len() { Variant::Primary } else { Variant::Secondary };
-                    parts::button(ctx.canvas, ctx.font, t, area, Face::text(name), variant, over(area));
+                Line::Menu(which, name, chosen, says) => {
+                    parts::word(ctx.canvas, ctx.font, Rect { height: height::BUTTON, ..row }, name, text::SIDE, t.quiet());
+                    let area = Rect::new(row.x + NAMED, row.y, row.width - NAMED, height::BUTTON);
+                    let state = over(area);
+                    let arrow = Rect::new(area.right() - height::BUTTON, area.y, height::BUTTON, height::BUTTON);
+                    let place = Rect::new(area.x + space::INNER, area.y, arrow.x - area.x - space::INNER, area.height);
+                    chosen_in(ctx, area, place, chosen, false, state);
+                    parts::sign(ctx.canvas, arrow, Icon::DOWN, icon::ARROW, t.quiet());
                     hit(area, Part::Press(*which), says);
                 }
+                Line::Thing { slide, remove, file, name, share, says } => {
+                    let side = high - space::HAIR;
+                    let place = Rect::new(row.x, row.y, side, side);
+                    let end = Rect::new(row.right() - SHARE, row.y, SHARE, side);
+                    let track = Rect::new(row.center().x + space::INNER, row.y, end.x - row.center().x - space::INNER * 2.0, side);
+                    let word = Rect::new(place.right() + space::INNER, row.y, track.x - place.right() - space::INNER * 2.0, side);
+                    let shown = parts::fit(ctx.font, name, text::SIDE, word.width);
+                    parts::word(ctx.canvas, ctx.font, word, &shown, text::SIDE, t.ink());
+                    parts::slider(ctx.canvas, t, track, Some(share.clamp(0.0, 1.0)), over(track));
+                    hit(Rect::new(row.x, row.y, track.x - row.x, side), Part::Grip, name);
+                    hit(track, Part::Slide(*slide), "How often it is placed compared to the others");
+                    tracks.push((*slide, track));
+                    hit(end, Part::Press(*remove), "Remove");
+                    if over(row) == State::Over {
+                        let ink = if over(end) == State::Over { t.ink() } else { t.quiet() };
+                        parts::sign(ctx.canvas, end, Icon::CLOSE, icon::ARROW, ink);
+                    } else {
+                        parts::word_at_end(ctx.canvas, ctx.font, end, says, text::SMALL, t.quiet());
+                    }
+                    picture(ctx, place, file);
+                }
+                Line::Add(which, name, says) => {
+                    let state = over(row);
+                    let ink = if state == State::Over { t.ink() } else { t.quiet() };
+                    let sign = Rect::new(row.x, row.y, icon::USUAL, row.height);
+                    parts::sign(ctx.canvas, sign, Icon::ADD, icon::ARROW, ink);
+                    parts::word(ctx.canvas, ctx.font, Rect::new(sign.right() + space::TIGHT, row.y, row.width, row.height), name, text::SIDE, ink);
+                    hit(row, Part::Press(*which), says);
+                }
+                Line::Said(which, said, says) => {
+                    let ink = if !says.is_empty() && over(row) == State::Over { t.ink() } else { t.quiet() };
+                    for (at, line) in notes(said).iter().enumerate() {
+                        let area = Rect::new(row.x, row.y + at as f32 * NOTE_LINE, row.width, NOTE_LINE);
+                        parts::word(ctx.canvas, ctx.font, area, line, text::SMALL, ink);
+                    }
+                    if !says.is_empty() {
+                        hit(row, Part::Press(*which), says);
+                    }
+                }
+                Line::Slide(which, said, share, says) => {
+                    parts::word(ctx.canvas, ctx.font, Rect { height: 20.0, ..row }, said, text::SIDE, t.ink());
+                    let track = Rect::new(row.x, row.y + 18.0, row.width, 18.0);
+                    parts::slider(ctx.canvas, t, track, Some(share.clamp(0.0, 1.0)), over(track));
+                    hit(track.expand(2.0), Part::Slide(*which), says);
+                    tracks.push((*which, track));
+                }
+                Line::Number(which, name, value, share, says) => {
+                    let field = Rect::new(row.right() - 58.0, row.y + 2.0, 58.0, row.height - 4.0);
+                    let track = Rect::new(row.x + NAMED, row.y, field.x - row.x - NAMED - space::INNER, row.height);
+                    parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.quiet());
+                    parts::slider(ctx.canvas, t, track, Some(share.clamp(0.0, 1.0)), over(track));
+                    chosen_in(ctx, field, field.expand(-space::TIGHT), value, false, over(field));
+                    hit(track, Part::Slide(*which), says);
+                    hit(field, Part::Number(*which), says);
+                    tracks.push((*which, track));
+                }
+                Line::NumberAction { which, name, value, action, label } => {
+                    let x = row.x + NAMED;
+                    let width = (row.right() - x - space::INNER) * 0.5;
+                    let field = Rect::new(x, row.y + 2.0, width, row.height - 4.0);
+                    let button = Rect::new(field.right() + space::INNER, field.y, width, field.height);
+                    parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.quiet());
+                    chosen_in(ctx, field, field.expand(-space::TIGHT), value, false, over(field));
+                    parts::button(ctx.canvas, ctx.font, t, button, Face::text(label), Variant::Secondary, over(button));
+                    hit(field, Part::Number(*which), "Type the fracture seed");
+                    hit(button, Part::Press(*action), "Choose a new fracture seed");
+                }
+                Line::Pick(which, names, chosen, says) | Line::NamedPick(which, _, names, chosen, says) => {
+                    let mut area = Rect::new(row.x, row.y, row.width, height::BUTTON);
+                    if let Line::NamedPick(_, name, ..) = line {
+                        parts::word(ctx.canvas, ctx.font, area, name, text::SIDE, t.quiet());
+                        area = Rect::new(row.x + NAMED, row.y, row.width - NAMED, height::BUTTON);
+                    }
+                    parts::segments(ctx.canvas, ctx.font, t, area, names, Some(*chosen), pointer);
+                    let wide = area.width / names.len() as f32;
+                    for at in 0..names.len() {
+                        hit(Rect::new(area.x + at as f32 * wide, area.y, wide, area.height), Part::Pick(*which, at as u8), says);
+                    }
+                }
+                Line::Choice(which, index, label, chosen, says) => {
+                    let area = Rect { height: row.height - space::HAIR, ..row };
+                    let words = Rect::new(row.x + space::INNER, row.y, row.width - 2.0 * space::INNER, area.height);
+                    chosen_in(ctx, area, words, label, *chosen, over(area));
+                    hit(area, Part::Row(*which, *index), says);
+                }
+                Line::Switch(which, name, is_on, says) => {
+                    parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.ink());
+                    parts::switch(ctx.canvas, t, row, Some(*is_on), over(row));
+                    hit(row, Part::Press(*which), says);
+                }
+                Line::Note(said) => {
+                    for (at, line) in notes(said).iter().enumerate() {
+                        let area = Rect::new(row.x, row.y + at as f32 * NOTE_LINE, row.width, NOTE_LINE);
+                        parts::word(ctx.canvas, ctx.font, area, line, text::SMALL, t.warning());
+                    }
+                }
+                Line::Progress(said) => parts::word(ctx.canvas, ctx.font, row, said, text::SMALL, t.ink()),
+                Line::Buttons(all) | Line::Actions(all, _) | Line::Footer(all, _) => {
+                    let wide = (row.width - space::INNER * (all.len() - 1) as f32) / all.len() as f32;
+                    for (at, (which, name, says)) in all.iter().enumerate() {
+                        let inset = if matches!(line, Line::Buttons(_)) { space::INNER } else { space::INNER * 0.5 };
+                        let area = Rect::new(row.x + at as f32 * (wide + space::INNER), row.y + inset, wide, height::BUTTON);
+                        let primary = match line {
+                            Line::Actions(_, primary) | Line::Footer(_, primary) => *primary == Some(*which),
+                            _ => at + 1 == all.len(),
+                        };
+                        let variant = if primary { Variant::Primary } else { Variant::Secondary };
+                        parts::button(ctx.canvas, ctx.font, t, area, Face::text(name), variant, over(area));
+                        hit(area, Part::Press(*which), says);
+                    }
+                }
             }
-        }
+        });
+    }
+    if stands.most_scroll > 0.0 && body.height > 0.0 {
+        let thumb = (body.height * body.height / body_height).max(12.0).min(body.height);
+        let y = body.y + (body.height - thumb) * (stands.scroll / stands.most_scroll);
+        ctx.canvas.rounded_rect(Rect::new(panel.right() - 5.0, y, 2.0, thumb), 1.0, t.quiet());
     }
     if busy { Tracks::new() } else { tracks }
 }

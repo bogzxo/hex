@@ -1,15 +1,16 @@
 //! Find generated cut bakes that no project file or retained editor revision uses.
 
-use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use horizon::assets3d::cuts_in;
-use horizon_text::TextDocument;
 
+use crate::workspace::{TrashRecord, Workspace};
+use super::super::super::document::FileChange;
 use super::super::super::publish::{cut_file_size, unreferenced_cut_models};
 use super::{EngineWorkspaceView, LOADING, Line, Part};
 
@@ -29,6 +30,14 @@ struct Piece {
 }
 
 type Revisions = Vec<(PathBuf, u64)>;
+type CutSources = Vec<(String, Arc<String>)>;
+type CodeRevisions = Vec<(PathBuf, (u64, u64), Option<Vec<String>>)>;
+const CHANGED_REVIEW: &str = "The scene changed. Review the unused files again.";
+
+pub(in crate::engine) struct Trashed {
+    files: Vec<TrashRecord>,
+    error: Option<String>,
+}
 
 struct Scan {
     result: Receiver<Result<Vec<Piece>, String>>,
@@ -45,18 +54,29 @@ pub(super) struct Files {
     review: Option<Vec<Piece>>,
     removing: Option<Vec<Piece>>,
     refresh: bool,
+    changed: Option<Instant>,
+    trashing: bool,
     checked: bool,
     error: Option<String>,
 }
 
 impl Files {
     pub(super) fn reviewing(&self) -> bool {
-        self.review.is_some() || self.removing.is_some()
+        self.review.is_some() || self.removing.is_some() || self.trashing
             || self.scanning.as_ref().is_some_and(|scan| scan.remove.is_some())
     }
 
     pub(super) fn refresh(&mut self) {
         self.refresh = true;
+        self.changed = Some(Instant::now());
+    }
+
+    fn ready(&self) -> bool {
+        self.removing.is_some() || self.changed.is_none_or(|at| at.elapsed() >= super::REST)
+    }
+
+    fn needs_scan(&self) -> bool {
+        self.removing.is_some() || self.refresh || !self.checked && self.error.is_none()
     }
 
     pub(super) fn lines(&self, lines: &mut Vec<Line>) {
@@ -66,10 +86,21 @@ impl Files {
         if !self.checked {
             return;
         }
-        let count = self.found.len();
-        let size = cut_file_size(self.found.iter().map(|piece| piece.size).sum());
+        if !self.reviewing() {
+            if !self.found.is_empty() {
+                lines.push(Line::Add(REVIEW, "Remove Unused Files\u{2026}", "Review cut files before moving them to the trash"));
+            }
+            return;
+        }
+        let pieces = self.review.as_deref().unwrap_or(&self.found);
+        let count = pieces.len();
+        let size = cut_file_size(pieces.iter().map(|piece| piece.size).sum());
         let files = if count == 1 { "file" } else { "files" };
         lines.push(Line::Said(COUNT, format!("{count} unused cut {files} ({size})"), ""));
+        if self.trashing {
+            lines.push(Line::Said(COUNT, "Moving files to the trash\u{2026}".into(), ""));
+            return;
+        }
         if self.removing.is_some() || self.scanning.as_ref().is_some_and(|scan| scan.remove.is_some()) {
             lines.push(Line::Note("Checking the listed files before removing them.".into()));
         } else if let Some(review) = &self.review {
@@ -90,16 +121,16 @@ impl Files {
             let mut buttons = vec![(CANCEL, "Cancel".into(), "Keep the files")];
             if self.scanning.is_none() {
                 let files = if count == 1 { "File" } else { "Files" };
-                buttons.push((REMOVE, format!("Remove {count} {files}"), "Remove the unused cut files listed here"));
+                buttons.push((REMOVE, format!("Remove {count} {files}"), "Move the listed files to the trash"));
             }
             lines.push(Line::Buttons(buttons));
-        } else if count > 0 {
-            lines.push(Line::Buttons(vec![(REVIEW, "Remove Unused Files\u{2026}".into(), "Review the files before removing them")]));
         }
     }
 }
 
-fn unused(root: &Path, retained: &[(String, String)], code: Vec<(String, TextDocument)>) -> Result<Vec<Piece>, String> {
+fn unused(
+    root: &Path, retained: &CutSources, changes: &[Arc<[FileChange]>], code: Vec<(String, Vec<String>)>,
+) -> Result<Vec<Piece>, String> {
     let folder = root.canonicalize().map_err(|why| why.to_string())?.join("ruins");
     match fs::symlink_metadata(&folder) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
@@ -109,6 +140,12 @@ fn unused(root: &Path, retained: &[(String, String)], code: Vec<(String, TextDoc
         Ok(_) => {}
     }
     let mut found = Vec::new();
+    let history: Vec<_> = changes.iter().flat_map(|files| files.iter()).map(|file| {
+        let owner = relative(root, &file.path);
+        (owner, file.before.as_str(), file.after.as_str())
+    }).collect();
+    let retained = retained.iter().map(|(file, text)| (file.as_str(), text.as_str())).chain(
+        history.iter().flat_map(|(file, before, after)| [(file.as_str(), *before), (file.as_str(), *after)]));
     for path in unreferenced_cut_models(root, retained, code)? {
         let entry = root.join(&path);
         let meta = entry.symlink_metadata().map_err(|why| why.to_string())?;
@@ -118,6 +155,37 @@ fn unused(root: &Path, retained: &[(String, String)], code: Vec<(String, TextDoc
         }
     }
     Ok(found)
+}
+
+fn relative(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+fn trash_listed(
+    root: &Path, remove: Vec<Piece>, found: &[Piece],
+    trash: impl Fn(&Path) -> io::Result<TrashRecord>,
+) -> Trashed {
+    let mut result = Trashed { files: Vec::new(), error: None };
+    if !safe_folder(root) {
+        result.error = Some("The ruins folder has moved. Review the unused files again.".into());
+        return result;
+    }
+    for piece in remove.iter().filter(|piece| found.contains(piece)) {
+        let file = root.join(&piece.path);
+        let unchanged = file.symlink_metadata().is_ok_and(|meta| {
+            meta.is_file() && meta.len() == piece.size && meta.modified().ok() == Some(piece.written)
+        });
+        if unchanged {
+            match trash(&file) {
+                Ok(record) => result.files.push(record),
+                Err(why) => {
+                    result.error = Some(format!("Can't move {} to the trash: {why}", piece.path));
+                    break;
+                }
+            }
+        }
+    }
+    result
 }
 
 fn safe_folder(root: &Path) -> bool {
@@ -158,29 +226,35 @@ impl EngineWorkspaceView {
         open.region.active.then_some(&mut open.region.unused)
     }
 
-    fn scan_cut_files(&mut self, code: Vec<(PathBuf, (u64, u64), Option<TextDocument>)>) -> bool {
+    fn retained_cuts(&self, root: &Path) -> (CutSources, Vec<Arc<[FileChange]>>) {
+        let mut retained = Vec::new();
+        let mut changes = Vec::new();
+        for document in self.cut_documents() {
+            let owner = relative(root, &document.path);
+            let (texts, files) = document.cut_file_snapshots();
+            retained.extend(texts.into_iter().map(|text| (owner.clone(), text)));
+            changes.extend(files);
+        }
+        (retained, changes)
+    }
+
+    fn scan_cut_files(&mut self, code: CodeRevisions) -> bool {
         let Some(root) = self.project.clone() else { return false };
         let versions = self.cut_versions();
-        let mut retained = BTreeSet::new();
-        for document in self.cut_documents() {
-            document.cut_file_references(|path, source| {
-                let owner = path.strip_prefix(&root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-                retained.insert((owner, source.to_owned()));
-            });
-        }
-        let retained: Vec<_> = retained.into_iter().collect();
+        let (retained, changes) = self.retained_cuts(&root);
         let code_versions = code.iter().map(|(path, key, _)| (path.clone(), *key)).collect();
         let (tell, result) = channel();
         let work = move || {
             let drafts = code.into_iter().filter_map(|(path, _, draft)| {
-                let owner = path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/");
-                Some((owner, draft?))
+                path.strip_prefix(&root).ok()?;
+                Some((relative(&root, &path), draft?))
             }).collect();
-            _ = tell.send(unused(&root, &retained, drafts));
+            _ = tell.send(unused(&root, &retained, &changes, drafts));
         };
         let Some(state) = self.unused_cut_files() else { return false };
         let remove = state.removing.take();
         state.refresh = false;
+        state.changed = None;
         match std::thread::Builder::new().name("hex-unused-cuts".into()).spawn(work) {
             Ok(_) => state.scanning = Some(Scan { result, versions, code: code_versions, remove }),
             Err(why) => state.error = Some(format!("Can't check cut files: {why}")),
@@ -217,26 +291,24 @@ impl EngineWorkspaceView {
             return None;
         }
         let state = &open.region.unused;
-        if state.scanning.is_some() {
+        if state.scanning.is_some() || state.trashing {
             Some(false)
-        } else if self.saves.shape_save.is_none()
-            && (state.removing.is_some() || state.refresh || !state.checked && state.error.is_none())
-        {
-            Some(true)
+        } else if self.saves.shape_save.is_none() && state.needs_scan() {
+            Some(state.ready())
         } else {
             None
         }
     }
 
-    pub(crate) fn follow_unused_cut_files(
-        &mut self,
-        code: Vec<(PathBuf, (u64, u64), Option<TextDocument>)>,
-    ) -> Option<f32> {
+    pub(crate) fn follow_unused_cut_files(&mut self, code: CodeRevisions) -> Option<f32> {
         let busy = self.saves.shape_save.is_some();
         let state = self.unused_cut_files()?;
         let Some(scanning) = &state.scanning else {
-            if !busy && (state.removing.is_some() || state.refresh || !state.checked && state.error.is_none()) {
-                return self.scan_cut_files(code).then_some(LOADING);
+            if state.trashing {
+                return Some(LOADING);
+            }
+            if !busy && state.needs_scan() {
+                return (!state.ready() || self.scan_cut_files(code)).then_some(LOADING);
             }
             return None;
         };
@@ -255,35 +327,49 @@ impl EngineWorkspaceView {
         };
         let code: Vec<_> = code.into_iter().map(|(path, key, _)| (path, key)).collect();
         if scan.versions != current || scan.code != code || busy {
-            state.refresh = true;
+            state.refresh();
             if scan.remove.is_some() {
-                state.error = Some("The scene changed. Review the unused files again.".into());
+                state.error = Some(CHANGED_REVIEW.into());
             }
             return Some(LOADING);
         }
         state.checked = true;
+        if state.error.as_deref() != Some(CHANGED_REVIEW) {
+            state.error = None;
+        }
         if let Some(remove) = scan.remove {
-            if !safe_folder(&root) {
-                state.error = Some("The ruins folder has moved. Review the unused files again.".into());
-                return Some(0.0);
-            }
-            let allowed: Vec<_> = remove.iter().filter(|piece| found.contains(piece)).collect();
-            for piece in allowed {
-                let file = root.join(&piece.path);
-                let unchanged = file.symlink_metadata().is_ok_and(|meta| {
-                    meta.is_file() && meta.len() == piece.size && meta.modified().ok() == Some(piece.written)
-                });
-                if unchanged && let Err(why) = fs::remove_file(&file) {
-                    state.error = Some(format!("Can't remove {}: {why}", piece.path));
-                    break;
+            let (tell, answer) = channel();
+            let work = move || _ = tell.send(trash_listed(&root, remove, &found, Workspace::trash_in_hex));
+            match std::thread::Builder::new().name("hex-trash-unused-cuts".into()).spawn(work) {
+                Ok(_) => {
+                    state.trashing = true;
+                    self.cut_trash = Some(answer);
+                    return Some(LOADING);
                 }
+                Err(why) => state.error = Some(format!("Can't move unused cut files to the trash: {why}")),
             }
-            state.refresh = true;
         } else {
             state.found = found;
         }
         Some(0.0)
     }
+
+    pub(crate) fn take_cut_trash(&mut self) -> (bool, Vec<TrashRecord>) {
+        let Some(answer) = &self.cut_trash else { return (false, Vec::new()); };
+        let result = match answer.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return (true, Vec::new()),
+            Err(TryRecvError::Disconnected) => Trashed { files: Vec::new(), error: Some("Moving cut files to the trash ended early.".into()) },
+        };
+        self.cut_trash = None;
+        if let Some(state) = self.unused_cut_files() {
+            state.trashing = false;
+            state.error = result.error;
+            state.refresh();
+        }
+        (false, result.files)
+    }
+
 }
 
 #[cfg(test)]
@@ -293,7 +379,7 @@ mod tests {
     use horizon::blockout3d::csg::BlockTree;
     use horizon::blockout3d::pieces::{Region, Removed};
     use horizon::blockout3d::{BlockShape, BlockSpec};
-    use horizon_text::{TextEdit, TextPosition};
+    use horizon_text::{TextDocument, TextEdit, TextPosition};
 
     use super::*;
 
@@ -331,9 +417,8 @@ mod tests {
         let mut scene = super::super::Document::parse(main, text.to_owned()).unwrap();
         scene.change_text(text.replace("main.glb", "undo.glb")).unwrap();
         scene.change_text(text.to_owned()).unwrap();
-        let mut retained = Vec::new();
-        scene.cut_file_references(|_, source| retained.push(("scenes/Main.scene.hor".into(), source.to_owned())));
-
+        let (texts, files) = scene.cut_file_snapshots();
+        let retained = texts.into_iter().map(|text| ("scenes/Main.scene.hor".into(), text)).collect();
         let line = r#"asset: "ruins/code.glb""#;
         let mut code = TextDocument::from_text(line);
         assert!(code.apply_edits(&[TextEdit {
@@ -345,8 +430,66 @@ mod tests {
         }]));
         redo.undo();
 
-        let authored = vec![("scenes/Code.scene.hor".into(), code), ("prefabs/Redo.prefab.hor".into(), redo)];
-        let found = unused(root, &retained, authored).unwrap();
+        let authored = [("scenes/Code.scene.hor", code), ("prefabs/Redo.prefab.hor", redo)].into_iter().map(|(name, document)| {
+            let mut lines = Vec::new();
+            document.visit_retained_lines(|line| lines.push(line.to_owned()));
+            (name.to_owned(), lines)
+        }).collect();
+        let found = unused(root, &retained, &files, authored).unwrap();
         assert_eq!(found.iter().map(|piece| piece.path.as_str()).collect::<Vec<_>>(), ["ruins/unused.glb"]);
     }
+
+    #[test]
+    fn removal_trashes_only_the_unchanged_unreferenced_files() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let ruins = root.join("ruins");
+        let trash = root.join("trash");
+        fs::create_dir(&ruins).unwrap();
+        fs::create_dir(&trash).unwrap();
+        let piece = |name: &str| {
+            let path = format!("ruins/{name}.glb");
+            fs::write(root.join(&path), name.as_bytes()).unwrap();
+            let meta = fs::metadata(root.join(&path)).unwrap();
+            Piece { path, size: meta.len(), written: meta.modified().unwrap() }
+        };
+        let removable = piece("removable");
+        let changed = piece("changed");
+        let referenced = piece("referenced");
+        fs::write(root.join(&changed.path), b"new data that changes the recorded size").unwrap();
+        let found = [removable.clone(), changed.clone()];
+        let removed = trash_listed(root, vec![removable.clone(), changed.clone(), referenced.clone()], &found, |path| {
+            let to = trash.join(path.file_name().unwrap());
+            fs::rename(path, &to)?;
+            Ok(TrashRecord { original: path.to_path_buf(), trashed: to, info_file: None, is_dir: false })
+        });
+        assert!(removed.error.is_none());
+        assert_eq!(removed.files.len(), 1);
+        assert_eq!(fs::read(&removed.files[0].trashed).unwrap(), b"removable");
+        assert!(!root.join(&removable.path).exists());
+        assert!(root.join(&changed.path).is_file());
+        assert!(root.join(&referenced.path).is_file());
+    }
+
+    #[test]
+    fn starting_a_cut_file_scan_shares_eighty_large_undo_steps() {
+        let root = Path::new("project");
+        let source = format!("scene 3d\nentity Wall {{}}\n// {}\n", "model data ".repeat(48_000));
+        let mut document = super::super::Document::parse(root.join("scenes/Main.scene.hor"), source).unwrap();
+        for i in 0..80 {
+            let before = document.source.clone();
+            document.source.push_str(&format!("// revision {i}\n"));
+            document.finish_edit(before);
+        }
+        let mut editor = EngineWorkspaceView::new();
+        editor.document = Some(document);
+        let began = Instant::now();
+        let (first, _) = editor.retained_cuts(root);
+        let took = began.elapsed();
+        let (second, _) = editor.retained_cuts(root);
+        assert_eq!(first.len(), 82);
+        assert!(first.iter().skip(2).zip(second.iter().skip(2)).all(|((_, a), (_, b))| Arc::ptr_eq(a, b)));
+        assert!(took < std::time::Duration::from_millis(16), "snapshot took {took:?}");
+    }
+
 }

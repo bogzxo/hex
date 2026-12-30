@@ -918,6 +918,21 @@ impl super::HexApp {
     }
 
     fn engine_cut_files_tick(&mut self) -> bool {
+        let (trashing, moved) = workspace_mut!(self).map_or((false, Vec::new()), EngineWorkspaceView::take_cut_trash);
+        if !moved.is_empty() {
+            let panel = self.explorer_panel;
+            let events = self.with_sidebar_ui(|ui| {
+                let panel = ui.get_mut::<crate::workspace::ExplorerPanel>(panel?)?;
+                panel.workspace_mut().record_trashed_files(moved);
+                Some(panel.take_events())
+            }).flatten();
+            if let Some(events) = events {
+                self.workspace_handle_events(events);
+            }
+        }
+        if trashing {
+            return true;
+        }
         let Some(snapshot) = workspace!(self).and_then(EngineWorkspaceView::cut_files_check) else {
             return false;
         };

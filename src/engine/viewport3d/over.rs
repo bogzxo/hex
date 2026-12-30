@@ -226,13 +226,16 @@ impl EngineWorkspaceView {
         over.clear();
         over.plates.extend([numbers(view), legend(view.stage.debug, &view.stats)]);
         over.axes = Some(view.stage.camera.rotation());
-        self.lay_marks(over, sight, &view.sight(), pointer);
+        let cut_open = view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_open);
+        self.lay_marks(over, sight, &view.sight(), pointer, cut_open);
         over.spot = view.carried.as_ref().and_then(|carried| carried.spot);
         // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
         for cut in self.chosen_cuts(view) {
             over.shapes.push(gizmos3d::edges(cut, theme));
         }
-        self.lay_handles(over, theme, view, sight);
+        if !cut_open {
+            self.lay_handles(over, theme, view, sight);
+        }
         if let (Some(document), Some(index)) = (&self.document, self.selected()) {
             for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
             for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
@@ -257,9 +260,7 @@ impl EngineWorkspaceView {
         if let (Some(open), Some(index)) = (&view.breaking, self.selected())
             && let Some(place) = view.scene.id_of(index).and_then(|id| view.scene.world.world_matrix(id))
         {
-            if let Some(hint) = open.region_hint() {
-                over.plates.push(Plate::new(PlateCorner::BottomLeft).line(hint));
-            }
+            open.lay_region_handles(over, place.into(), sight, theme);
             for shape in open.shapes(place.into(), theme) {
                 over.shapes.push(shape);
             }

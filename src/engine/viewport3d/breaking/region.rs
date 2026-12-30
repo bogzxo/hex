@@ -12,9 +12,10 @@ use horizon::blockout3d::pieces::RegionShape;
 use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, cuts_of};
 use horizon::render3d::nanite::CollisionMesh;
 use horizon::scene::EntityId;
+use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
-use horizon_ui::Theme;
-use horizon_ui::overlay::{Form, Shape};
+use horizon_ui::{Cursor, Theme};
+use horizon_ui::overlay::{Form, Handle, HandleForm, Knob, Shape};
 
 use super::super::super::cutting::{self, CUT};
 use super::super::super::document::Document;
@@ -22,8 +23,9 @@ use super::super::super::library3d::Library3D;
 use super::super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::super::world3d::DocumentWorld3D;
 use super::super::ground::meets;
+use super::super::{Grasp, Hold, OverScene};
 use super::super::measure::Measurer;
-use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, LOADING, Line, NOTHING, Part, THICK, grown, number, pipeline, share_of, stem_of};
+use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, LOADING, Line, Part, THICK, grown, number, pipeline, share_of, stem_of};
 
 const AREA: u8 = 80;
 const SHAPE: u8 = 81;
@@ -46,6 +48,8 @@ pub(super) const SAVED_FIRST: u8 = 97;
 const SAVED_ROWS: usize = 3;
 const SUPPORT_WIDTH: u8 = 100;
 pub(super) const APPLY_ALL: u8 = 101;
+const ADVANCED: u8 = 108;
+pub(in crate::engine) const RENAME: u8 = 109;
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -60,11 +64,28 @@ const SHAPE_NAMES: [&str; 3] = ["Sphere", "Box", "Stroke"];
 const AREAS: [&str; 2] = ["Whole Model", "Region"];
 const BEHAVIOR: [&str; 2] = ["Vanish", "Rubble"];
 
+struct SizeKnob {
+    id: u8,
+    axis: usize,
+    at: Vec2,
+    direction: Vec2,
+    metres: f32,
+    knob: Knob,
+}
+
+struct Sizing {
+    handle: SizeKnob,
+    from: Vec2,
+    before: Vec3,
+}
+
 #[derive(Default)]
 pub(super) struct Regions {
     pub(super) active: bool,
     draft: Cut3D,
     placed: bool,
+    advanced: bool,
+    sizing: Option<Sizing>,
     picking: bool,
     stroke_started: bool,
     mesh: Option<Arc<CollisionMesh>>,
@@ -82,7 +103,11 @@ pub(super) struct Regions {
 }
 
 pub(super) fn area(region: bool) -> Line {
-    Line::Pick(AREA, &AREAS, usize::from(region), "Area of the break")
+    if region {
+        Line::NamedPick(AREA, "Area", &AREAS, 1, "Area of the break")
+    } else {
+        Line::Pick(AREA, &AREAS, 0, "Area of the break")
+    }
 }
 
 impl Regions {
@@ -169,18 +194,25 @@ impl Regions {
     }
 
     pub(super) fn placement_hint(&self) -> Option<&'static str> {
-        if !self.wants_placement() {
+        if !self.active || self.writing || self.unused.reviewing() {
             return None;
         }
-        Some(if self.draft.shape == RegionShape::Stroke {
-            "Drag across the model to mark the cut."
+        Some(if self.wants_placement() {
+            if self.draft.shape == RegionShape::Stroke {
+                "Drag across the model to mark the cut."
+            } else {
+                "Drag the region onto a corner, an edge or a wall. Everything outside stays as it is."
+            }
+        } else if self.placed && self.draft.shape != RegionShape::Stroke {
+            "Drag a handle to resize the cut. Use Place Region to move it."
         } else {
-            "Drag the region onto a corner, an edge or a wall. Everything outside stays as it is."
+            "Choose a cut to edit it, or use Place Region to make another."
         })
     }
 
     fn fresh(&mut self) {
         self.selected = None;
+        self.sizing = None;
         self.placed = false;
         self.picking = false;
         self.draft.points.clear();
@@ -213,28 +245,10 @@ impl Regions {
         }
         let cut = &self.draft;
         let shape = SHAPES.iter().position(|known| *known == cut.shape).unwrap_or(0);
-        lines.push(Line::Pick(SHAPE, &SHAPE_NAMES, shape, "Region shape"));
-        let placing = if cut.shape == RegionShape::Stroke {
-            "Draw Stroke"
-        } else {
-            "Place Region"
-        };
-        let explains = if cut.shape == RegionShape::Stroke {
-            "Drag across the model to mark the cut"
-        } else {
-            "Drag onto a corner, edge or wall"
-        };
-        lines.push(Line::Switch(PLACE, placing, self.picking, explains));
-        let size = |id, name, value| {
-            Line::Slide(
-                id,
-                format!("{name}  {} m", number(value)),
-                share_of(SIZE, value),
-                "Size of the removed region",
-            )
-        };
+        lines.push(Line::NamedPick(SHAPE, "Shape", &SHAPE_NAMES, shape, "Region shape"));
+        let size = |id, name, value| Line::Number(id, name, format!("{} m", number(value)), share_of(SIZE, value), "Size of the removed region");
         match cut.shape {
-            RegionShape::Sphere => lines.push(size(SIZE_X, "Diameter", cut.size.x)),
+            RegionShape::Sphere => lines.push(size(SIZE_X, "Size", cut.size.x)),
             RegionShape::Stroke => lines.push(size(SIZE_X, "Width", cut.size.x)),
             RegionShape::Box => lines.extend([
                 size(SIZE_X, "Width", cut.size.x),
@@ -242,71 +256,44 @@ impl Regions {
                 size(SIZE_Z, "Depth", cut.size.z),
             ]),
         }
-        lines.push(Line::Slide(
-            JAGGED,
-            format!("Jaggedness  {:.0}%", cut.jaggedness * 100.0),
-            cut.jaggedness,
-            "Roughness of the fracture surface",
-        ));
-        let interior = if cut.interior.is_empty() {
-            NOTHING
-        } else {
-            stem_of(cut.interior.as_str())
-        };
-        lines.push(Line::Menu(INTERIOR, "Interior", interior.to_owned(), "Texture of the fracture surface"));
-        lines.push(Line::Slide(
-            THICKNESS,
-            format!("Thickness  {} m", number(cut.thickness)),
-            share_of(THICK, cut.thickness),
-            "Thickness of flat surfaces where they break",
-        ));
-        lines.push(Line::Slide(
-            SUPPORT_WIDTH,
-            format!("Support  {} m", number(cut.support_width)),
-            (cut.support_width / MOST_SUPPORT).clamp(0.0, 1.0),
-            "Narrow supports break away. Wider supports can fail under load.",
-        ));
+        lines.push(Line::Number(JAGGED, "Jaggedness", format!("{:.0}%", cut.jaggedness * 100.0), cut.jaggedness, "Roughness of the fracture surface"));
+        let inside = if cut.interior.is_empty() { "From Surface" } else { stem_of(cut.interior.as_str()) };
+        lines.push(Line::Menu(INTERIOR, "Inside", inside.to_owned(), "Texture of the fracture surface"));
+        lines.push(Line::Section(""));
         let rubble = cut.removed == CutRemoved3D::Rubble;
-        lines.push(Line::Pick(REMOVED, &BEHAVIOR, usize::from(rubble), "What becomes of the removed part"));
+        lines.push(Line::NamedPick(REMOVED, "Pieces", &BEHAVIOR, usize::from(rubble), "What becomes of the removed part"));
         if rubble {
-            lines.push(Line::Slide(
-                CHUNKS,
-                format!("Chunks  {}", cut.chunks),
-                share_of(COUNT, cut.chunks as f32),
-                "Approximate number of rubble pieces",
-            ));
+            lines.push(Line::Number(CHUNKS, "Chunks", cut.chunks.to_string(), share_of(COUNT, cut.chunks as f32), "Approximate number of rubble pieces"));
         }
-        lines.push(Line::Buttons(vec![(SEED, format!("New Seed  ({})", cut.seed), "Choose a new fracture seed")]));
-        for (row, (name, cut)) in self.saved.iter().skip(self.page * SAVED_ROWS).take(SAVED_ROWS).enumerate() {
-            let mark = if self.selected.as_ref() == Some(name) { "●" } else { "○" };
-            let result = if cut.removed == CutRemoved3D::Rubble {
-                format!("{} chunks", cut.chunks)
-            } else {
-                "vanish".to_owned()
-            };
-            lines.push(Line::Said(
-                SAVED_FIRST + row as u8,
-                format!("{mark}  {name}  ·  {result}"),
-                "Edit this cut",
-            ));
+        lines.push(Line::NumberAction { which: SEED, name: "Seed", value: cut.seed.to_string(), action: SEED, label: "Reseed" });
+        if !self.saved.is_empty() {
+            lines.push(Line::Section("Cuts"));
+            for (row, (name, cut)) in self.saved.iter().skip(self.page * SAVED_ROWS).take(SAVED_ROWS).enumerate() {
+                let result = if cut.removed == CutRemoved3D::Rubble {
+                    format!("{} chunks", cut.chunks)
+                } else {
+                    "Vanish".to_owned()
+                };
+                let index = self.page * SAVED_ROWS + row;
+                let label = cut_label(name, index);
+                let shape = SHAPES.iter().position(|shape| *shape == cut.shape).unwrap_or(0);
+                lines.push(Line::Choice(SAVED_FIRST, index, format!("{label}, {}  \u{b7}  {result}", SHAPE_NAMES[shape]), self.selected.as_ref() == Some(name), "Edit this cut"));
+            }
+        }
+        if self.selected.is_some() {
+            lines.push(Line::Actions(vec![(RENAME, "Rename Cut".into(), "Change the name of the selected cut")], None));
         }
         if self.saved.len() > SAVED_ROWS {
-            lines.push(Line::Buttons(vec![
+            lines.push(Line::Actions(vec![
                 (PREVIOUS, "Previous".to_owned(), "Show the previous cuts"),
                 (NEXT, "Next".to_owned(), "Show the next cuts"),
-            ]));
+            ], None));
         }
-        let mut buttons = Vec::new();
-        if self.selected.is_some() {
-            buttons.push((REMOVE, "Remove Cut".to_owned(), "Remove this cut and apply the others"));
-            buttons.push((NEW, "New".to_owned(), "Start another region"));
-        }
-        if self.placed {
-            let label = if self.selected.is_some() { "Apply" } else { "Add Cut" };
-            buttons.push((ADD, label.to_owned(), "Bake the cuts into a model"));
-        }
-        if !buttons.is_empty() {
-            lines.push(Line::Buttons(buttons));
+        lines.push(Line::Switch(PLACE, if cut.shape == RegionShape::Stroke { "Draw Stroke" } else { "Place Region" }, self.picking, "Place the cut in the viewport"));
+        lines.push(Line::Add(ADVANCED, if self.advanced { "Hide Advanced" } else { "Advanced" }, "Thickness and support settings"));
+        if self.advanced {
+            lines.push(Line::Number(THICKNESS, "Thickness", format!("{} m", number(cut.thickness)), share_of(THICK, cut.thickness), "Thickness of flat surfaces where they break"));
+            lines.push(Line::Number(SUPPORT_WIDTH, "Support Width", format!("{} m", number(cut.support_width)), (cut.support_width / MOST_SUPPORT).clamp(0.0, 1.0), "Narrow supports break away. Wider supports can fail under load."));
         }
         match self.bake {
             Some(BakeState::UpToDate) => lines.push(Line::Said(STATUS, "Up to date".into(), "")),
@@ -315,14 +302,70 @@ impl Regions {
             Some(BakeState::Missing) => lines.push(Line::Note("The file is missing or can't be read.".into())),
             None => {}
         }
-        if matches!(self.bake, Some(BakeState::Outdated | BakeState::Missing)) {
-            lines.push(Line::Buttons(vec![(APPLY_ALL, "Apply Cuts".to_owned(), "Bake all enabled cuts")]));
-        }
         self.unused.lines(&mut lines);
+        let mut buttons = Vec::new();
+        if self.selected.is_some() {
+            buttons.push((REMOVE, "Remove Cut".into(), "Remove this cut and apply the others"));
+            buttons.push((NEW, "New".into(), "Start another region"));
+        }
+        let primary = if self.placed {
+            let name = if self.selected.is_some() { "Apply" } else { "Add Cut" };
+            buttons.push((ADD, name.into(), "Bake the cuts into a model"));
+            Some(ADD)
+        } else if matches!(self.bake, Some(BakeState::Outdated | BakeState::Missing)) {
+            buttons.push((APPLY_ALL, "Apply Cuts".into(), "Bake all enabled cuts"));
+            Some(APPLY_ALL)
+        } else {
+            None
+        };
         if self.writing {
-            lines.push(Line::Said(STATUS, "Applying cuts… Press Esc to stop.".to_owned(), ""));
+            lines.push(Line::Progress("Applying cuts\u{2026} Press Esc to stop."));
+        }
+        if !buttons.is_empty() {
+            lines.push(Line::Footer(buttons, primary));
         }
         lines
+    }
+
+    fn number(&self, which: u8) -> Option<String> {
+        let cut = &self.draft;
+        Some(match which {
+            SIZE_X => number(cut.size.x),
+            SIZE_Y => number(cut.size.y),
+            SIZE_Z => number(cut.size.z),
+            JAGGED => number(cut.jaggedness * 100.0),
+            THICKNESS => number(cut.thickness),
+            SUPPORT_WIDTH => number(cut.support_width),
+            CHUNKS => cut.chunks.to_string(),
+            SEED => cut.seed.to_string(),
+            _ => return None,
+        })
+    }
+
+    fn set_number(&mut self, which: u8, text: &str) -> Result<(), &'static str> {
+        let text = text.trim();
+        let cut = &mut self.draft;
+        if matches!(which, SEED | CHUNKS) {
+            let whole = text.parse::<u32>().map_err(|_| "Enter a whole number.")?;
+            if which == SEED {
+                cut.seed = whole;
+            } else {
+                cut.chunks = whole.clamp(COUNT.0 as u32, COUNT.1 as u32);
+            }
+            return Ok(());
+        }
+        let value = text.parse::<f32>().ok().filter(|value| value.is_finite()).ok_or("Enter a number.")?;
+        match which {
+            SIZE_X if cut.shape == RegionShape::Sphere => cut.size = Vec3::splat(value.clamp(SIZE.0, SIZE.1)),
+            SIZE_X => cut.size.x = value.clamp(SIZE.0, SIZE.1),
+            SIZE_Y => cut.size.y = value.clamp(SIZE.0, SIZE.1),
+            SIZE_Z => cut.size.z = value.clamp(SIZE.0, SIZE.1),
+            JAGGED => cut.jaggedness = (value / 100.0).clamp(0.0, 1.0),
+            THICKNESS => cut.thickness = value.clamp(THICK.0, THICK.1),
+            SUPPORT_WIDTH => cut.support_width = value.clamp(0.0, MOST_SUPPORT),
+            _ => return Err("This field is no longer available."),
+        }
+        Ok(())
     }
 
     pub(super) fn slide(&mut self, which: u8, share: f32) {
@@ -338,6 +381,52 @@ impl Regions {
             SUPPORT_WIDTH => cut.support_width = (share.clamp(0.0, 1.0) * MOST_SUPPORT * 100.0).round() / 100.0,
             CHUNKS => cut.chunks = grown(COUNT, share).round() as u32,
             _ => {}
+        }
+    }
+
+    fn size_knobs(&self, place: Affine3A, sight: &CameraSight) -> Vec<SizeKnob> {
+        if !self.active || !self.placed || self.writing || self.unused.reviewing() {
+            return Vec::new();
+        }
+        let cut = self.draft.cut().region;
+        let center = place.transform_point3(cut.center);
+        let Some(origin) = sight.on_screen(center) else { return Vec::new() };
+        let (_, rotation, _) = place.to_scale_rotation_translation();
+        let turn = rotation * cut.rotation;
+        let camera = sight.camera().rotation();
+        let directions: Vec<_> = match cut.shape {
+            RegionShape::Sphere => [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y].map(|way| (0, camera * way, Knob::Round)).into(),
+            RegionShape::Box => Vec3::AXES.into_iter().enumerate().flat_map(|(i, axis)| {
+                let direction = turn * axis;
+                [(i, direction, Knob::Square), (i, -direction, Knob::Square)]
+            }).collect(),
+            RegionShape::Stroke => return Vec::new(),
+        };
+        let mut knobs: Vec<_> = directions.into_iter().enumerate().filter_map(|(id, (axis, way, knob))| {
+            let spot = center + way * (cut.size[axis] * 0.5);
+            let at = sight.on_screen(spot)?;
+            let arm = at - origin;
+            let length = arm.length();
+            (length >= 6.0 && sight.area().contains(at)).then_some((sight.depth(spot), SizeKnob {
+                id: id as u8, axis, at, direction: arm / length, metres: cut.size[axis] / length, knob,
+            }))
+        }).collect();
+        knobs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        knobs.into_iter().map(|(_, knob)| knob).collect()
+    }
+
+    pub(super) fn lay_size_knobs(&self, over: &mut OverScene, place: Affine3A, sight: &CameraSight, theme: &Theme) {
+        for knob in self.size_knobs(place, sight) {
+            over.handles.push(Handle {
+                id: Grasp::CutSize(knob.id),
+                name: "Resize cut".into(),
+                form: HandleForm::Knob { at: knob.at, knob: knob.knob, size: 5.0 },
+                ink: theme.accent,
+                cursor: Cursor::Grab,
+            });
+        }
+        if let Some(sizing) = &self.sizing {
+            over.held = Some(Grasp::CutSize(sizing.handle.id));
         }
     }
 
@@ -374,7 +463,7 @@ impl Regions {
             .saved
             .iter()
             .filter(|(name, _)| self.selected.as_ref() != Some(name))
-            .flat_map(|(_, cut)| draw(cut).into_iter().map(|form| Shape::new(form).lined(1.0, theme.warning())))
+            .flat_map(|(_, cut)| draw(cut).into_iter().map(|form| Shape::new(form).lined(1.0, theme.accent.with_alpha(0.28))))
             .collect();
         if self.placed {
             shapes.extend(draw(&self.draft).into_iter().map(|form| Shape::new(form).lined(2.0, theme.accent)));
@@ -383,7 +472,36 @@ impl Regions {
     }
 }
 
+fn cut_label(name: &str, index: usize) -> String {
+    if name.strip_prefix("cut3D").is_some_and(|tail| tail.chars().all(|ch| ch.is_ascii_digit())) {
+        format!("Cut {}", index + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
 impl EngineWorkspaceView {
+    pub(in crate::engine) fn type_cut_name(&mut self, name: &str) -> Result<(), String> {
+        let index = self.break_now().ok_or("This cut is no longer open.")?;
+        let state = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut())
+            .map(|open| &mut open.region).filter(|state| state.active && !state.writing)
+            .ok_or("This cut is no longer open.")?;
+        let selected = state.selected.as_deref().ok_or("Select a cut first.")?;
+        let document = self.document.as_mut().ok_or("The scene isn't open.")?;
+        let at = document.entities[index].components.iter().position(|part| part.kind == CUT && part.name == selected)
+            .ok_or("This cut is no longer available.")?;
+        document.rename_component(index, at, name)?;
+        state.selected = Some(name.trim().to_owned());
+        Ok(())
+    }
+
+    pub(in crate::engine) fn type_cut_number(&mut self, which: u8, value: &str) -> Result<(), &'static str> {
+        let state = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut())
+            .map(|open| &mut open.region).filter(|state| state.active && !state.writing)
+            .ok_or("This cut is no longer open.")?;
+        state.set_number(which, value)
+    }
+
     pub(in crate::engine) fn begin_region(&mut self) {
         self.end_array(true);
         self.end_scatter(true);
@@ -450,6 +568,19 @@ impl EngineWorkspaceView {
             }
             Part::Press(INTERIOR) => self.offer(super::Offers::Interiors),
             Part::Press(SEED) => state.draft.seed = state.draft.seed.wrapping_add(1),
+            Part::Press(ADVANCED) => state.advanced = !state.advanced,
+            Part::Press(RENAME) => {
+                if let Some((index, (name, _))) = state.saved.iter().enumerate().find(|(_, (name, _))| Some(name) == state.selected.as_ref()) {
+                    let label = cut_label(name, index);
+                    self.begin_edit(super::super::super::Edit::CutName, label);
+                }
+            }
+            Part::Number(which) => {
+                if let Some(value) = state.number(which) {
+                    self.begin_edit(super::super::super::Edit::CutNumber(which), value);
+                }
+            }
+            Part::Row(SAVED_FIRST, index) => state.select(index),
             Part::Press(PREVIOUS) => state.page = state.page.saturating_sub(1),
             Part::Press(NEXT) => state.page = (state.page + 1).min(state.saved.len().saturating_sub(1) / SAVED_ROWS),
             Part::Press(row) if (SAVED_FIRST..SAVED_FIRST + SAVED_ROWS as u8).contains(&row) => {
@@ -465,6 +596,39 @@ impl EngineWorkspaceView {
             _ => {}
         }
         true
+    }
+
+    pub(in crate::engine::viewport3d) fn begin_region_size(&mut self, point: Vec2, area: Rect) -> bool {
+        let index = self.break_now();
+        let Some(view) = self.view3d.get_mut() else { return false };
+        let Some(place) = index.and_then(|index| view.scene.id_of(index)).and_then(|id| view.scene.world.world_matrix(id)) else { return false };
+        let Some(open) = &mut view.breaking else { return false };
+        let state = &mut open.region;
+        let sight = view.stage.sight(area);
+        let Some(handle) = state.size_knobs(place.into(), &sight).into_iter().rev().find(|handle| handle.at.distance(point) <= 9.0) else { return false };
+        state.sizing = Some(Sizing { handle, from: point, before: state.draft.size });
+        view.take_hold(Hold::ResizeCut, point);
+        true
+    }
+
+    pub(in crate::engine::viewport3d) fn drag_region_size(&mut self, point: Vec2) {
+        let Some(state) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()).map(|open| &mut open.region) else { return };
+        let Some(sizing) = &state.sizing else { return };
+        let knob = &sizing.handle;
+        let size = (sizing.before[knob.axis] + (point - sizing.from).dot(knob.direction) * knob.metres).clamp(SIZE.0, SIZE.1);
+        if state.draft.shape == RegionShape::Sphere {
+            state.draft.size = Vec3::splat(size);
+        } else {
+            state.draft.size[knob.axis] = size;
+        }
+    }
+
+    pub(in crate::engine::viewport3d) fn end_region_size(&mut self, keep: bool) {
+        if let Some(state) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()).map(|open| &mut open.region)
+            && let Some(sizing) = state.sizing.take() && !keep
+        {
+            state.draft.size = sizing.before;
+        }
     }
 
     pub(in crate::engine::viewport3d) fn picking_region(&self) -> bool {
@@ -692,4 +856,48 @@ pub(super) fn selected_seed(open: &Breaking) -> u32 {
 #[cfg(test)]
 pub(super) fn bake_state(open: &Breaking) -> Option<BakeState> {
     open.region.bake
+}
+
+
+#[cfg(test)]
+mod panel_tests {
+    use crate::engine::tests::Shown;
+    use crate::engine::viewport3d::Chip;
+    use crate::engine::Hit;
+
+    use super::*;
+
+    #[test]
+    fn four_cuts_keep_the_selected_actions_inside_the_viewport() {
+        let source = "\
+scene 3d
+entity Wall {
+    PrototypeBlock3D wall { size: (3, 2, 0.3) },
+    Cut3D first { removed: rubble },
+    Cut3D second {},
+    Cut3D third {},
+    Cut3D fourth {},
+}
+";
+        let mut shown = Shown::new(source);
+        shown.look();
+        shown.view_mut().begin_region();
+        shown.look();
+        shown.view_mut().press_region(Part::Row(SAVED_FIRST, 0));
+        shown.view_mut().press_region(Part::Press(ADVANCED));
+        shown.frame();
+
+        let view = shown.view();
+        let viewport = view.layout(Shown::BOUNDS).view;
+        let hits = view.hits.borrow();
+        let mut main = 0;
+        for region in hits.iter() {
+            if let Hit::View3D(Chip::Tool(part)) = region.hit {
+                assert!(region.area.x >= viewport.x && region.area.y >= viewport.y);
+                assert!(region.area.right() <= viewport.right() && region.area.bottom() <= viewport.bottom());
+                main += usize::from(part == Part::Press(ADD) || part == Part::Press(REMOVE));
+            }
+        }
+        assert_eq!(main, 2);
+    }
 }

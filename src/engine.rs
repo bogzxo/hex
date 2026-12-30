@@ -491,6 +491,8 @@ struct Regions {
 
 #[derive(Clone)]
 enum Edit {
+    CutNumber(u8),
+    CutName,
     /// Which values the Inspector or the tab Environment shows.
     Values,
     Component,
@@ -722,6 +724,7 @@ pub(crate) struct EngineWorkspaceView {
     elsewhere: Option<String>,
     /// Documents that a busy disk is still writing.
     saves: saves::Saves,
+    cut_trash: Option<std::sync::mpsc::Receiver<viewport3d::CutTrashResult>>,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
     /// A file was missing or couldn't be read at the last look, so there has to be another one.
@@ -842,6 +845,7 @@ impl EngineWorkspaceView {
             is_behind: false,
             play_document: None,
             saves: saves::Saves::default(),
+            cut_trash: None,
             files_seen: Default::default(),
             files_unsure: false,
             unread: None,
@@ -2118,6 +2122,20 @@ impl EngineWorkspaceView {
             Edit::Preset => {
                 if let Err(why) = self.save_preset(editor.text()) {
                     editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::CutName => {
+                if let Err(why) = self.type_cut_name(editor.text()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::CutNumber(which) => {
+                if let Err(why) = self.type_cut_number(which, editor.text()) {
+                    editor.fault = Some(why.to_owned());
                     self.edit = Some(editor);
                     return;
                 }

@@ -1113,7 +1113,7 @@ impl super::HexApp {
     }
 
     /// Code buffers that can put an earlier reference to a cut bake back into a scene.
-    pub(super) fn documents_cut_refs(&mut self, snapshot: bool) -> Option<Vec<(PathBuf, (u64, u64), Option<horizon_text::TextDocument>)>> {
+    pub(super) fn documents_cut_refs(&mut self, snapshot: bool) -> Option<Vec<(PathBuf, (u64, u64), Option<Vec<String>>)>> {
         let mounted = [
             (self.editor_slot, self.mounted_tab),
             (self.documents_state.secondary_slot, self.documents_state.mounted_secondary),
@@ -1129,19 +1129,29 @@ impl super::HexApp {
                 shown.push((path.to_path_buf(), slot));
             } else {
                 let document = tab.document();
-                code.push((path.to_path_buf(), document.text_key(), snapshot.then(|| document.clone())));
+                code.push((path.to_path_buf(), document.text_key(), snapshot.then(|| Self::code_cut_lines(document))));
             }
         }
         for (path, slot) in shown {
             let document = self.with_center_ui(|center| center.get::<CodeEditor>(slot).map(|editor| {
                 let document = editor.document();
-                (document.text_key(), snapshot.then(|| document.clone()))
+                (document.text_key(), snapshot.then(|| Self::code_cut_lines(document)))
             })).flatten();
             let (key, document) = document?;
             code.push((path, key, document));
         }
         code.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Some(code)
+    }
+
+    fn code_cut_lines(document: &horizon_text::TextDocument) -> Vec<String> {
+        let mut lines = Vec::new();
+        document.visit_retained_lines(|line| {
+            if line.match_indices('.').any(|(at, _)| line.as_bytes().get(at..at + 4).is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".glb"))) {
+                lines.push(line.to_owned());
+            }
+        });
+        lines
     }
 
     /// Once a frame: tells the language server, the extensions and the line counts about text the
