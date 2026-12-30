@@ -645,21 +645,41 @@ pub fn read_binary_lossy(path: &Path) -> Option<LoadedFile> {
 /// Atomically writes `bytes` to `path` via a synced temp file in the destination directory.
 /// Follows symbolic links so saves replace the link target rather than the link itself.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
-    write_and_put(path, bytes, true)
+    write_and_put(path, bytes, true, |_| Ok(true)).map(drop)
+}
+
+/// A durable atomic write that checks the destination after syncing the temporary file and before replacing it.
+pub(crate) fn write_atomic_if(
+    path: &Path,
+    bytes: &[u8],
+    can_replace: impl FnOnce(&Path) -> std::io::Result<bool>,
+) -> Result<bool, EditorError> {
+    write_and_put(path, bytes, true, can_replace)
 }
 
 /// As [`write_atomic`], without flushing the file to disk. Use for recoverable data such as editor notes and the bundled skills
 /// copied into a new project. The file is replaced atomically, but a power cut can lose the latest write.
 pub fn write_note(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
-    write_and_put(path, bytes, false)
+    write_and_put(path, bytes, false, |_| Ok(true)).map(drop)
 }
 
-fn write_and_put(path: &Path, bytes: &[u8], flush: bool) -> Result<(), EditorError> {
+fn write_and_put(
+    path: &Path,
+    bytes: &[u8],
+    flush: bool,
+    can_replace: impl FnOnce(&Path) -> std::io::Result<bool>,
+) -> Result<bool, EditorError> {
     let target = resolve_write_target(path)?;
     let parent = parent_of(&target)?;
     fs::create_dir_all(parent).map_err(|source| not_written(parent, source))?;
     let temp = write_beside(parent, &target, bytes, flush).map_err(|source| not_written(parent, source))?;
-    put(&temp, &target)
+    match can_replace(&target) {
+        Ok(true) => put(&temp, &target).map(|()| true),
+        decision => {
+            let _ = fs::remove_file(temp);
+            decision.map_err(|source| not_written(&target, source))
+        }
+    }
 }
 
 fn not_written(path: &Path, source: std::io::Error) -> EditorError {

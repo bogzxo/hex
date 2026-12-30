@@ -2,20 +2,26 @@
 //! parts of Horizon UI what stands at both sides of the viewport, and hears what somebody does there. The editor has the world, the
 //! camera, the bar and the file.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::scene::{EntityId, World};
+use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
-use horizon_input::{Event, Key, Modifiers};
+use horizon_input::{Key, Modifiers};
+use horizon_ui::lists::{CarriedCard, Landing};
+use horizon_ui::look::line;
+use horizon_ui::menus::MenuEntries;
 use horizon_ui::overlay::Shape;
-use horizon_ui::pane::{Pane, Panes, UiPane};
+use horizon_ui::pane::{Pane, UiPane};
+use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
-use horizon_ui::{Cursor, EventCtx, Paint, Theme};
+use horizon_ui::{EventCtx, Theme};
 
 use super::super::project_names::Index;
+use super::panel::Layout;
 use super::{Swap, Wearer};
 
 /// What one works on in the Character Editor.
@@ -44,10 +50,12 @@ impl Page {
     }
 }
 
-/// Which side of the viewport.
+/// The panels beside the viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
     Left,
+    /// Between the viewport and the right panel, on a page with [cards](PageModel::has_cards).
+    Cards,
     Right,
 }
 
@@ -70,6 +78,39 @@ pub(super) trait PageModel {
     fn tip(&self, _list: &'static str, _line: usize) -> Option<String> {
         None
     }
+    /// Whether it has something to choose from beside the viewport.
+    fn has_cards(&self) -> bool {
+        false
+    }
+    /// What a right click on a line offers. [`picked`](Self::picked) gets the number of the entry.
+    fn menu(&self, _list: &'static str, _line: usize) -> MenuEntries<u32> {
+        MenuEntries::new()
+    }
+    fn picked(&mut self, _entry: u32) {}
+    /// What goes with the pointer when a line is dragged, in a few words. `None` for one that stays where it is.
+    fn carries(&self, _list: &'static str, _line: usize) -> Option<String> {
+        None
+    }
+    /// Where that lands over a line and how far down in it, or below the last one.
+    fn lands(&self, _list: &'static str, _over: Option<(usize, f32)>) -> Option<Landing> {
+        None
+    }
+    /// The page that this one was opened from, for the button that goes back to it.
+    fn back(&self) -> Option<&'static str> {
+        None
+    }
+    fn go_back(&mut self) {}
+    /// What is dragged now.
+    fn held(&self) -> Option<CarriedCard> {
+        None
+    }
+    /// It was let go, over the viewport or elsewhere.
+    fn dropped(&mut self, _is_in_view: bool) {}
+    /// Whether the last saved state is shown in place of the changes. `None` for a page that has no such state.
+    fn compares(&self) -> Option<bool> {
+        None
+    }
+    fn compare(&mut self, _shows_saved: bool) {}
     /// Another number whenever something is different, for the panels and for the model.
     fn revision(&self) -> u64;
     /// What the files of the project say now. It is told again and again.
@@ -82,7 +123,7 @@ pub(super) trait PageModel {
     }
     /// Puts what the page is about on the figure, or takes it off when another page comes in front.
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool);
-    /// The line at the foot, and whether that is bad news.
+    /// The line at the bottom of its left panel, and whether that is bad news.
     fn status(&self) -> (String, bool);
     /// The name of what is being edited, for the bar.
     fn title(&self) -> String;
@@ -94,8 +135,17 @@ pub(super) trait PageModel {
     /// Whether there is a step back, and one forth.
     fn steps(&self) -> [bool; 2];
     fn history(&mut self, redo: bool);
+    /// Opens a project file in the text editor when a panel requests it.
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        None
+    }
     /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
+    fn saves_pending(&self) -> bool { false }
+    fn finished_save(&mut self, _until: Option<Instant>) -> Option<Result<PathBuf, String>> { None }
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.finished_save(until).into_iter().collect()
+    }
     /// The files that another program changed as well, so that somebody has to decide which one counts. It is said once, and again by
     /// each try to save.
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -129,6 +179,16 @@ pub(super) trait PageModel {
     fn drag(&mut self, _look: &Look) {}
     /// The end of a drag. Without `keeps` it is taken back.
     fn let_go(&mut self, _keeps: bool) {}
+    /// Whether it wants to know which component of the figure is under the pointer.
+    fn has_picks(&self) -> bool {
+        false
+    }
+    /// The renderer found this component under the pointer, or something else. It says so a few frames after the pointer was there.
+    fn found(&mut self, _part: Option<ComponentId>, _is_clicked: bool) {}
+    /// What stands beside the pointer over the viewport.
+    fn note(&self) -> Option<String> {
+        None
+    }
     /// A key that neither the panels nor the bar took.
     fn key(&mut self, _key: Key, _held: Modifiers) -> bool {
         false
@@ -139,11 +199,16 @@ pub(super) trait PageModel {
     }
 }
 
-/// One side of a page as a view of Horizon UI.
+/// The line at the bottom of the left panel.
+const STATUS: &str = "status";
+
+/// One panel of a page as a view of Horizon UI.
 struct Half {
     page: Rc<RefCell<dyn PageModel>>,
     side: Side,
     asks: Asks,
+    /// Where the viewport is, for what is let go there.
+    view: Rc<Cell<Rect>>,
 }
 
 impl Half {
@@ -152,15 +217,45 @@ impl Half {
 }
 
 impl ViewModel for Half {
-    type Pick = ();
+    type Pick = u32;
 
     fn build(&self, parts: &mut Parts) {
-        self.page.borrow().build(self.side, parts);
+        let page = self.page.borrow();
+        page.build(self.side, parts);
+        if self.side == Side::Left {
+            let (says, is_bad) = page.status();
+            parts.status(STATUS, says, if is_bad { Tone::Danger } else { Tone::Neutral }, vec![]);
+        }
     }
 
     fn heard(&mut self, part: &'static str, said: Said, ctx: &mut EventCtx) {
-        self.page.borrow_mut().heard(self.side, part, said);
+        let mut page = self.page.borrow_mut();
+        match said {
+            Said::DroppedOutside(at, _) => page.dropped(self.view.get().contains(at)),
+            Said::Dropped { .. } => {
+                page.heard(self.side, part, said);
+                page.dropped(false);
+            }
+            said => page.heard(self.side, part, said),
+        }
         ctx.redraw();
+    }
+
+    fn menu(&self, part: &'static str, at: Option<usize>) -> MenuEntries<u32> {
+        at.map_or_else(MenuEntries::new, |line| self.page.borrow().menu(part, line))
+    }
+
+    fn picked(&mut self, entry: u32, ctx: &mut EventCtx) {
+        self.page.borrow_mut().picked(entry);
+        ctx.redraw();
+    }
+
+    fn carries(&self, list: &'static str, line: usize) -> Option<String> {
+        self.page.borrow().carries(list, line)
+    }
+
+    fn lands_at(&self, list: &'static str, over: Option<(usize, f32)>, _: bool) -> Option<Landing> {
+        self.page.borrow().lands(list, over)
     }
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
@@ -175,11 +270,13 @@ impl ViewModel for Half {
 /// Below this width a panel has no room for what stands in it.
 const LEAST: f32 = 134.0;
 
-/// A page with its two panels.
+/// A page with its panels.
 pub(super) struct Paged {
     pub page: Rc<RefCell<dyn PageModel>>,
-    panes: [UiPane<View<Half>>; 2],
-    keys: Panes,
+    left: UiPane<View<Half>>,
+    cards: UiPane<View<Half>>,
+    right: UiPane<View<Half>>,
+    view: Rc<Cell<Rect>>,
     /// The revision that the panels show, and the one that the figure does.
     seen: Option<u64>,
     shown: Option<u64>,
@@ -187,82 +284,62 @@ pub(super) struct Paged {
 
 impl Paged {
     pub fn new(page: Rc<RefCell<dyn PageModel>>) -> Self {
-        let half = |side| UiPane::new(View::of(Half { page: page.clone(), side, asks: Asks::default() }));
-        Self { panes: [half(Side::Left), half(Side::Right)], page, keys: Panes::new(), seen: None, shown: None }
+        let view = Rc::new(Cell::new(Rect::default()));
+        let half = |side| UiPane::new(View::of(Half { page: page.clone(), side, asks: Asks::default(), view: view.clone() }));
+        let [left, cards, right] = [Side::Left, Side::Cards, Side::Right].map(half);
+        Self { left, cards, right, view, page, seen: None, shown: None }
     }
 
-    fn all(&self) -> [&Pane; 2] {
-        let [left, right] = &self.panes;
-        [left, right]
+    /// In the order in which Tab goes through them.
+    pub fn panes(&mut self) -> [&mut Pane; 3] {
+        [&mut self.left, &mut self.cards, &mut self.right]
     }
 
-    fn with_keys(&mut self) -> (&mut Panes, [&mut Pane; 2]) {
-        let [left, right] = &mut self.panes;
-        (&mut self.keys, [left, right])
+    pub fn all(&self) -> [&Pane; 3] {
+        [&self.left, &self.cards, &self.right]
     }
 
-    fn refresh(&mut self) {
+    /// Asks the page again if something in it is different.
+    pub fn refresh(&mut self) {
         let now = self.page.borrow().revision();
         if self.seen.replace(now) != Some(now) {
-            self.panes.iter_mut().for_each(|pane| pane.get_mut().touch());
+            for pane in [&mut self.left, &mut self.cards, &mut self.right] {
+                pane.get_mut().touch();
+            }
         }
     }
 
-    /// Lets time pass, and puts on the figure what is different.
-    pub fn tick(&mut self, ctx: &mut EventCtx, dt: f32, (world, figure): (&mut World, EntityId), sides: [Rect; 2]) {
-        self.refresh();
-        for (pane, side) in self.panes.iter_mut().zip(sides) {
+    pub fn place(&mut self, room: &Layout) {
+        self.view.set(room.view);
+        // The line at the edge to the viewport is beside the panel.
+        let left = Rect { width: room.left.width - line::THIN, ..room.left };
+        let [cards, right] = [room.cards, room.right].map(|side| Rect { x: side.x + line::THIN, width: side.width - line::THIN, ..side });
+        for (pane, side) in [(&mut self.left, left), (&mut self.cards, cards), (&mut self.right, right)] {
             pane.place(side);
             pane.show(side.width >= LEAST);
         }
-        let (keys, mut all) = self.with_keys();
-        keys.tick(ctx, dt, &mut all);
+    }
+
+    /// Puts on the figure what is different, and says whether there was something.
+    pub fn show(&mut self, ctx: &mut EventCtx, world: &mut World, figure: EntityId) -> bool {
         let now = self.page.borrow().revision();
-        if self.shown.replace(now) != Some(now) {
+        let is_new = self.shown.replace(now) != Some(now);
+        if is_new {
             self.page.borrow_mut().show(world, figure, true);
             ctx.redraw();
         }
+        is_new
     }
 
     /// Another page comes in front.
-    pub fn leave(&mut self, ctx: &mut EventCtx, world: &mut World, figure: EntityId) {
-        let (keys, mut all) = self.with_keys();
-        keys.go(ctx, None, &mut all);
+    pub fn leave(&mut self, world: &mut World, figure: EntityId) {
         self.shown = None;
         self.page.borrow_mut().show(world, figure, false);
     }
 
-    /// Whether one of the panels had the event.
-    pub fn event(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        self.refresh();
-        let (keys, mut all) = self.with_keys();
-        let had = keys.event(ctx, event, &mut all).is_some();
-        self.refresh();
-        had
-    }
-
-    pub fn paint(&self, ctx: &mut Paint<'_>) {
-        self.keys.paint(ctx, &self.all());
-    }
-
-    pub fn accepts_text(&self) -> bool {
-        self.keys.accepts_text(&self.all())
-    }
-
-    /// Whether the pointer is over a panel, or over what one has opened above the viewport.
-    pub fn is_under_pointer(&self) -> bool {
-        self.keys.over().is_some()
-    }
-
-    pub fn has_keyboard(&self) -> bool {
-        self.keys.keyboard().is_some()
-    }
-
-    pub fn cursor(&self) -> Option<Cursor> {
-        self.keys.cursor(&self.all())
-    }
-
-    pub fn tooltip_at(&self, point: Vec2) -> Option<String> {
-        self.keys.tooltip_at(point, &self.all())
+    /// Where the card is that somebody drags, with what the page says about it.
+    pub fn held(&self) -> Option<(Vec2, CarriedCard)> {
+        let held = [&self.left, &self.cards].into_iter().find_map(|pane| pane.get().held())?;
+        Some((held.at, self.page.borrow().held()?))
     }
 }

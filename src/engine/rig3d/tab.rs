@@ -5,17 +5,21 @@ use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
-use glam::{Affine3A, Quat, Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec2, Vec3, vec2, vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
 use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
 use horizon::graphics::Card;
-use horizon::scene::{EntityId, Spatial, Transform3D, World};
+use horizon::nature::Weather;
+use horizon::render3d::{PickAnswer, PickTicket};
+use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::{Shapes, note_beside};
+use horizon_ui::overlay::SceneOverlay;
+use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::file_editor::FileEditor;
@@ -23,9 +27,11 @@ use super::super::library3d::Library3D;
 use super::super::ROW;
 use super::super::EngineWorkspaceView;
 use super::super::project_names::Index;
+use super::desk::{BarNow, Desk, Facing, MotionNow, RigTools, Room, ViewNow, Want, is_plain};
+use super::motion::{Light, Motion};
 use super::outfit::Outfit;
 use super::page::{Look, Page, PageModel, Paged};
-use super::panel::{layout, paint_page};
+use super::panel::{Layout, Needs, layout, paint_lines};
 use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
 
@@ -36,6 +42,15 @@ const DROP: f32 = 0.3;
 const SHOVE: f32 = 0.6;
 /// Seconds of a tick of the world, as in a game.
 const TICK: f32 = 1.0 / 60.0;
+/// Seconds in which hair and skirts come to rest after something was put on or moved.
+const SETTLES: f32 = 1.5;
+/// Seconds of a round of a figure that turns.
+const ROUND: f32 = 12.0;
+/// The field of view on the pages with a whole figure, in degrees. A wider one makes the head large and the legs short.
+const FIELD: f32 = 32.0;
+/// How much of the viewport's height a figure fills, and how wide one is at most with its arms down, against its height.
+const FILLS: f32 = 0.88;
+const ARMS_DOWN: f32 = 0.55;
 
 pub(in super::super) struct RigTab {
     /// The file of the model, and its path in the project.
@@ -45,8 +60,30 @@ pub(in super::super) struct RigTab {
     pub(super) library: Rc<Library3D>,
     pub(super) editor: RigEditor,
     pub(super) page: Page,
+    outfit_opened: bool,
+    outfit_shell_frame: bool,
     /// All pages but the one of the rig.
     pub(super) pages: Vec<(Page, Paged)>,
+    /// The bars that all pages have, and which of the panes has the keys.
+    pub(super) desk: Desk,
+    keys: Panes,
+    pub(super) motion: Motion,
+    /// The light and the weather that the world has.
+    lit: Option<(Light, usize, usize)>,
+    weather: Option<ComponentId>,
+    /// What lets the figure move, on every page but the one of the rig.
+    animator: Option<ComponentId>,
+    /// How long the world goes on for what still swings, and the seconds that no tick had yet.
+    settles: f32,
+    rest: f32,
+    /// How far the figure has turned, in radians, while it does.
+    turned: Option<f32>,
+    /// The side that somebody chose to look from, with the angles of the camera there.
+    faces: Option<(Facing, Vec2)>,
+    /// The camera of the page of the rig while another one is in front, and the one of the others meanwhile.
+    other_eye: Option<ViewCamera>,
+    /// The saved state is shown as long as the key is down.
+    holds_compare: bool,
     /// The page in front has the drag in the viewport.
     drags: bool,
     /// The pointer was captured for it, and still is after a drag that ended before the button went up.
@@ -57,6 +94,7 @@ pub(in super::super) struct RigTab {
     pub(super) world: World,
     figure: EntityId,
     pub(super) sun: EntityId,
+    sky: EntityId,
     walker: Option<EntityId>,
     /// The one that falls in place of the model, and the seconds that no tick had yet.
     pub(super) falls: Option<(EntityId, f32)>,
@@ -69,8 +107,20 @@ pub(in super::super) struct RigTab {
     pointer: Option<Vec2>,
     /// Where the left button went down in the viewport, as long as the pointer hasn't left the place.
     pressed: Option<Vec2>,
+    /// What the renderer was asked about the pointer and whether that was a click, and where it is to be asked next.
+    asked: Option<(PickTicket, bool)>,
+    asks_at: Option<(Vec2, bool)>,
     is_waiting: bool,
     window_in_front: bool,
+}
+
+/// The panes of the page in front, in the order in which Tab goes through them.
+fn panes<'a>(desk: &'a mut Desk, pages: &'a mut [(Page, Paged)], page: Page) -> Vec<&'a mut Pane> {
+    let [bar, sides, looks, motion] = desk.panes();
+    match pages.iter_mut().find(|(own, _)| *own == page).map(|(_, paged)| paged.panes()) {
+        Some([left, cards, right]) => vec![bar, left, sides, looks, motion, cards, right],
+        None => vec![bar, sides, looks, motion],
+    }
 }
 
 impl RigTab {
@@ -96,7 +146,21 @@ impl RigTab {
             path: path.to_owned(),
             editor: RigEditor::new(&library.root, &model),
             page: Page::default(),
+            outfit_opened: false,
+            outfit_shell_frame: false,
             pages: vec![(Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone(), library.cooks().clone(), asset.clone())))))],
+            desk: Desk::default(),
+            keys: Panes::new(),
+            motion: Motion::default(),
+            lit: None,
+            weather: None,
+            animator: None,
+            settles: 0.0,
+            rest: 0.0,
+            turned: None,
+            faces: None,
+            other_eye: None,
+            holds_compare: false,
             drags: false,
             is_captured: false,
             area: Rect::default(),
@@ -107,6 +171,7 @@ impl RigTab {
             world,
             figure,
             sun,
+            sky,
             walker: None,
             falls: None,
             preview: Preview::default(),
@@ -115,9 +180,31 @@ impl RigTab {
             spots: vec![],
             pointer: None,
             pressed: None,
+            asked: None,
+            asks_at: None,
             is_waiting: true,
             window_in_front: true,
         })
+    }
+
+    fn needs(&self) -> Needs {
+        match self.seen_page() {
+            None => Needs::Panels,
+            Some(paged) if paged.page.borrow().has_cards() => Needs::Cards,
+            Some(_) => Needs::Motion,
+        }
+    }
+
+    pub(super) fn room(&self, area: Rect) -> Layout {
+        layout(area, self.needs())
+    }
+
+    fn all_panes(&self) -> Vec<&Pane> {
+        let [bar, sides, looks, motion] = self.desk.all();
+        match self.seen_page().map(Paged::all) {
+            Some([left, cards, right]) => vec![bar, left, sides, looks, motion, cards, right],
+            None => vec![bar, sides, looks, motion],
+        }
     }
 
     /// The page in front, but for the one of the rig.
@@ -125,7 +212,7 @@ impl RigTab {
         self.pages.iter_mut().find(|(page, _)| *page == self.page).map(|(_, paged)| paged)
     }
 
-    fn seen_page(&self) -> Option<&Paged> {
+    pub(super) fn seen_page(&self) -> Option<&Paged> {
         self.pages.iter().find(|(page, _)| *page == self.page).map(|(_, paged)| paged)
     }
 
@@ -176,7 +263,13 @@ impl RigTab {
                 }
                 let look = self.look(p.position, view);
                 if !self.paged().is_some_and(|paged| paged.page.borrow_mut().grab(&look, event.modifiers)) {
-                    return false;
+                    if !self.has_picks() {
+                        return false;
+                    }
+                    self.pressed = Some(p.position);
+                    ctx.capture();
+                    ctx.focus();
+                    return true;
                 }
                 (self.drags, self.is_captured) = (true, true);
                 ctx.capture();
@@ -190,12 +283,51 @@ impl RigTab {
 
     /// Says to the page where the pointer is.
     fn hover(&mut self, view: Rect) {
-        let is_free = !self.drags && !self.stage.is_held() && self.room.is_some() && self.seen_page().is_some_and(|page| !page.is_under_pointer());
+        let is_free = !self.drags && !self.stage.is_held() && self.room.is_some() && self.keys.over().is_none();
         let look = self.pointer.filter(|at| is_free && view.contains(*at)).map(|at| self.look(at, view));
         if !self.drags
             && let Some(paged) = self.paged()
         {
             paged.page.borrow_mut().hover(look.as_ref());
+        }
+        if !self.has_picks() {
+            self.asks_at = None;
+        } else if look.is_none() {
+            self.asks_at = self.asks_at.filter(|(_, is_click)| *is_click);
+            self.asked = self.asked.filter(|(_, is_click)| *is_click);
+            self.found(None, false);
+        } else if let Some(at) = self.pointer
+            && !self.asks_at.is_some_and(|(_, is_click)| is_click)
+        {
+            self.asks_at = Some((at, false));
+        }
+    }
+
+    fn has_picks(&self) -> bool {
+        self.seen_page().is_some_and(|paged| paged.page.borrow().has_picks())
+    }
+
+    fn found(&self, part: Option<ComponentId>, is_click: bool) {
+        if let Some(paged) = self.seen_page() {
+            paged.page.borrow_mut().found(part, is_click);
+        }
+    }
+
+    /// Hears what is under the pointer, and asks again if it has moved meanwhile. A question at a time is enough.
+    fn look_under(&mut self, ctx: &mut EventCtx, view: Rect) {
+        if let Some((ticket, is_click)) = self.asked {
+            let part = match self.stage.extractor.picked(ticket) {
+                PickAnswer::Pending => return ctx.redraw(),
+                PickAnswer::Nothing => None,
+                PickAnswer::Hit(hit) => self.stage.extractor.garment_at(&hit),
+            };
+            self.asked = None;
+            self.found(part, is_click);
+            ctx.redraw();
+        }
+        if let Some((at, is_click)) = self.asks_at.take() {
+            self.asked = Some((self.stage.pick(at, view), is_click));
+            ctx.redraw();
         }
     }
 
@@ -204,15 +336,246 @@ impl RigTab {
             return;
         }
         self.let_go(ctx);
+        (self.asked, self.asks_at) = (None, None);
         // It stands on every page but the one with the ragdoll.
         if self.editor.is_simulating() {
             self.editor.press(Press::Simulate, Rect::default(), 0.0);
         }
+        self.compare(false);
+        self.keys.go(ctx, None, &mut panes(&mut self.desk, &mut self.pages, self.page));
         if let Some((_, left)) = self.pages.iter_mut().find(|(page, _)| *page == self.page) {
-            left.leave(ctx, &mut self.world, self.figure);
+            left.leave(&mut self.world, self.figure);
         }
-        self.page = page;
+        let was_rig = std::mem::replace(&mut self.page, page) == Page::Rig;
+        if page == Page::Outfit && !std::mem::replace(&mut self.outfit_opened, true) {
+            self.outfit_shell_frame = true;
+            ctx.redraw_after(LOADING);
+        }
+        if was_rig != (page == Page::Rig)
+            && let Some(room) = self.room
+        {
+            self.turned = None;
+            let there = match self.other_eye.take() {
+                Some(eye) => eye,
+                None if page == Page::Rig => self.from_the_front(room, self.room(self.area).view.size()),
+                None => self.eye_at(Facing::Front, self.room(self.area).view.size()),
+            };
+            if page != Page::Rig && self.faces.is_none() {
+                self.faces = Some((Facing::Front, there.angles));
+            }
+            self.other_eye = Some(std::mem::replace(&mut self.stage.camera, there));
+            self.stage.extractor.cut();
+        }
         ctx.redraw();
+    }
+
+    /// An eye that looks along these angles at the whole figure, which fills the height of the viewport.
+    fn eye_along(&self, angles: Vec2, size: Vec2) -> ViewCamera {
+        let Some((low, high)) = self.room else {
+            let mut eye = self.stage.camera.clone();
+            (eye.angles, eye.fov) = (angles, FIELD);
+            return eye;
+        };
+        let tall = high.y - low.y;
+        // The arms of a model without a clip are out to the sides.
+        let wide = (high - low).with_y(0.0).max_element().min(if self.motion.chosen() > 0 { tall * ARMS_DOWN } else { f32::MAX });
+        let aspect = size.x / size.y.max(1.0);
+        let half = (FIELD.to_radians() * 0.5).tan() * FILLS;
+        let away = tall.max(wide / aspect.max(0.1)) * 0.5 / half + (high.z - low.z).min(wide) * 0.5;
+        let middle = (low + high) * 0.5;
+        let mut eye = ViewCamera::towards(middle + Vec3::Z * away, middle);
+        (eye.angles, eye.fov, eye.speed) = (angles, FIELD, (tall * 0.4).clamp(0.05, 20.0));
+        eye.position = middle - eye.ahead() * away;
+        eye
+    }
+
+    fn eye_at(&self, facing: Facing, size: Vec2) -> ViewCamera {
+        let front = self.front();
+        let from = match facing {
+            Facing::Front => front,
+            Facing::Side => -front.cross(Vec3::Y),
+            Facing::Back => -front,
+        };
+        self.eye_along(vec2((from.x).atan2(from.z), 0.0), size)
+    }
+
+    fn look_from(&mut self, facing: Facing) {
+        self.turned = None;
+        self.stage.camera = self.eye_at(facing, self.room(self.area).view.size());
+        self.stage.extractor.cut();
+        self.faces = Some((facing, self.stage.camera.angles));
+    }
+
+    /// Shows what the files have in place of the changes, or the changes again.
+    fn compare(&mut self, shows_saved: bool) {
+        self.holds_compare = false;
+        if let Some(paged) = self.paged() {
+            paged.page.borrow_mut().compare(shows_saved);
+        }
+    }
+
+    /// Does what somebody asked for with one of the bars.
+    fn grant(&mut self, ctx: &mut EventCtx) {
+        for want in self.desk.take() {
+            ctx.redraw();
+            match want {
+                Want::Page(page) => self.turn_to(ctx, page),
+                Want::Back => {
+                    if let Some(paged) = self.paged() {
+                        paged.page.borrow_mut().go_back();
+                    }
+                }
+                Want::Rig(press) => self.editor.press(press, Rect::default(), 0.0),
+                Want::Undo | Want::Redo => self.history(want == Want::Redo),
+                Want::Compare => {
+                    let is_on = self.seen_page().and_then(|paged| paged.page.borrow().compares());
+                    self.compare(is_on == Some(false));
+                }
+                Want::Save => ctx.emit(Action::Custom("engine:shortcut-save".into())),
+                Want::Look(facing) => self.look_from(facing),
+                Want::Shape(_) => {},
+                Want::Turn => self.turned = if self.turned.is_some() { None } else { Some(0.0) },
+                Want::View(view) => self.stage.debug = view,
+                Want::Quality(quality) => self.stage.quality = quality,
+                Want::Play => self.motion.plays = !self.motion.plays,
+                Want::Clip(at) => self.motion.choose(at),
+                Want::Moment(moment) => self.motion.go_to(moment),
+                Want::Light(light) => self.motion.light = light,
+                Want::Wind(at) => self.motion.wind = at,
+                Want::Rain(at) => self.motion.rain = at,
+                Want::Distance(away) => {
+                    let eye = &mut self.stage.camera;
+                    if let Some((low, high)) = self.room {
+                        let mut moved = ViewCamera::towards(Vec3::Z * away, Vec3::ZERO);
+                        (moved.speed, moved.fov, moved.angles) = (eye.speed, eye.fov, eye.angles);
+                        moved.position = (low + high) * 0.5 - moved.ahead() * away;
+                        *eye = moved;
+                        self.stage.extractor.cut();
+                    }
+                }
+            }
+            self.settles = SETTLES;
+        }
+    }
+
+    /// Says to the bars how it stands.
+    fn tell(&mut self) {
+        let of_rig = self.seen_page().is_none();
+        let model = self.model.rsplit('/').next().unwrap_or(&self.model);
+        let mut bar = BarNow { page: self.page, title: model.to_owned(), is_changed: self.is_unsaved(), ..BarNow::default() };
+        if let Some(paged) = self.seen_page() {
+            let page = paged.page.borrow();
+            (bar.steps, bar.compares, bar.back) = (page.steps(), page.compares(), page.back());
+            if bar.back.is_some() {
+                bar.title = page.title();
+            }
+        } else if let Some(edit) = self.editor.edit() {
+            bar.steps = [edit.can_undo(), edit.can_redo()];
+            let is_mapped_by_hand = !edit.file().bones.is_empty();
+            bar.rig = Some(RigTools { stage: self.editor.stage, is_mirrored: self.editor.mirror, is_mapped_by_hand });
+        }
+        let eye = &self.stage.camera;
+        let facing = self.faces.filter(|(_, angles)| *angles == eye.angles).map(|(facing, _)| facing);
+        let waits = || self.editor.wrong.clone().unwrap_or_else(|| format!("Loading {model}"));
+        let says = if self.room.is_some() { String::new() } else { waits() };
+        let view = ViewNow {
+            says,
+            facing,
+            turns: self.turned.is_some(),
+            view: self.stage.debug,
+            quality: self.stage.quality,
+            ..ViewNow::default()
+        };
+        let mut motion = MotionNow::default();
+        if !of_rig {
+            let middle = self.room.map_or(Vec3::ZERO, |(low, high)| (low + high) * 0.5);
+            motion = MotionNow {
+                plays: self.motion.plays,
+                clips: self.motion.names(),
+                clip: self.motion.chosen(),
+                moment: self.motion.moment(),
+                seconds: self.motion.clip().map_or(0.0, |(_, seconds)| seconds),
+                light: self.motion.light,
+                wind: self.motion.wind,
+                rain: self.motion.rain,
+                distance: (eye.position.distance(middle) * 10.0).round() as u32,
+                is_still: false,
+            };
+        }
+        self.desk.tell(bar, view, motion);
+    }
+
+    /// The light, the weather and the clip that the page in front has, and the time that goes by for them. Whether something moves.
+    fn go_on(&mut self, dt: f32) -> bool {
+        if self.room.is_none() {
+            return false;
+        }
+        let is_page = self.page != Page::Rig;
+        let lit = if is_page { (self.motion.light, self.motion.wind, self.motion.rain) } else { Default::default() };
+        if self.lit.replace(lit) != Some(lit) {
+            let (rotation, sun) = lit.0.sun(self.front());
+            self.world.set_spatial(self.sun, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
+            if let Some(own) = self.world.get_mut::<DirectionalLight3D>(self.sun) {
+                *own = sun;
+            }
+            if let Some(before) = self.weather.take() {
+                self.world.remove(before);
+            }
+            let weather: Option<Weather> = self.motion.weather().filter(|_| is_page);
+            self.weather = weather.and_then(|weather| self.world.add(self.sky, weather));
+        }
+        if !is_page {
+            if let Some(animator) = self.animator.take() {
+                self.world.remove(animator);
+                self.world.set_spatial(self.figure, Spatial::D3(Transform3D::default()));
+            }
+            return false;
+        }
+        if self.animator.is_none() {
+            self.animator = self.world.add(self.figure, Animator3D::default());
+            self.settles = SETTLES;
+        }
+        let is_seen = self.window_in_front;
+        let moves = is_seen && (self.motion.plays || self.motion.blows() || self.turned.is_some() || self.settles > 0.0);
+        if !moves {
+            return false;
+        }
+        let dt = dt.min(0.1);
+        self.settles = (self.settles - dt).max(0.0);
+        self.motion.go_on(dt);
+        if let Some(turned) = &mut self.turned {
+            *turned = (*turned + dt * std::f32::consts::TAU / ROUND) % std::f32::consts::TAU;
+        }
+        let rotation = Quat::from_rotation_y(self.turned.unwrap_or(0.0));
+        self.world.set_spatial(self.figure, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
+        self.rest += dt;
+        while self.rest >= TICK {
+            self.rest -= TICK;
+            self.world.fixed_update(TICK);
+        }
+        // A tick of the world lets the clip go on too, and only the slider says where it is.
+        if let Some(animator) = self.world.get_mut::<Animator3D>(self.figure) {
+            let clip = self.motion.clip();
+            animator.try_on(clip.map(|(clip, _)| clip.clone()));
+            animator.set_time(clip.map_or(0.0, |(_, seconds)| seconds));
+        }
+        true
+    }
+
+    /// Where the figure is in the window.
+    fn on_screen(&self, view: Rect) -> Rect {
+        let Some((low, high)) = self.room else { return view };
+        let (sight, place) = (self.stage.sight(view), self.place());
+        let middle = (low + high) * 0.5;
+        let wide = ((high - low).with_y(0.0).max_element() * 0.5).min((high.y - low.y) * ARMS_DOWN * 0.5);
+        let corner = |at: usize| {
+            let side = |bit: usize| if at & bit == 0 { -wide } else { wide };
+            sight.on_screen(place.transform_point3(vec3(middle.x + side(1), if at & 4 == 0 { low.y } else { high.y }, middle.z + side(2))))
+        };
+        let corners: Option<Vec<Vec2>> = (0..8).map(corner).collect();
+        let Some(corners) = corners else { return view };
+        let (least, most) = corners.iter().fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(least, most), at| (least.min(*at), most.max(*at)));
+        Rect::from_min_size(least, most - least)
     }
 
     fn place(&self) -> Affine3A {
@@ -235,13 +598,17 @@ impl RigTab {
     fn set_up(&mut self, room: (Vec3, Vec3), size: Vec2) {
         let (low, high) = room;
         self.room = Some(room);
-        self.stage.camera = self.from_the_front(room, size);
+        if let Some(rig) = &self.editor.rig {
+            self.motion.learn(rig);
+        }
+        if self.page == Page::Rig {
+            self.stage.camera = self.from_the_front(room, size);
+        } else {
+            self.stage.camera = self.eye_at(Facing::Front, size);
+            self.faces = Some((Facing::Front, self.stage.camera.angles));
+        }
         self.stage.extractor.cut();
-        // From the other side than the camera, so that folds and muscles have a shadow.
-        let front = self.front();
-        let to_sun = front + front.cross(Vec3::Y) * 0.6 + Vec3::Y * 1.1;
-        let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, -to_sun.normalize());
-        self.world.set_spatial(self.sun, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
+        self.go_on(0.0);
         let wide = (high - low).max_element() * 3.0;
         let thick = wide * 0.01;
         for aside in [Vec3::ZERO, ASIDE] {
@@ -323,6 +690,10 @@ impl RigTab {
 
     /// Glides to what is selected, or to all of the model.
     fn frame(&mut self, size: Vec2) {
+        if self.page != Page::Rig {
+            self.stage.camera = self.eye_along(self.stage.camera.angles, size);
+            return self.stage.extractor.cut();
+        }
         if let Some((low, high)) = self.editor.bounds(&self.place()).or(self.room) {
             // Of a finger there is still some of the hand to be seen.
             let more = Vec3::splat((high - low).max_element() * 0.5);
@@ -331,15 +702,6 @@ impl RigTab {
     }
 
     fn press(&mut self, ctx: &mut EventCtx, press: Press, track: Rect, x: f32) {
-        if press == Press::Save {
-            return ctx.emit(Action::Custom("engine:shortcut-save".into()));
-        }
-        if let Press::Page(page) = press {
-            return self.turn_to(ctx, page);
-        }
-        if self.page != Page::Rig {
-            return self.history(press == Press::Redo);
-        }
         self.editor.press(press, track, x);
         if self.editor.is_sliding() {
             self.stage.hold();
@@ -358,7 +720,7 @@ impl RigTab {
 
     /// What the pointer does with the panels, the preview and the bones. Whether the event was for them.
     fn pointer_event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect) -> bool {
-        let view = layout(area).view;
+        let view = self.room(area).view;
         match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left => {
                 if let Some(spot) = self.spots.iter().rfind(|spot| spot.area.contains(p.position)) {
@@ -385,7 +747,9 @@ impl RigTab {
                     self.let_go(ctx);
                 } else if let Some(at) = self.pressed.take() {
                     ctx.release();
-                    if p.phase == Phase::Up && self.falls.is_none() {
+                    if self.page != Page::Rig {
+                        self.asks_at = Some((at, true)).filter(|_| p.phase == Phase::Up);
+                    } else if p.phase == Phase::Up && self.falls.is_none() {
                         let (place, sight) = (self.place(), self.stage.sight(view));
                         self.editor.click_at(at, &sight, &place);
                     }
@@ -407,6 +771,42 @@ impl RigTab {
 
     fn key_event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect) -> bool {
         let InputEvent::Key { key, down, repeat, .. } = event.event else { return false };
+        if key == Key::C && !down && self.holds_compare {
+            self.compare(false);
+            return true;
+        }
+        // A letter that somebody types is no shortcut.
+        if self.accepts_text() && is_plain(event.modifiers) {
+            return false;
+        }
+        if self.page != Page::Rig && down && is_plain(event.modifiers) && !self.stage.looks_around() {
+            match key {
+                Key::C if self.seen_page().is_some_and(|paged| paged.page.borrow().compares() == Some(false)) => {
+                    self.compare(true);
+                    self.holds_compare = true;
+                    return true;
+                }
+                Key::C if self.holds_compare => return true,
+                Key::Keypad1 => {
+                    self.look_from(Facing::Front);
+                    return true;
+                }
+                Key::Keypad3 => {
+                    self.look_from(Facing::Side);
+                    return true;
+                }
+                Key::Tab => {
+                    let mut all = panes(&mut self.desk, &mut self.pages, self.page);
+                    self.keys.go(ctx, Some(1), &mut all);
+                    return true;
+                }
+                Key::Escape if self.keys.keyboard().is_some() => {
+                    self.keys.go(ctx, None, &mut panes(&mut self.desk, &mut self.pages, self.page));
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if self.page != Page::Rig && down && event.modifiers.primary() && matches!(key, Key::Z | Key::Y) {
             self.history(key == Key::Y || event.modifiers.shift);
             return true;
@@ -435,7 +835,7 @@ impl RigTab {
                 ctx.emit(Action::Custom("engine:shortcut-save".into()));
             }
             Key::F if !event.modifiers.primary() => {
-                self.frame(layout(area).view.size());
+                self.frame(self.room(area).view.size());
                 ctx.request_smooth();
             }
             _ if self.page != Page::Rig => return self.paged().is_some_and(|paged| paged.page.borrow_mut().key(key, event.modifiers)),
@@ -491,9 +891,26 @@ impl FileEditor for RigTab {
         self.end_drag(true);
         // One that can't be written doesn't keep the other from it.
         let pages = self.pages.iter().fold(Ok(()), |result, (_, paged)| result.and(paged.page.borrow_mut().save()));
-        let files = self.editor.save()?;
-        self.written(&files);
-        pages
+        let rig = self.editor.save_in_background(false);
+        pages.and(rig)
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.editor.saves_pending() || self.pages.iter().any(|(_, paged)| paged.page.borrow().saves_pending())
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        let mut saves: Vec<_> = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().finished_saves(until)).collect();
+        for result in self.editor.finished_saves(until) {
+            match result {
+                Ok(files) => {
+                    self.written(&files);
+                    saves.extend(files.into_iter().next().map(Ok));
+                }
+                Err(why) => saves.push(Err(why)),
+            }
+        }
+        saves
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -508,9 +925,7 @@ impl FileEditor for RigTab {
         if let Some(mut page) = self.page_of(file) {
             return page.keep_mine(file);
         }
-        let files = self.editor.keep_mine()?;
-        self.written(&files);
-        Ok(())
+        self.editor.save_in_background(true)
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
@@ -524,7 +939,7 @@ impl FileEditor for RigTab {
         if let Some(mut page) = self.page_of(file) {
             return page.save_as(file, target);
         }
-        self.editor.save_as(target)
+        self.editor.save_copy_in_background(target)
     }
 
     fn history(&mut self, redo: bool) {
@@ -553,19 +968,27 @@ impl FileEditor for RigTab {
     }
 
     fn accepts_text(&self) -> bool {
-        self.seen_page().is_some_and(Paged::accepts_text)
+        self.keys.accepts_text(&self.all_panes())
+    }
+
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        self.paged()?.page.borrow_mut().take_source_request()
     }
 
     fn wants_tab(&self) -> bool {
-        self.seen_page().is_some_and(Paged::has_keyboard)
+        self.page != Page::Rig || self.keys.keyboard().is_some()
+    }
+
+    fn hides_dock(&self) -> bool {
+        true
     }
 
     fn cursor(&self) -> Option<Cursor> {
-        self.seen_page()?.cursor()
+        self.keys.cursor(&self.all_panes())
     }
 
     fn tooltip_at(&self, _area: Rect, point: Vec2) -> Option<String> {
-        if let Some(says) = self.seen_page().and_then(|page| page.tooltip_at(point)) {
+        if let Some(says) = self.keys.tooltip_at(point, &self.all_panes()) {
             return Some(says);
         }
         // A value that is dragged stands in the panel already. The names of bones in the viewport are painted beside the pointer.
@@ -616,11 +1039,26 @@ impl FileEditor for RigTab {
         if self.pages.iter().fold(false, |waits, (_, paged)| paged.page.borrow_mut().poll() || waits) {
             ctx.redraw_after(LOADING);
         }
-        let parts = layout(self.area);
+        let room = self.room(self.area);
         match self.pages.iter_mut().find(|(page, _)| *page == self.page) {
-            Some((_, paged)) => paged.tick(ctx, dt, (&mut self.world, self.figure), [parts.left, parts.right]),
+            Some((_, paged)) => {
+                paged.refresh();
+                paged.place(&room);
+                if paged.show(ctx, &mut self.world, self.figure) {
+                    self.settles = SETTLES;
+                }
+            }
             None => self.walk(),
         }
+        if self.go_on(dt) {
+            ctx.redraw();
+            ctx.request_smooth();
+        }
+        self.look_under(ctx, room.view);
+        self.tell();
+        self.desk.place(Room { bar: room.bar, view: room.view, motion: room.motion });
+        self.keys.tick(ctx, dt, &mut panes(&mut self.desk, &mut self.pages, self.page));
+        self.grant(ctx);
         self.stage.advance(ctx, dt);
         vec![]
     }
@@ -631,16 +1069,23 @@ impl FileEditor for RigTab {
             InputEvent::Pointer(p) => self.pointer = Some(p.position),
             InputEvent::Focus(false) => {
                 self.pointer = None;
+                if self.holds_compare {
+                    self.compare(false);
+                }
                 self.let_go(ctx);
             }
             _ => {}
         }
         ctx.redraw();
         // The panels have what they are pressed with or typed into, but not while the camera is moved.
-        let view = layout(area).view;
-        let is_free = !self.stage.is_held() && !self.drags;
-        if is_free && self.paged().is_some_and(|paged| paged.event(ctx, event)) {
-            return self.hover(view);
+        let view = self.room(area).view;
+        let is_free = !self.stage.is_held() && !self.drags && self.pressed.is_none();
+        if is_free {
+            let had = self.keys.event(ctx, event, &mut panes(&mut self.desk, &mut self.pages, self.page));
+            self.grant(ctx);
+            if had.is_some() {
+                return self.hover(view);
+            }
         }
         if self.page_event(ctx, event, view) {
             return ctx.consume();
@@ -650,22 +1095,33 @@ impl FileEditor for RigTab {
             return ctx.consume();
         }
         let about = self.editor.bounds(&self.place()).or(self.room).map(|(low, high)| (low + high) * 0.5);
-        self.stage.event_in(ctx, event, layout(area).view, |_| about);
+        self.stage.event_in(ctx, event, view, |_| about);
     }
 
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect) {
         self.area = area;
-        let view = layout(area).view;
+        let room = self.room(area);
+        let view = room.view;
         self.stage.paint_in(ctx, view);
-        if let Some((_, paged)) = self.pages.iter().find(|(page, _)| *page == self.page) {
-            let model = self.world.world_matrix(self.figure).map_or(Affine3A::IDENTITY, Affine3A::from);
+        self.spots.clear();
+        if let Some(paged) = self.seen_page() {
+            let page = paged.page.borrow();
+            let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {
-                let shapes: Shapes = paged.page.borrow().shapes(ctx.theme, &model).into_iter().collect();
-                shapes.paint_in(ctx.canvas, view, &self.stage.sight(view));
+                overlay.shapes = page.shapes(ctx.theme, &self.place()).into_iter().collect();
             }
-            self.spots.clear();
-            paint_page(ctx, area, self.page, &*paged.page.borrow(), &mut self.spots);
-            return paged.paint(ctx);
+            let held = paged.held();
+            if held.is_none() {
+                overlay.note = self.pointer.filter(|point| view.contains(*point)).zip(page.note());
+            }
+            overlay.lay(ctx.font, view);
+            overlay.paint(ctx, &self.stage.sight(view), None);
+            paint_lines(ctx, &room);
+            self.keys.paint(ctx, &self.all_panes());
+            if let Some((at, card)) = held {
+                card.paint(ctx, at, (view, self.on_screen(view)));
+            }
+            return;
         }
         let sight = self.stage.sight(view);
         let in_corner = |at: &Vec2| self.preview.area(view).is_some_and(|area| area.contains(*at));
@@ -677,14 +1133,22 @@ impl FileEditor for RigTab {
         }
         self.preview.paint(ctx, view);
         if let Some((at, name)) = pointer.and_then(|at| Some((at, self.editor.hint_at(at, &sight, &self.place())?))) {
-            note_beside(ctx.canvas, ctx.font, ctx.theme, at, &name, view);
+            let mut overlay = SceneOverlay::<u32>::default();
+            overlay.note = Some((at, name));
+            overlay.lay(ctx.font, view);
+            overlay.paint(ctx, &sight, None);
         }
-        self.spots.clear();
         self.editor.paint(ctx, area, &mut self.spots);
+        paint_lines(ctx, &room);
+        self.keys.paint(ctx, &self.all_panes());
     }
 
     fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame) {
-        let view = layout(area).view;
+        // Present the first page before recording a fresh 3D viewport with new dimensions.
+        if self.page == Page::Outfit && std::mem::take(&mut self.outfit_shell_frame) {
+            return;
+        }
+        let view = self.room(area).view;
         if view.width < 1.0 || view.height < 1.0 {
             return;
         }
