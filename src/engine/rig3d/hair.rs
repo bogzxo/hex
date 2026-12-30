@@ -46,6 +46,8 @@ const RADIUS: &str = "radius";
 const STRENGTH: &str = "strength";
 const FALLOFF: &str = "falloff";
 const KEEP_LENGTH: &str = "keep-length";
+const UNEVEN_ENDS: &str = "uneven-ends";
+const DEFAULT_UNEVEN_ENDS: f32 = 0.2;
 const REGION_PICK: [&str; 5] = ["region-fringe", "region-crown", "region-sides", "region-nape", "region-tail"];
 const CLEAR_REFERENCE: &str = "clear-reference";
 const REFERENCE_OPACITY: &str = "reference-opacity";
@@ -273,7 +275,8 @@ fn of_bytes(bytes: &[u8]) -> u64 {
 
 impl HairPage {
     pub fn new(root: PathBuf, model: &str) -> Self {
-        let mut own = Self { root, model: model.to_owned(), reference_opacity: DEFAULT_REFERENCE_OPACITY, ..Self::default() };
+        let brush = Brush { uneven_ends: DEFAULT_UNEVEN_ENDS, ..Brush::default() };
+        let mut own = Self { root, model: model.to_owned(), brush, reference_opacity: DEFAULT_REFERENCE_OPACITY, ..Self::default() };
         own.file = own.usual();
         own
     }
@@ -356,6 +359,9 @@ impl HairPage {
         }
         if self.control.is_none() && matches!(self.tool, HairTool::Comb | HairTool::Smooth) {
             blocks.push(Block::Row(PageRow::new(KEEP_LENGTH, "Keep length", Holds::Switch(self.brush.keeps_length))));
+        }
+        if self.control.is_none() && self.tool == HairTool::Cut {
+            blocks.push(row(UNEVEN_ENDS, "Uneven Ends", self.brush.uneven_ends, DEFAULT_UNEVEN_ENDS, [0.0, 1.0], 0.01, Unit::PERCENT));
         }
         if let Some(open) = &self.open {
             blocks.push(Block::noted("Regions", "Length  Density"));
@@ -523,6 +529,7 @@ impl HairPage {
             RADIUS => (&mut self.brush.radius, RADII),
             STRENGTH => (&mut self.brush.strength, STRENGTHS),
             FALLOFF => (&mut self.brush.falloff, FALLOFFS),
+            UNEVEN_ENDS => (&mut self.brush.uneven_ends, [0.0, 1.0]),
             _ => return,
         };
         if !value.is_nan() {
