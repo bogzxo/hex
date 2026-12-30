@@ -1444,6 +1444,13 @@ impl Document {
         if redo { &self.redo } else { &self.undo }.last()?.files.clone()
     }
 
+    /// Undo or redo cannot apply an earlier paint patch to a different on-disk revision of that growth file.
+    pub fn changed_growth_for_step(&self, redo: bool) -> Option<&str> {
+        let step = if redo { &self.redo } else { &self.undo }.last()?;
+        let Some(Stroke::Grown(stroke)) = &step.stroke else { return None };
+        (!self.growth.can_step(stroke)).then_some(stroke.path.as_str())
+    }
+
     /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
     pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
         let step = self.step(before, Some(stroke));
@@ -1510,7 +1517,7 @@ impl Document {
             match kept {
                 Kept::Mask => self.masks.rename(&old, &new, root),
                 Kept::Land => self.lands.move_to(&old, &new, root),
-                Kept::Growth => self.growth.rename(&old, &new, root),
+                Kept::Growth => self.growth.rename(&old, &new, root, false),
             }
         }
         // The entities know their places in the text.
@@ -1530,7 +1537,7 @@ impl Document {
         self.rename_strokes(old, new);
         self.masks.rename(old, new, root);
         self.lands.rename(old, new, root);
-        self.growth.rename(old, new, root);
+        self.growth.rename(old, new, root, true);
     }
 
     /// Scene and prefab texts that this session could still return to.
@@ -1553,6 +1560,9 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
+        if self.changed_growth_for_step(false).is_some() {
+            return;
+        }
         while let Some(step) = self.undo.pop() {
             let there = self.go_to(step, true);
             let goes_on = self.undo.last().is_some_and(|next| next.is_one_with(&there));
@@ -1564,6 +1574,9 @@ impl Document {
     }
 
     pub fn redo(&mut self) {
+        if self.changed_growth_for_step(true).is_some() {
+            return;
+        }
         while let Some(step) = self.redo.pop() {
             let there = self.go_to(step, false);
             let goes_on = self.redo.last().is_some_and(|next| next.is_one_with(&there));
@@ -1572,6 +1585,15 @@ impl Document {
                 break;
             }
         }
+    }
+
+    pub(super) fn take_growth_from_disk(&mut self) {
+        let reloaded = self.growth.take_other();
+        let still_valid = |step: &Step| {
+            !matches!(&step.stroke, Some(Stroke::Grown(stroke)) if reloaded.contains(&stroke.path))
+        };
+        self.undo.retain(still_valid);
+        self.redo.retain(still_valid);
     }
 
     /// Answers with the way back.

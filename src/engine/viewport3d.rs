@@ -533,6 +533,7 @@ pub(super) enum Grasp {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SceneTool {
     Art,
+    Cut,
     Growth,
     Ruler,
     Route,
@@ -700,6 +701,7 @@ pub(super) struct Viewport3D {
     shape_edit: Option<shape_edit::ShapeEdit>,
     shape_target: Option<shape_edit::ShapeTarget>,
     shape_writing: bool,
+    shape_cancel_open: bool,
     shape_draft: Option<(horizon::build3d::PolygonMesh, Vec3)>,
     art: Option<art::ArtPanel>,
     kit: Option<kit::Kit>,
@@ -862,6 +864,7 @@ impl Viewport3D {
             shape_edit: None,
             shape_target: None,
             shape_writing: false,
+            shape_cancel_open: false,
             shape_draft: None,
             art: None,
             kit: None,
@@ -1677,6 +1680,9 @@ impl Viewport3D {
     fn keep_scene_tool(&mut self, tool: SceneTool) {
         if tool != SceneTool::Art {
             self.art = None;
+        }
+        if tool != SceneTool::Cut {
+            self.leave_chunks();
         }
         if tool != SceneTool::Growth {
             self.discard_growth();
@@ -4830,6 +4836,62 @@ mod tests {
     }
 
     #[test]
+    fn building_kit_and_cut_leave_each_others_tools() {
+        switches_cut(EngineWorkspaceView::begin_kit, |view| view.kit.is_some(), false);
+    }
+
+    #[test]
+    fn replace_with_art_and_cut_leave_each_others_tools() {
+        switches_cut(EngineWorkspaceView::begin_art, |view| view.art.is_some(), false);
+    }
+
+    #[test]
+    fn edit_shape_and_cut_leave_each_others_tools() {
+        switches_cut(EngineWorkspaceView::edit_shape, |view| view.shape_lines().is_some(), false);
+    }
+
+    #[test]
+    fn floor_plan_and_cut_leave_each_others_tools() {
+        switches_cut(
+            |view| {
+                view.follow_plan();
+                view.press_plan(tool_panel::Part::Pick(plan::MODE, 0));
+            },
+            |view| view.plan.as_ref().is_some_and(|panel| !panel.handles()),
+            true,
+        );
+    }
+
+    fn switches_cut(open: fn(&mut EngineWorkspaceView), active: fn(&Viewport3D) -> bool, plan: bool) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let extra = if plan { ", FloorPlan3D plan {}" } else { "" };
+        let scene = root.join("Wall.scene.hor");
+        let text = format!("scene 3d\nentity Wall {{ PrototypeBlock3D block {{ size: (2, 2, 2) }}{extra} }}\n");
+        std::fs::write(&scene, &text).unwrap();
+        let mut view = view();
+        view.project = Some(root.to_owned());
+        view.document = Some(Document::parse(scene, text).unwrap());
+        open_3d(&mut view, root);
+        view.select(Some(0));
+        let cut = |view: &Viewport3D| view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_open);
+
+        open(&mut view);
+        assert!(active(view.view3d.get_mut().as_deref().unwrap()));
+        view.begin_region();
+        view.finish_saves().unwrap();
+        let shown = view.view3d.get_mut().as_deref().unwrap();
+        assert!(cut(shown));
+        assert!(!active(shown));
+
+        open(&mut view);
+        let shown = view.view3d.get_mut().as_deref().unwrap();
+        assert!(!cut(shown));
+        assert!(active(shown));
+        view.finish_saves().unwrap();
+    }
+
+    #[test]
     fn the_view_draws_and_paints_growth_on_an_imported_model() {
         save_growth_strokes(true);
     }
@@ -4875,8 +4937,8 @@ entity Wall {
         let mut view = view();
         let scene = root.join("Wall.scene.hor");
         std::fs::write(&scene, source).unwrap();
-        view.document = Some(Document::parse(scene, source.into()).unwrap());
-        view.project = Some(root.to_owned());
+        view.set_workspace_data(Some(root.to_owned()), None);
+        view.document = Some(Document::parse(scene.clone(), source.into()).unwrap());
         open_3d(&mut view, root);
         view.view_area.set(BOUNDS);
         let draw = |view: &EngineWorkspaceView| {
@@ -4928,6 +4990,10 @@ entity Wall {
         wait_for(&view, front, true);
         assert_eq!(cover(&draw(&view), back), 0.0, "the back of the wall stays bare");
         assert!(view.document.as_ref().unwrap().dirty());
+        assert_eq!(
+            view.document.as_ref().unwrap().last_own_step().unwrap().ground,
+            ["changed: Wall, painted or erased growth in wall.growth"],
+        );
 
         let document = view.document.as_mut().unwrap();
         document.undo();
@@ -4988,6 +5054,87 @@ entity Wall {
             }
             assert!(Instant::now() < until, "the library did not reload the saved growth file");
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if existing {
+            let saved = std::fs::read(&sidecar).unwrap();
+            let before = cover(&draw(&view), front);
+            let modified = |view: &mut EngineWorkspaceView, hit: Vec3, modifiers| {
+                view.view3d.get_mut().as_mut().unwrap().stage.camera = ViewCamera::towards(hit + Vec3::Z * 4.0, hit);
+                draw(view);
+                let from = view.layout(BOUNDS).view.center();
+                let to = from + Vec2::X * 12.0;
+                for event in [
+                    InputEvent::mouse(MouseButton::Left, true, from),
+                    InputEvent::Pointer(horizon_input::Pointer::mouse(Phase::Move, to, MouseButton::Left)),
+                    InputEvent::mouse(MouseButton::Left, false, to),
+                ] {
+                    let event = Event { time: 0.0, event, modifiers, mouse: to };
+                    Widget::event(view, &mut context(), &event);
+                }
+                assert!(view.document.as_ref().unwrap().dirty());
+            };
+            let ctrl = Modifiers { control: true, super_key: true, ..Modifiers::default() };
+            modified(&mut view, front, ctrl);
+            assert!(cover(&draw(&view), front) < before, "Ctrl removes paint");
+            view.history(false);
+            assert_eq!(cover(&draw(&view), front), before);
+
+            let shift = Modifiers { shift: true, ..Modifiers::default() };
+            modified(&mut view, front + Vec3::X * 0.35, shift);
+            assert_ne!(**view.document.as_ref().unwrap().growth.get("wall.growth").unwrap(), reopened);
+            view.history(false);
+            assert_eq!(**view.document.as_ref().unwrap().growth.get("wall.growth").unwrap(), reopened);
+
+            view.press_growth(tool_panel::Part::Press(growing::CLEAR));
+            wait_for(&view, front, false);
+            wait_for(&view, other, false);
+            view.history(false);
+            wait_for(&view, front, true);
+            wait_for(&view, other, true);
+            assert!(view.save_unsaved_documents().is_ok());
+            assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
+
+            // No unsaved strokes are left when the file watcher sees a replacement.
+            view.lister.start(super::super::listing::Listing::of(root));
+            let external = paint.bytes();
+            assert_ne!(external, saved);
+            std::fs::write(&sidecar, &external).unwrap();
+            assert!(!view.begin_growth(point, BOUNDS, false, false), "wait for the external paint to be read");
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let news = view.follow_folder();
+                if !news.assets.is_empty() {
+                    assert_eq!(news.assets, ["wall.growth"]);
+                    break;
+                }
+                assert!(Instant::now() < until, "the watcher missed the new growth file");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            wait_for(&view, at, true);
+            wait_for(&view, front, false);
+            wait_for(&view, other, false);
+            let steps = view.document.as_ref().unwrap().steps();
+            view.history(false);
+            assert_eq!(view.document.as_ref().unwrap().steps(), steps);
+            assert!(!view.document.as_ref().unwrap().dirty());
+            assert!(view.save_unsaved_documents().is_ok());
+            assert_eq!(std::fs::read(&sidecar).unwrap(), external);
+            assert!(view.follow_folder().assets.is_empty());
+
+            begin(&mut view, other);
+            assert!(view.end_growth(true));
+            wait_for(&view, other, true);
+            let target = root.join("AnotherWall.scene.hor");
+            assert!(view.save_as(&scene, &target));
+            let document = view.document.as_ref().unwrap();
+            assert_eq!(document.path, target);
+            let shown = document.source.lines().find(|line| line.contains("painted:")).unwrap();
+            let selector = shown.split('"').nth(1).unwrap();
+            let (new_path, _) = horizon::components3d::painted_parts(selector);
+            assert_ne!(new_path, "wall.growth");
+            let copied = GrowthFile3D::read(&std::fs::read(root.join(new_path)).unwrap()).unwrap();
+            assert!(value(&copied, other) > 0.3 && value(&copied, at) > 0.3);
+            assert_eq!(std::fs::read(&sidecar).unwrap(), external);
         }
         assert_eq!(std::fs::read(root.join("wall.bin")).unwrap(), mesh);
     }

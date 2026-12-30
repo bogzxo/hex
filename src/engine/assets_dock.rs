@@ -604,7 +604,9 @@ impl AssetsDock {
         self.rows = Rc::new(rows(root, &files));
         self.project = root.and_then(Path::file_name).map_or_else(|| "project".into(), |name| name.to_string_lossy().into_owned());
         // A folder without a file in it is gone, or it is that of another project.
-        while !self.folder.is_empty() && !self.rows.iter().any(|row| below(&row.relative, &self.folder).is_some()) {
+        while !self.folder.is_empty()
+            && !self.rows.iter().any(|row| row.category.is_some() && below(&row.relative, &self.folder).is_some())
+        {
             self.folder.truncate(self.folder.rfind('/').unwrap_or(0));
             self.asks.top(CARDS);
         }
@@ -656,7 +658,7 @@ impl AssetsDock {
         };
         let mut entries = if is_flat { Vec::new() } else { self.folders() };
         for (file, row) in self.rows.iter().enumerate() {
-            let is_shown = (self.category == Category::All || row.category == Some(self.category))
+            let is_shown = row.category.is_some_and(|kind| self.category == Category::All || kind == self.category)
                 && is_found(row)
                 && row.base.is_none_or(|base| !is_found(&self.rows[base]))
                 && !folded.contains(&file);
@@ -682,7 +684,7 @@ impl AssetsDock {
     /// The folders in the one that is shown, by their names.
     fn folders(&self) -> Vec<Entry> {
         let mut counts: BTreeMap<String, (&str, usize)> = BTreeMap::new();
-        for row in &*self.rows {
+        for row in self.rows.iter().filter(|row| row.category.is_some()) {
             if let Some((name, _)) = below(&row.relative, &self.folder).and_then(|rest| rest.split_once('/')) {
                 counts.entry(name.to_lowercase()).or_insert((name, 0)).1 += 1;
             }
@@ -773,12 +775,29 @@ mod tests {
     }
 
     #[test]
-    fn names_have_any_letters() {
-        let root = Path::new("größe");
-        let all = ["Café.md", "Straße/日本語.scene.hor", "Straße/é.png", "日本語.md"];
+    fn growth_sidecars_stay_in_the_file_list_without_appearing_in_assets() {
+        let root = Path::new("game");
+        let all = ["paint/ivy.growth", "walls/Brick.glb", "walls/Brick.growth", "Wall.scene.hor"];
         let mut dock = AssetsDock::default();
         dock.set_files(Some(root), all.map(|name| root.join(name)).to_vec());
-        assert_eq!(names(&dock), ["Straße/ 2", "Café.md", "日本語.md"]);
+        assert_eq!(dock.files.len(), all.len());
+        assert_eq!(names(&dock), ["walls/ 1", "Wall.scene.hor"]);
+        dock.go_to("walls");
+        assert_eq!(names(&dock), ["walls/Brick.glb"]);
+        dock.go_to("");
+        dock.is_deep = true;
+        let names = names(&dock);
+        assert_eq!(names, ["walls/Brick.glb", "Wall.scene.hor"]);
+        assert_eq!(names.len(), dock.count_of(Category::All));
+    }
+
+    #[test]
+    fn names_have_any_letters() {
+        let root = Path::new("größe");
+        let all = ["Café.hor", "Straße/日本語.scene.hor", "Straße/é.png", "日本語.hor"];
+        let mut dock = AssetsDock::default();
+        dock.set_files(Some(root), all.map(|name| root.join(name)).to_vec());
+        assert_eq!(names(&dock), ["Straße/ 2", "Café.hor", "日本語.hor"]);
         dock.go_to("Straße");
         assert_eq!(names(&dock), all[1..3]);
         dock.go_to("");

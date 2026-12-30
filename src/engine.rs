@@ -1103,7 +1103,9 @@ impl EngineWorkspaceView {
         }
         let docs = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in docs.chain(self.open_documents.values_mut()) {
-            document.growth.files_changed(files);
+            if document.growth.files_changed(files, &document.source) {
+                self.saves.changed(document.path.clone());
+            }
         }
     }
 
@@ -1775,6 +1777,10 @@ impl EngineWorkspaceView {
         }
         self.is_behind = true;
         if self.editors.history(redo) {
+            return;
+        }
+        if let Some(path) = self.document.as_ref().and_then(|document| document.changed_growth_for_step(redo)) {
+            self.result(Err(format!("{path} changed outside Hex. Reload the scene to leave its new paint in place.")));
             return;
         }
         self.remember_choice();

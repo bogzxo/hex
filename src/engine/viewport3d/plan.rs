@@ -19,7 +19,7 @@ use super::tool_panel::{Line, Part, Tracks, share_of};
 use super::{Hold, Viewport3D, plane_meets};
 
 const TAB: u8 = 80;
-const MODE: u8 = 81;
+pub(super) const MODE: u8 = 81;
 const HEIGHT: u8 = 82;
 const THICKNESS: u8 = 83;
 const FLOORS: u8 = 84;

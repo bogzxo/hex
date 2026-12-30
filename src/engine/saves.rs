@@ -17,7 +17,7 @@ use super::asked::Lent;
 use super::assets_dock::Category;
 use super::document::{Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
-use super::growth_paint::{GrowthPaint, paint_file};
+use super::growth_paint::{GrowthPaint, disk_stamp, paint_file};
 use super::lands::{self, Land};
 use super::masks::Mask;
 use super::scene_change::ShapeSave;
@@ -437,6 +437,7 @@ impl EngineWorkspaceView {
         let Some(document) = document else { return false };
         let handed_over = match std::fs::read_to_string(path) {
             Ok(text) => {
+                document.growth.keep_mine();
                 document.now_on_disk(&text);
                 saves.hand_over(document, true)
             }
@@ -457,6 +458,7 @@ impl EngineWorkspaceView {
         let taken = read.and_then(|text| {
             if let Some(document) = self.kept(path).1 {
                 document.take_file(text.clone())?;
+                document.take_growth_from_disk();
             }
             // The preview goes along with the scene it was started from.
             match self.document.as_mut().filter(|document| document.path == path && document.source != text) {
@@ -466,6 +468,12 @@ impl EngineWorkspaceView {
         });
         self.forget_pictures();
         self.end_save(taken, false)
+    }
+
+    pub(crate) fn growth_conflicts(&self, path: &Path) -> Vec<&str> {
+        let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
+        shown.iter().chain(self.open_documents.values()).find(|document| document.path == path)
+            .map_or_else(Vec::new, |document| document.growth.conflicts(&document.source))
     }
 
     /// Writes the document at `path` into another file and goes on with it there. The old file keeps what it has.
@@ -952,7 +960,8 @@ impl EngineWorkspaceView {
             match restore() {
                 Ok((file, paint)) => {
                     self.saves.growth.take_up(file.clone(), copy);
-                    document.growth.change(&name, file, paint.into(), next_revision());
+                    let from = disk_stamp(&file);
+                    document.growth.change(&name, file, paint.into(), next_revision(), from);
                 }
                 Err(error) => self.push_console(format!("Can't recover the unsaved growth in {name}: {error}"), true),
             }

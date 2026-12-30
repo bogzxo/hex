@@ -944,6 +944,11 @@ impl super::HexApp {
         view.is_some_and(|view| view.is_unsaved(path))
     }
 
+    pub(super) fn engine_growth_conflicts(&self, path: &Path) -> Option<String> {
+        let files = workspace!(self)?.growth_conflicts(path);
+        (!files.is_empty()).then(|| files.join(", "))
+    }
+
     /// Hands all unsaved documents to the disk and reports the count saved and still writing.
     pub(super) fn engine_save_all(&mut self) -> Option<(usize, usize)> {
         workspace_mut!(self).map_or(Some((0, 0)), EngineWorkspaceView::save_all_aside)

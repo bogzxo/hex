@@ -12,7 +12,7 @@ use super::{Document, Stroke, field_value, unquote};
 pub(in crate::engine) struct OwnStep {
     pub before: String,
     pub after: String,
-    /// The ground that was painted or sculpted with it, which the text doesn't say.
+    /// The ground and growth that were painted or sculpted with it, which the text doesn't say.
     pub ground: Vec<String>,
 }
 
@@ -34,14 +34,15 @@ impl Document {
         self.first_of(requests).map_or_else(Vec::new, |first| self.ground_in(first..self.undo.len()))
     }
 
-    /// A line for every terrain that some steps have sculpted or painted, with where and how much.
+    /// A line for every terrain or growth file that some steps have sculpted or painted.
     fn ground_in(&self, steps: Range<usize>) -> Vec<String> {
-        let (mut sculpted, mut painted) = (Vec::<&str>::new(), Vec::<&str>::new());
+        let (mut sculpted, mut painted, mut growth) = (Vec::<&str>::new(), Vec::<&str>::new(), Vec::<&str>::new());
         for step in &self.undo[steps.clone()] {
             let (known, path) = match &step.stroke {
                 Some(Stroke::Sculpted(stroke)) => (&mut sculpted, stroke.path.as_str()),
                 Some(Stroke::Painted(stroke)) => (&mut painted, stroke.path.as_str()),
-                Some(Stroke::Grown(_)) | None => continue,
+                Some(Stroke::Grown(stroke)) => (&mut growth, stroke.path.as_str()),
+                None => continue,
             };
             if !known.contains(&path) {
                 known.push(path);
@@ -49,6 +50,16 @@ impl Document {
         }
         let mut lines: Vec<String> = sculpted.into_iter().filter_map(|path| self.sculpted_in(path, &steps)).collect();
         lines.extend(painted.into_iter().filter_map(|path| self.painted_in(path, &steps)));
+        lines.extend(growth.into_iter().map(|path| {
+            let names = |index: usize| self.entities[index].components.iter().any(|component| {
+                component.kind == "Growth3D" && field_value(&component.fields, &self.source, &["painted"])
+                    .is_some_and(|value| horizon::components3d::painted_parts(&unquote(value)).0 == path)
+            });
+            (0..self.entities.len()).find(|&index| names(index)).map_or_else(
+                || format!("changed: {path}, painted or erased growth"),
+                |index| format!("changed: {}, painted or erased growth in {path}", self.entities[index].name),
+            )
+        }));
         lines
     }
 
