@@ -919,7 +919,9 @@ impl PageModel for Outfit {
             .collect::<Result<Vec<_>, _>>()?;
         self.asks.clear();
         writes.extend(self.bench.save_plans(&self.now.materials, writing));
-        self.writes.writes(self.root.clone(), writes)
+        self.writes.writes(self.root.clone(), writes)?;
+        self.about = None;
+        Ok(())
     }
 
     fn saves_pending(&self) -> bool {
@@ -940,7 +942,6 @@ impl PageModel for Outfit {
                     let count = done.iter().filter(|result| result.is_ok()).count();
                     if count > 0 {
                         self.changed();
-                        self.about = None;
                         self.said = Some((format!("Saved {}", counted(count, "file")), false));
                     }
                     done

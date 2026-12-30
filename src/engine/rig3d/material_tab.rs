@@ -277,7 +277,9 @@ impl PageModel for MaterialPage {
 
     fn save(&mut self) -> Result<(), String> {
         let writes = self.bench.save_plans(&self.now, |path| self.writes.writing(path));
-        self.writes.writes(self.root.clone(), writes)
+        self.writes.writes(self.root.clone(), writes)?;
+        self.about = None;
+        Ok(())
     }
 
     fn saves_pending(&self) -> bool {
@@ -298,7 +300,6 @@ impl PageModel for MaterialPage {
                     let count = done.iter().filter(|result| result.is_ok()).count();
                     if count > 0 {
                         self.changed();
-                        self.about = None;
                         self.said = Some((format!("Saved {}", counted(count, "file")), false));
                     }
                     done
