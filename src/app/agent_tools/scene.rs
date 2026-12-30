@@ -54,12 +54,18 @@ impl Desk {
         above.or_else(|| folders.all().iter().map(PathBuf::as_path).find(is_game)).unwrap_or(folders.main()).to_path_buf()
     }
 
+    /// The scene or prefab currently open in a workspace folder.
+    pub(super) fn open_scene(&self) -> Result<Option<PathBuf>, String> {
+        let folders = self.folders();
+        let path = self.host.in_window(|hex| hex.engine_open_document())?;
+        Ok(path.map(|path| horizon_agent::place::real(&path).unwrap_or(path)).filter(|path| folders.contain(path)))
+    }
+
     /// The file of a scene or prefab by its path or its name, or the one in front of the person, or the first of the game.
     pub(super) fn scene_path(&self, name: Option<&str>) -> Result<PathBuf, String> {
         let folders = self.folders();
         let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
-            let open = self.host.in_window(|hex| hex.engine_open_document())?;
-            let open = open.map(|path| horizon_agent::place::real(&path).unwrap_or(path)).filter(|path| folders.contain(path));
+            let open = self.open_scene()?;
             let root = self.game(None);
             return open.or_else(|| scenes(&root).into_iter().next()).ok_or_else(|| self.no_scene(&root));
         };
