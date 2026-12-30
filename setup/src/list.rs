@@ -1,6 +1,7 @@
 //! The signed list. It names every file of a version with its size and checksum, and where the downloads are.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,27 @@ pub(crate) const TOP: &str = "top";
 /// The command `hex`, which an earlier Hex may have too, so it can be left out.
 pub(crate) const COMMAND: &str = "bin/hex";
 const MOST: u64 = 8 << 30;
+
+#[derive(Deserialize)]
+struct ModuleChoices {
+    modules: Vec<ModuleChoice>,
+}
+
+#[derive(Deserialize)]
+struct ModuleChoice {
+    id: String,
+    #[serde(default)]
+    download_only: bool,
+}
+
+/// Whether the installer offers this module as a separate download on first installation.
+pub fn download_only(id: &str) -> bool {
+    static CHOICES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        let plan: ModuleChoices = serde_json::from_str(include_str!("../../packaging/modules.json")).expect("the installer module plan");
+        plan.modules.into_iter().filter(|module| module.download_only).map(|module| module.id).collect()
+    });
+    CHOICES.contains(id)
+}
 
 /// One version of HexRS.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -286,6 +308,9 @@ impl List {
 
 /// An address with TLS, or a plain name beside the list.
 fn good_address(address: &str) -> bool {
+    if cfg!(feature = "testing") && crate::source::on_this_computer(address) {
+        return Name::new(crate::source::last(address)).is_ok();
+    }
     match address.strip_prefix("https://") {
         Some(rest) => rest.len() > 3 && rest.bytes().all(|sign| sign.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&sign)) && Name::new(crate::source::last(address)).is_ok(),
         None => Name::new(address).is_ok_and(|name| !name.as_str().contains('/')),

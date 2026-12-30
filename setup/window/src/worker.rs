@@ -47,7 +47,7 @@ pub type Checked = Result<Option<(Box<List>, Offer)>, Trouble>;
 #[derive(Debug)]
 pub enum Say {
     Looked(Result<Box<Overview>, Trouble>),
-    Listed(Result<Box<List>, Trouble>),
+    Listed(Result<Box<order::Listed>, Trouble>),
     Checked(Checked),
     Loaded { done: u64, all: u64 },
     Waits { seconds: u64, why: String },
@@ -211,7 +211,7 @@ fn serve(job: Job, arguments: &[String], line: &mut Line) -> Option<Say> {
     let world = hexrs_setup::world();
     Some(match job {
         Job::Look(order) => Say::Looked(world.and_then(|(trust, system)| overview::look(&order, &trust, &*system)).map(Box::new).map_err(Trouble::from)),
-        Job::List(order) => Say::Listed(world.and_then(|(trust, _)| order::list_for(&order, &trust)).map(Box::new).map_err(Trouble::from)),
+        Job::List(order) => Say::Listed(world.and_then(|(trust, _)| order::listed_for(&order, &trust)).map(Box::new).map_err(Trouble::from)),
         Job::Check(mut order) => {
             order.what = What::Check;
             let checked = world.and_then(|(trust, system)| match order::perform(&order, arguments, &trust, &*system, line)? {

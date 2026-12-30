@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use hexrs_setup::install::{Done, Offer};
 use hexrs_setup::list::{Entry, List, Module, Notes, Pack};
 use hexrs_setup::names::{Digest, Name};
-use hexrs_setup::order::{Order, Outcome, What};
+use hexrs_setup::order::{Listed, Order, Outcome, What};
 use hexrs_setup::overview::{Installed, Overview};
 use hexrs_setup::remove::Left;
 use hexrs_setup::state::{Kind as Folder, Options};
@@ -15,7 +15,8 @@ use horizon::input::{InputEvent, Key, MouseButton};
 use horizon::prelude::GameEngine;
 
 use crate::act::{Act, Kit, Tab};
-use crate::page::FOOT;
+use crate::page::{FOOT, Slot};
+use crate::row::{Mark, Row};
 use crate::window::{Bell, Setup, View};
 use crate::worker::{Help, Job, Say, Trouble, Worker};
 
@@ -53,6 +54,25 @@ fn list(version: &str) -> List {
         starts: BTreeMap::new(),
         modules: modules.iter().map(module).collect(),
         packs: modules.iter().map(pack).collect(),
+    }
+}
+
+fn listed(list: List, missing: Vec<String>, offline: bool) -> Say {
+    Say::Listed(Ok(Box::new(Listed { list, missing, offline })))
+}
+
+fn release_samples(list: &mut List) {
+    for (id, name, about, load) in [
+        ("forest", "Forest Sample", "Streamed 3D landscape with trees, rivers and a first-person player", 44),
+        ("bistro", "Bistro Sample", "Breakable Paris street and restaurant. Amazon Lumberyard, CC BY 4.0.", 288),
+    ] {
+        let sha256 = Digest::of(id.as_bytes());
+        list.modules.push(Module {
+            id: id.into(), name: name.into(), about: about.into(),
+            needs: vec!["engine".into()], always: false, restart: false,
+            files: vec![Entry { name: Name::new(format!("samples/{id}/project.hor")).unwrap(), size: (load + 12) * MEGA, sha256, top: false, run: false }],
+        });
+        list.packs.push(Pack { address: format!("{id}.zst"), size: load * MEGA, sha256: Digest::of(format!("{id} pack").as_bytes()), files: vec![sha256], from: None });
     }
 }
 
@@ -154,7 +174,7 @@ impl Window {
         assert!(matches!(window.asked(), Some(Job::Look(_))));
         window.say(Say::Looked(Ok(Box::new(overview(&[])))));
         assert!(matches!(window.asked(), Some(Job::List(_))));
-        window.say(Say::Listed(Ok(Box::new(list("5.0.0")))));
+        window.say(listed(list("5.0.0"), vec![], false));
         window
     }
 
@@ -199,6 +219,53 @@ fn enter_installs_everything_and_the_sun_follows() {
 }
 
 #[test]
+fn bistro_is_an_unchecked_download_in_online_setup() {
+    let mut window = Window::new(&[], None);
+    window.say(Say::Looked(Ok(Box::new(overview(&[])))));
+    let mut list = list("5.0.0");
+    release_samples(&mut list);
+    let total = hexrs_setup::overview::load_of(&list, &list.modules.iter().map(|module| module.id.clone()).collect::<Vec<_>>());
+    window.say(listed(list, vec![], false));
+    assert_eq!(window.setup().wanted().len(), 7);
+    assert_eq!(window.setup().sizes(&window.setup().wanted())[0], total - 288 * MEGA);
+    window.press("Custom...");
+    window.is_sound();
+    let setup = window.setup();
+    let row = setup.shown.control(&Act::Module("bistro".into())).unwrap();
+    let row = setup.ui.get::<Row>(row).unwrap();
+    assert_eq!((row.mark, row.right[0].as_str()), (Mark::Check(false), "288 MB"));
+    window.press("Bistro Sample");
+    assert!(window.setup().wanted().contains(&"bistro".into()));
+}
+
+#[test]
+fn offline_setup_leaves_bistro_for_modules_and_updates() {
+    let note = "Bistro Sample isn't included. Add it in Help > Modules and Updates.";
+    let mut list = list("5.0.0");
+    release_samples(&mut list);
+    let mut window = Window::new(&[], None);
+    window.say(Say::Looked(Ok(Box::new(overview(&[])))));
+    window.say(listed(list.clone(), vec!["bistro".into()], true));
+    assert_eq!(window.setup().bundle_note().as_deref(), Some(note));
+    window.is_sound();
+    window.press("Custom...");
+    window.is_sound();
+    assert!(window.setup().shown.named("Bistro Sample").is_none());
+    assert!(window.setup().shown.slot(Slot::Note).is_some());
+
+    let mut overview = overview(&["hexrs", "hidl", "engine"]);
+    overview.is_offline = true;
+    overview.installed.as_mut().unwrap().list = list;
+    let mut window = Window::new(&[], Some(Tab::Modules));
+    window.say(Say::Looked(Ok(Box::new(overview))));
+    window.is_sound();
+    let setup = window.setup();
+    let row = setup.shown.control(&Act::Module("bistro".into())).unwrap();
+    let row = setup.ui.get::<Row>(row).unwrap();
+    assert_eq!((row.mark, row.right[0].as_str()), (Mark::Check(false), "288 MB"));
+}
+
+#[test]
 fn a_module_brings_what_it_needs_and_takes_what_needs_it() {
     let mut window = Window::first();
     window.press("Code Only");
@@ -236,7 +303,7 @@ fn without_a_connection_it_can_be_asked_again() {
     let _ = window.asked();
     window.enter();
     assert!(matches!(window.asked(), Some(Job::List(_))));
-    window.say(Say::Listed(Ok(Box::new(list("5.0.0")))));
+    window.say(listed(list("5.0.0"), vec![], false));
     assert!(window.setup().shown.named("Install").is_some());
 }
 
@@ -370,7 +437,7 @@ fn an_update_from_hex_4_asks_nothing() {
     let mut window = Window::new(&["--target", &old, "--version", "5.0.0"], None);
     assert_eq!(window.setup().view, View::Runs);
     assert!(matches!(window.asked(), Some(Job::Serve(_))));
-    window.say(Say::Listed(Ok(Box::new(list("5.0.0")))));
+    window.say(listed(list("5.0.0"), vec![], false));
     assert_eq!(window.setup().run.as_ref().unwrap().steps.len(), 6);
     window.say(Say::Loaded { done: MEGA, all: 146 * MEGA });
     window.say(Say::Done(Ok(Outcome::Is(Done::Now, "5.0.0".into(), window.setup().root()))));

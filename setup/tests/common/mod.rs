@@ -15,7 +15,7 @@ use hexrs_setup::earlier::{ARCHIVE, ARCHIVE_PROGRAM, INSTALLER, RECORD};
 use hexrs_setup::list::{List, Module, Notes, Trust};
 use hexrs_setup::make::{Item, Recipe, make};
 use hexrs_setup::names::{Digest, Name};
-use hexrs_setup::source::{Source, bundle};
+use hexrs_setup::source::{Source, bundle_modules};
 use hexrs_setup::testing;
 use minisign::KeyPair;
 
@@ -68,6 +68,8 @@ pub struct World {
     pub real_setup: bool,
     /// Each release has other starters than the one before.
     pub new_starters: bool,
+    /// The release offers one module that is a separate download.
+    pub bistro: bool,
     /// Its programs can't run and its files are short, for a test that installs some hundred times and starts nothing. Windows looks into
     /// every real program that is written, and that takes longer than all of the work.
     pub small: bool,
@@ -95,7 +97,7 @@ fn stand_in(what: &str, version: &str) -> Vec<u8> {
 
 impl World {
     pub fn new() -> Self {
-        Self { key: Key::new(), changes: String::new(), folder: tempfile::tempdir().unwrap(), versions: Vec::new(), real_setup: false, new_starters: false, small: false }
+        Self { key: Key::new(), changes: String::new(), folder: tempfile::tempdir().unwrap(), versions: Vec::new(), real_setup: false, new_starters: false, bistro: false, small: false }
     }
 
     pub fn small(versions: &[&str]) -> Self {
@@ -165,7 +167,7 @@ impl World {
             let module = Module { id: id.into(), name: id.into(), about: format!("About {id}"), needs: needs.iter().map(|need| (*need).into()).collect(), always: id == "hexrs", restart, files: vec![] };
             (module, paths.iter().map(|path| item(&path.replace(".exe", EXE))).collect())
         };
-        let recipe = Recipe {
+        let mut recipe = Recipe {
             platform: hexrs_setup::list::PLATFORM.into(),
             serial,
             version: name(version),
@@ -181,6 +183,11 @@ impl World {
             ],
             level: 1,
         };
+        if self.bistro {
+            write("samples/bistro/project.hor", format!("Bistro {version}").as_bytes());
+            write("samples/bistro/shared.json", b"{}");
+            recipe.modules.push(module("bistro", &["engine"], false, &["samples/bistro/project.hor", "samples/bistro/shared.json"]));
+        }
         let older: Vec<_> = self.versions.iter().rev().take(1).map(|old| (old.list.clone(), old.files.clone())).collect();
         let mut list = make(recipe, &older, &self.published()).unwrap();
         for pack in &list.packs {
@@ -191,12 +198,13 @@ impl World {
         self.publish(&list);
     }
 
-    /// The installer with everything in it, as it is in the package for an earlier Hex.
+    /// The installer with the defaults in it, as it is in the package for an earlier Hex.
     pub fn offline(&self) -> PathBuf {
         let to = self.folder.path().join(format!("offline-{}{EXE}", fs::read_dir(self.folder.path()).unwrap().count()));
         if self.small { fs::write(&to, "installer").unwrap() } else { fs::copy(SETUP, &to).map(drop).unwrap() }
         let signed = Source::Folder(self.list_file()).list(&Trust::of_the_test(&self.key.public())).unwrap();
-        bundle(&signed, &self.published(), &to).unwrap();
+        let included: Vec<_> = signed.list().modules.iter().filter(|module| module.id != "bistro").map(|module| module.id.clone()).collect();
+        bundle_modules(&signed, &self.published(), &to, &included).unwrap();
         to
     }
 

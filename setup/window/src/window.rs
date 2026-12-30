@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use hexrs_setup::fault::size;
 use hexrs_setup::install::Done;
-use hexrs_setup::list::List;
+use hexrs_setup::list::{List, download_only};
 use hexrs_setup::order::{self, Order, Outcome, What};
 use hexrs_setup::overview::{self, ModuleRow, Overview};
 use hexrs_setup::remove::Left;
@@ -126,6 +126,9 @@ pub struct Setup {
     pub overview: Option<Overview>,
     pub list: Option<List>,
     pub rows: Vec<ModuleRow>,
+    pub offline: bool,
+    /// Display names of modules that a fresh offline installation leaves out.
+    pub not_included: Vec<String>,
     pub list_trouble: Option<Trouble>,
     /// The page of an update: nothing before the address has answered, and then maybe a newer version.
     pub offer: Option<Checked>,
@@ -212,6 +215,8 @@ impl Setup {
             overview: None,
             list: None,
             rows: Vec::new(),
+            offline: false,
+            not_included: Vec::new(),
             list_trouble: None,
             offer: None,
             kit: Kit::default(),
@@ -301,13 +306,16 @@ impl Setup {
     /// The modules that the page would install.
     pub fn wanted(&self) -> Vec<String> {
         let Some(list) = &self.list else { return Vec::new() };
-        let ids = |wanted: &dyn Fn(&str) -> bool| list.modules.iter().map(|module| module.id.clone()).filter(|id| wanted(id)).collect::<Vec<_>>();
         let named = match self.kit {
-            Kit::Everything => ids(&|_| true),
-            Kit::Code => ids(&|id| id == "hidl"),
-            Kit::Own => self.chosen.clone(),
+            Kit::Everything => self.games_and_code(),
+            Kit::Code => self.rows.iter().filter(|row| row.id == "hidl").map(|row| row.id.clone()).collect(),
+            Kit::Own => self.chosen.iter().filter(|id| self.rows.iter().any(|row| &row.id == *id)).cloned().collect(),
         };
         list.with_needs(&named).unwrap_or_default()
+    }
+
+    pub fn games_and_code(&self) -> Vec<String> {
+        self.rows.iter().filter(|row| !download_only(&row.id)).map(|row| row.id.clone()).collect()
     }
 
     /// The bytes to load and the bytes on the disk.
@@ -543,8 +551,22 @@ impl Setup {
                 self.trouble = Some(trouble);
                 self.go(View::Wrong);
             }
-            Say::Listed(Ok(list)) => {
-                (self.rows, self.list, self.list_trouble) = (overview::modules(&list), Some(*list), None);
+            Say::Listed(Ok(listed)) => {
+                let order::Listed { list, missing, offline } = *listed;
+                let mut rows = overview::modules(&list);
+                self.offline = offline;
+                self.not_included.clear();
+                if self.overview.as_ref().is_none_or(|overview| overview.installed.is_none()) {
+                    rows.retain(|row| {
+                        if missing.contains(&row.id) {
+                            self.not_included.push(row.name.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                (self.rows, self.list, self.list_trouble) = (rows, Some(list), None);
                 let steps = self.steps(&self.wanted());
                 if let Some(run) = self.run.as_mut().filter(|run| run.steps.is_empty() && run.what == What::Install) {
                     run.steps = steps;
@@ -619,6 +641,8 @@ impl Setup {
         };
         if let Some(installed) = overview.installed.as_ref().filter(|_| is_ours) {
             (self.rows, self.list) = (overview::modules(&installed.list), Some(installed.list.clone()));
+            self.offline = false;
+            self.not_included.clear();
             // It is more than what is there if a download was stopped.
             self.chosen = installed.list.with_needs(&installed.wanted.iter().filter(|id| installed.list.module(id).is_some()).cloned().collect::<Vec<_>>()).unwrap_or_default();
             self.needed.clear();

@@ -1,5 +1,6 @@
-//! Where the list and the downloads come from, an address, a folder or one file with everything in it.
+//! Where the list and the downloads come from, an address, a folder or an offline bundle.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::disk::{self, Writing};
 use crate::fault::{Fault, Result};
-use crate::list::{Pack, Signed, Trust};
+use crate::list::{List, Pack, Signed, Trust};
 use crate::names::Name;
 
 /// A list is some ten thousand bytes. More than this is no list.
@@ -83,7 +84,7 @@ pub enum Source {
     Web(String),
     /// The file of the list, with the downloads in the same folder.
     Folder(PathBuf),
-    /// One file with everything in it, see [`bundle`].
+    /// One file with a list and its offline downloads, see [`bundle`].
     Bundle(PathBuf),
 }
 
@@ -93,7 +94,7 @@ pub(crate) fn last(address: &str) -> &str {
 }
 
 /// Whether nobody but this computer can see what goes there.
-fn on_this_computer(address: &str) -> bool {
+pub(crate) fn on_this_computer(address: &str) -> bool {
     address.strip_prefix("http://127.0.0.1:").is_some_and(|rest| rest.bytes().take_while(|sign| *sign != b'/').all(|sign| sign.is_ascii_digit()))
 }
 
@@ -156,6 +157,17 @@ impl Source {
         trust.open(self.small(&list)?, signature)
     }
 
+    /// Modules whose files need at least one download missing from this offline bundle.
+    pub fn missing_modules(&self, list: &List) -> Result<Vec<String>> {
+        let Self::Bundle(path) = self else { return Ok(Vec::new()) };
+        let rows: HashMap<_, _> = table(path).map_err(|error| disk::fault(path, error))?.into_iter().map(|row| (row.name, row.size)).collect();
+        let files: HashSet<_> = list.packs.iter().filter(|pack| {
+            pack.from.is_none() && rows.get(last(&pack.address)) == Some(&pack.size)
+        }).flat_map(|pack| pack.files.iter().copied()).collect();
+        Ok(list.modules.iter().filter(|module| module.files.iter().any(|entry| !files.contains(&entry.sha256)))
+            .map(|module| module.id.clone()).collect())
+    }
+
     fn small(&self, address: &str) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         let (body, _) = self.open(address, 0).map_err(|broke| match broke {
@@ -186,7 +198,12 @@ impl Source {
             Self::Bundle(path) => {
                 let name = last(address);
                 let row = table(path).map_err(|error| near(path, error))?.into_iter().find(|row| row.name == name);
-                let row = row.ok_or_else(|| Fault::Missing(format!("{name} in {}", path.display())))?;
+                let Some(row) = row else {
+                    if address.starts_with("https://") || on_this_computer(address) {
+                        return web(address, from);
+                    }
+                    return Err(Fault::Missing(format!("{name} in {}", path.display())).into());
+                };
                 let mut file = File::open(path).map_err(|error| near(path, error))?;
                 let from = from.min(row.size);
                 file.seek(SeekFrom::Start(row.at + from)).map_err(|error| near(path, error))?;
@@ -333,6 +350,13 @@ struct Row {
 /// Puts the list, its signature and these downloads into one file for installing without a network. It may be put behind a program too,
 /// the table is found from the end. Nothing in it is trusted because of where it is, everything is checked as if it came from the network.
 pub fn bundle(signed: &Signed, packs: &Path, to: &Path) -> io::Result<()> {
+    let all: Vec<_> = signed.list().modules.iter().map(|module| module.id.clone()).collect();
+    bundle_modules(signed, packs, to, &all)
+}
+
+/// Attaches the signed list and the whole downloads that have files of these modules.
+pub fn bundle_modules(signed: &Signed, packs: &Path, to: &Path, modules: &[String]) -> io::Result<()> {
+    let wanted: HashSet<_> = signed.list().entries(modules).map(|entry| entry.sha256).collect();
     let mut out = File::options().append(true).create(true).open(to)?;
     let (mut rows, mut at) = (Vec::new(), out.metadata()?.len());
     let mut add = |name: &str, body: &mut dyn Read| {
@@ -343,7 +367,7 @@ pub fn bundle(signed: &Signed, packs: &Path, to: &Path) -> io::Result<()> {
     };
     add("list", &mut signed.bytes())?;
     add("list.minisig", &mut signed.signature())?;
-    for pack in signed.list().packs.iter().filter(|pack| pack.from.is_none()) {
+    for pack in signed.list().packs.iter().filter(|pack| pack.from.is_none() && pack.files.iter().any(|file| wanted.contains(file))) {
         add(last(&pack.address), &mut File::open(packs.join(last(&pack.address)))?)?;
     }
     let table = serde_json::to_vec(&rows)?;

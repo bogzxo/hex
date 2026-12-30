@@ -423,7 +423,10 @@ impl<'a> Work<'a> {
                 None => drop(left.insert(digest, entries)),
             }
         }
-        let ways = ways(signed.list(), &left.keys().copied().collect(), &good)?;
+        // Bundles have whole downloads. A smaller patch from the network would leave an offline update waiting.
+        let may_patch = !matches!(source, Source::Bundle(_));
+        let old = |digest: &Digest| if may_patch { good(digest) } else { None };
+        let ways = ways(signed.list(), &left.keys().copied().collect(), &old)?;
         let parts = self.home.parts();
         let largest = ways.iter().map(|way| way.pack().size.saturating_sub(fs::metadata(part(&parts, way.pack().sha256)).map_or(0, |about| about.len()))).max();
         self.refuse_less_than(left.values().map(|entries| entries[0].size).sum::<u64>() + largest.unwrap_or(0))?;

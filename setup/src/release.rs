@@ -12,7 +12,7 @@ use crate::list::{LIST, List, Module, Notes, PLATFORM, Signed, Trust};
 use crate::make::{Item, Recipe, make, may_be_the_latest, package, tag};
 use crate::names::{Digest, Name};
 use crate::overview::load_of;
-use crate::source::{Source, bundle, last};
+use crate::source::{Source, bundle_modules, last};
 
 
 /// The folder with the releases. Each has its downloads below its tag.
@@ -68,6 +68,8 @@ struct Part {
     always: bool,
     #[serde(default)]
     restart: bool,
+    #[serde(default)]
+    download_only: bool,
     credits: Option<Name>,
     files: Vec<Wanted>,
 }
@@ -85,6 +87,29 @@ struct Wanted {
 }
 
 impl Plan {
+    fn read(path: &Path) -> io::Result<Self> {
+        let text = at(path, fs::read_to_string(path))?;
+        at(path, serde_json::from_str(&text).map_err(io::Error::from))
+    }
+
+    fn included<'a>(&self, modules: impl IntoIterator<Item = (&'a str, bool, &'a [String])>) -> io::Result<Vec<String>> {
+        let downloads: HashSet<_> = self.modules.iter().filter(|part| part.download_only).map(|part| part.id.as_str()).collect();
+        let mut included = Vec::new();
+        for (id, always, needs) in modules {
+            if downloads.contains(id) {
+                if always {
+                    return refused(format!("{id} is always installed and cannot be download only"));
+                }
+            } else {
+                if let Some(need) = needs.iter().find(|need| downloads.contains(need.as_str())) {
+                    return refused(format!("{id} needs {need}, which cannot be download only"));
+                }
+                included.push(id.to_owned());
+            }
+        }
+        Ok(included)
+    }
+
     /// What it says for one system. Programs have the names that they have on Windows, and elsewhere no `.exe`.
     fn on(mut self, platform: &str) -> io::Result<Self> {
         let system = match platform {
@@ -171,8 +196,8 @@ pub fn list(order: &Order) -> io::Result<List> {
         return refused(format!("{} has versions for {}", order.kept.display(), other.platform));
     }
     older.truncate(PATCHES);
-    let plan: Plan = serde_json::from_str(&at(&order.plan, fs::read_to_string(&order.plan))?)?;
-    let plan = plan.on(&order.platform)?;
+    let plan = Plan::read(&order.plan)?.on(&order.platform)?;
+    plan.included(plan.modules.iter().map(|part| (part.id.as_str(), part.always, part.needs.as_slice())))?;
     let mut modules = Vec::new();
     let mut credit_files = Vec::new();
     let mut taken = HashSet::new();
@@ -414,11 +439,13 @@ struct Loads {
 /// Checks the signature and every download and makes what somebody loads by hand: the installer, the one for installing without a network,
 /// and on Windows the package for an earlier Hex. Everything in the folder can be published then. On macOS and Linux the file with the version
 /// still has to be signed. The image for a Mac is made on a Mac, see `packaging/macos_app.sh`.
-pub fn finish(to: &Path, installer: &Path, starter: Option<&Path>, trust: &Trust) -> io::Result<Signed> {
+pub fn finish(plan: &Path, to: &Path, installer: &Path, starter: Option<&Path>, trust: &Trust) -> io::Result<Signed> {
+    let plan = Plan::read(plan)?;
     let path = list_in(to)?;
     let platform = PLATFORMS.into_iter().find(|platform| path.ends_with(published(platform))).unwrap_or(PLATFORM);
     let signed = Source::Folder(path).list(&trust.on(platform)).or_else(|fault| refused(fault.to_string()))?;
     let list = signed.list();
+    let included = plan.included(list.modules.iter().map(|module| (module.id.as_str(), module.always, module.needs.as_slice())))?;
     let version = &list.version;
     for pack in &list.packs {
         let path = to.join(last(&pack.address));
@@ -441,28 +468,27 @@ pub fn finish(to: &Path, installer: &Path, starter: Option<&Path>, trust: &Trust
     let name = if platform == WINDOWS { "HexRS-Setup.exe".into() } else { format!("HexRS-Setup-{platform}") };
     fs::copy(installer, to.join(&name))?;
     if platform == WINDOWS {
-        let offline = offline(&signed, installer, to, &format!("HexRS-{version}-offline.exe"))?;
+        let offline = offline(&signed, installer, to, &format!("HexRS-{version}-offline.exe"), &included)?;
         package(&offline, starter.map_or_else(|| refused("the starter is missing"), Ok)?, to)?;
         may_be_the_latest(version, to)?;
         return Ok(signed);
     }
     // Something behind the end of a program for macOS makes its signature invalid, and then it doesn't start.
     if platform == LINUX {
-        offline(&signed, installer, to, &format!("HexRS-{version}-offline-{platform}"))?;
+        offline(&signed, installer, to, &format!("HexRS-{version}-offline-{platform}"), &included)?;
         archive(installer, &to.join(format!("HexRS-{version}-{platform}.tar.gz")))?;
     }
-    let all: Vec<_> = list.modules.iter().map(|module| module.id.clone()).collect();
-    let installer = Loads { name, size: program.size, sha256: program.sha256, load: load_of(list, &all) };
+    let installer = Loads { name, size: program.size, sha256: program.sha256, load: load_of(list, &included) };
     fs::write(to.join(version_file(platform)), serde_json::to_vec(&Version { program: "hexrs", platform, version, installer })?)?;
     Ok(signed)
 }
 
-/// The installer with every download in it.
-fn offline(signed: &Signed, installer: &Path, to: &Path, name: &str) -> io::Result<PathBuf> {
+/// The installer with the downloads of the modules that are included.
+fn offline(signed: &Signed, installer: &Path, to: &Path, name: &str, included: &[String]) -> io::Result<PathBuf> {
     let offline = to.join(name);
     let _ = fs::remove_file(&offline);
     fs::copy(installer, &offline)?;
-    bundle(signed, to, &offline)?;
+    bundle_modules(signed, to, &offline, included)?;
     Ok(offline)
 }
 
@@ -622,6 +648,15 @@ mod tests {
         assert!(files.iter().all(|name| module.files.iter().any(|file| !file.top && file.name.as_str() == *name)));
     }
 
+    #[test]
+    fn only_optional_modules_can_require_a_download() {
+        let plan = Plan::read(&Path::new(PACKAGING).join("modules.json")).unwrap();
+        let need = ["bistro".into()];
+        assert_eq!(plan.included([("hexrs", true, &[][..]), ("bistro", false, &[][..])]).unwrap(), ["hexrs"]);
+        assert!(plan.included([("bistro", true, &[][..])]).unwrap_err().to_string().contains("always installed"));
+        assert!(plan.included([("hexrs", true, &need[..]), ("bistro", false, &[][..])]).unwrap_err().to_string().contains("hexrs needs bistro"));
+    }
+
     /// A file that the plan doesn't name is missing from an installation without anybody being told, as the skills once were.
     #[test]
     fn every_skill_and_the_licences_of_the_repository_are_installed() {
@@ -678,12 +713,31 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let build = build(folder.path());
         let place = |name: &str| folder.path().join(name);
+        let plan = place("modules.json");
+        let mut plan_with_shared_file: serde_json::Value = serde_json::from_str(&fs::read_to_string(Path::new(PACKAGING).join("modules.json")).unwrap()).unwrap();
+        let modules = plan_with_shared_file["modules"].as_array_mut().unwrap();
+        let bistro = modules.iter().position(|module| module["id"] == "bistro").unwrap();
+        let bistro = modules.remove(bistro);
+        let grounds = modules.iter().position(|module| module["id"] == "grounds").unwrap();
+        modules.insert(grounds, bistro);
+        fs::write(&plan, serde_json::to_vec(&plan_with_shared_file).unwrap()).unwrap();
+        let share_with_bistro = |build: &Path| {
+            fs::copy(build.join("bistro/project.hor"), build.join("grounds/grass.jpg")).unwrap();
+            // The shared file is packed first, with Bistro. The unique file gets its own pack.
+            let file = "bistro/unique.png";
+            fs::write(build.join(file), vec![1; 1_000_000]).unwrap();
+            let credits = build.join("packaging/credits/bistro.json");
+            let mut text: serde_json::Value = serde_json::from_slice(&fs::read(&credits).unwrap()).unwrap();
+            text["works"][0]["files"].as_array_mut().unwrap().push("unique.png".into());
+            fs::write(credits, serde_json::to_vec(&text).unwrap()).unwrap();
+        };
+        share_with_bistro(&build);
         let keys = place("keys-of-a-test");
         let public = crate::keys::make(&keys, &place("keys-of-a-test-copy"), true).unwrap();
         fs::write(place("changes.md"), "## HexRS 5.0\n### New\n- One.\n").unwrap();
         let order = |to: &str, address: Option<&str>| Order {
             platform: WINDOWS.into(),
-            plan: Path::new(PACKAGING).join("modules.json"),
+            plan: plan.clone(),
             changes: place("changes.md"),
             version: Name::new("5.0.0").unwrap(),
             date: "2027-01-03".into(),
@@ -696,20 +750,30 @@ mod tests {
         let trust = Trust::of_the_test(&public[0]);
         let (installer, starter) = (build.join("hexrs-setup-window.exe"), build.join("hexrs-start-window.exe"));
 
-        list(&order("trial", None)).unwrap();
-        assert!(finish(&place("trial"), &installer, Some(&starter), &trust).is_err(), "nobody signed it");
+        let trial = order("trial", None);
+        list(&trial).unwrap();
+        assert!(finish(&trial.plan, &trial.to, &installer, Some(&starter), &trust).is_err(), "nobody signed it");
         crate::keys::sign(&place("trial"), &place("kept-trial"), &keys, "main").unwrap();
-        finish(&place("trial"), &installer, Some(&starter), &trust).unwrap();
+        let signed = finish(&trial.plan, &trial.to, &installer, Some(&starter), &trust).unwrap();
         for made in ["HexRS-Setup.exe", "HexRS-5.0.0-offline.exe"] {
             assert!(place("trial").join(made).is_file(), "{made}");
         }
+        let offline = trial.to.join("HexRS-5.0.0-offline.exe");
+        assert_eq!(Source::read(offline.to_str().unwrap()).unwrap().missing_modules(signed.list()).unwrap(), ["bistro"]);
+        let mut zip = zip::ZipArchive::new(fs::File::open(trial.to.join("Hex-win-x64.zip")).unwrap()).unwrap();
+        let mut packaged = zip.by_name(&format!("Hex/installer/{}", crate::earlier::INSTALLER)).unwrap();
+        let mut bytes = Vec::new();
+        packaged.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, fs::read(offline).unwrap());
+        let list_text = fs::read_to_string(trial.to.join(published(WINDOWS))).unwrap();
+        assert!(list_text.contains("\"bistro\"") && !list_text.contains("download_only"));
 
         // The same for the public. The key of a test doesn't sign it, and if somebody signs it by hand, nothing is made of it.
         list(&order("public", Some("https://example.com/v5.0.0"))).unwrap();
         let refused = crate::keys::sign(&place("public"), &place("kept-public"), &keys, "main").unwrap_err().to_string();
         assert!(refused.contains("made for a test"), "{refused}");
         fs::copy(place("trial").join(published(WINDOWS)).with_extension("json.minisig"), place("public").join(published(WINDOWS)).with_extension("json.minisig")).unwrap();
-        assert!(finish(&place("public"), &installer, Some(&starter), &trust).is_err());
+        assert!(finish(&trial.plan, &place("public"), &installer, Some(&starter), &trust).is_err());
 
         // For Linux it is made on the same computer, with the file that a Hex without an installer reads.
         let order_linux = Order { platform: LINUX.into(), files: vec![place("linux")], ..order("trial-linux", None) };
@@ -718,22 +782,29 @@ mod tests {
             fs::write(place("linux").join(name), format!("\x7fELF {name}")).unwrap();
         }
         PLAIN.iter().for_each(|name| write(&place("linux"), name));
+        module_credits(&place("linux"));
+        share_with_bistro(&place("linux"));
         let made = list(&order_linux).unwrap();
         crate::keys::sign(&order_linux.to, &order_linux.kept, &keys, "main").unwrap();
         let installer_linux = place("linux").join("hexrs-setup-window");
-        assert!(finish(&order_linux.to, &installer, None, &trust).is_err(), "it is the installer for Windows");
-        finish(&order_linux.to, &installer_linux, None, &trust).unwrap();
+        assert!(finish(&order_linux.plan, &order_linux.to, &installer, None, &trust).is_err(), "it is the installer for Windows");
+        finish(&order_linux.plan, &order_linux.to, &installer_linux, None, &trust).unwrap();
         for made in ["HexRS-Setup-linux-x64", "HexRS-5.0.0-linux-x64.tar.gz", "HexRS-5.0.0-offline-linux-x64"] {
             assert!(order_linux.to.join(made).is_file(), "{made}");
         }
         assert!(!order_linux.to.join("Hex-win-x64.zip").exists());
+        let offline = order_linux.to.join("HexRS-5.0.0-offline-linux-x64");
+        assert_eq!(Source::read(offline.to_str().unwrap()).unwrap().missing_modules(&made).unwrap(), ["bistro"]);
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(order_linux.to.join("HexRS-5.0.0-linux-x64.tar.gz")).unwrap()));
         let inside: Vec<_> = archive.entries().unwrap().map(|entry| entry.map(|entry| (entry.path().unwrap().into_owned(), entry.header().mode().unwrap()))).collect::<Result<_, _>>().unwrap();
         assert_eq!(inside, [(PathBuf::from("HexRS-Setup"), 0o755)]);
         let said: serde_json::Value = serde_json::from_slice(&fs::read(order_linux.to.join("hexrs-linux-x64.json")).unwrap()).unwrap();
         assert_eq!((&said["program"], &said["platform"], &said["version"]), (&"hexrs".into(), &LINUX.into(), &"5.0.0".into()));
         assert_eq!((&said["installer"]["name"], &said["installer"]["size"]), (&"HexRS-Setup-linux-x64".into(), &fs::metadata(&installer_linux).unwrap().len().into()));
-        assert_eq!(said["installer"]["load"], made.packs.iter().map(|pack| pack.size).sum::<u64>());
+        let included: Vec<_> = made.modules.iter().filter(|module| module.id != "bistro").map(|module| module.id.clone()).collect();
+        let load = load_of(&made, &included);
+        assert_eq!(said["installer"]["load"], load);
+        assert!(load < made.packs.iter().map(|pack| pack.size).sum::<u64>());
 
         // A private key among the files stops it already while packing.
         fs::copy(keys.join("spare.key"), build.join("licences/notes.txt")).unwrap();

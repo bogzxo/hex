@@ -24,7 +24,7 @@ hexrs-pack sign --to FOLDER --kept FOLDER --keys FOLDER [--name spare]
 hexrs-pack sign-file --files FILE [--files FILE]... --keys FOLDER [--name spare] [--trial yes]
     signs downloads that no installer reads, such as the archive for Linux, each into a file beside it
 
-hexrs-pack finish --to FOLDER --installer hexrs-setup-window.exe [--starter hexrs-start-window.exe]
+hexrs-pack finish --plan packaging/modules.json --to FOLDER --installer hexrs-setup-window.exe [--starter hexrs-start-window.exe]
     checks the signature and makes the installers. For Windows it makes the package for Hex up to 4.0.9 too and needs the starter for it,
     for macOS and Linux the file with the version, which has to be signed with sign-file
 
@@ -99,8 +99,9 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             println!("Now {} has to be signed", order.to.join(published(platform)).display());
         }
         "finish" => {
+            let plan = path("--plan")?;
             let to = path("--to")?;
-            let signed = finish(&to, &path("--installer")?, all("--starter").pop().map(PathBuf::from).as_deref(), &hexrs_setup::world()?.0)?;
+            let signed = finish(&plan, &to, &path("--installer")?, all("--starter").pop().map(PathBuf::from).as_deref(), &hexrs_setup::world()?.0)?;
             println!("Hex {} is ready in {}. Its tag is v{}", signed.list().version, to.display(), signed.list().version);
         }
         #[cfg(windows)]
@@ -166,4 +167,13 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(windows)]
 fn print_keys(public: &[String; 2]) {
     keys::NAMES.iter().zip(public).for_each(|(name, key)| println!("{name:<6} {key}"));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finishing_requires_the_plan() {
+        let arguments = ["finish", "--to", "publish", "--installer", "setup"].map(str::to_owned);
+        assert!(super::run(&arguments).unwrap_err().to_string().starts_with("--plan is missing"));
+    }
 }

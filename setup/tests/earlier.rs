@@ -43,6 +43,7 @@ fn unpack(zip: &Path, below: &str, to: &Path) {
 fn the_updater_of_the_earlier_hex_brings_this_one_and_then_the_earlier_one_goes() {
     let mut world = World::new();
     world.real_setup = true;
+    world.bistro = true;
     world.release("5.0.0");
     let zip = package(&world.offline(), Path::new(START), &world.published()).unwrap();
     may_be_published(&world.published()).unwrap();

@@ -43,9 +43,8 @@ impl Setup {
 
     fn sizes_of(&self, modules: &[String]) -> [String; 2] {
         let [load, disk] = self.sizes(modules);
-        let is_offline = self.overview.as_ref().is_some_and(|overview| overview.is_offline);
         let disk = format!("{} on disk", size(disk));
-        if is_offline { [disk, "Included".into()] } else { [size(load), disk] }
+        if self.offline { [disk, "Included".into()] } else { [size(load), disk] }
     }
 
     fn switch(&self, page: &mut Page, (option, label, note): (&'static str, &str, &str)) {
@@ -106,10 +105,10 @@ impl Setup {
     }
 
     fn kits(&self, page: &mut Page) {
-        let all: Vec<String> = self.rows.iter().map(|row| row.id.clone()).collect();
+        let all = self.games_and_code();
         let code: Vec<String> = self.rows.iter().filter(|row| row.always || row.id == "hidl").map(|row| row.id.clone()).collect();
         let is_known = self.list.is_some();
-        for (kit, name, about, modules) in [(Kit::Everything, "Games and Code", "All modules, for 2D and 3D games", all), (Kit::Code, "Code Only", "Editor, Git, debugger, terminals, agents and HIDL", code)] {
+        for (kit, name, about, modules) in [(Kit::Everything, "Games and Code", "Editor, engine and samples, for 2D and 3D games", all), (Kit::Code, "Code Only", "Editor, Git, debugger, terminals, agents and HIDL", code)] {
             let mut row = Row::new(Kind::Choice, Mark::Radio(self.kit == kit), name).note(about).lit(self.kit == kit).live(true);
             if is_known {
                 let [first, second] = self.sizes_of(&modules);
@@ -124,6 +123,18 @@ impl Setup {
             own = own.right([first]).under(second);
         }
         page.row(own, Some(Act::Kit(Kit::Own)));
+        if let Some(note) = self.bundle_note() {
+            page.space(8.0);
+            page.quiet(&note);
+        }
+    }
+
+    pub(super) fn bundle_note(&self) -> Option<String> {
+        match self.not_included.as_slice() {
+            [] => None,
+            [name] => Some(format!("{name} isn't included. Add it in Help > Modules and Updates.")),
+            [names @ .., last] => Some(format!("{} and {last} aren't included. Add them in Help > Modules and Updates.", names.join(", "))),
+        }
     }
 
     /// All modules with their sizes. `there` are those that are installed.
@@ -135,7 +146,7 @@ impl Setup {
             let is_there = there.is_some_and(|there| there.modules.contains(&module.id));
             let mark = if module.always { Mark::Fixed } else { Mark::Check(is_on) };
             let changes = there.is_some() && is_on != is_there;
-            let load = if is_there { "Installed".to_owned() } else { size(module.load) };
+            let load = if is_there { "Installed".to_owned() } else if there.is_none() && self.offline { "Included".to_owned() } else { size(module.load) };
             let mut row = Row::new(Kind::Module, mark, &module.name).right([load, size(module.disk)]).live(!module.always).lit(changes);
             if module.always {
                 row = row.tag("Required");
@@ -167,12 +178,17 @@ impl Setup {
         page.space(4.0);
         self.modules(&mut page, None);
         page.space(10.0);
+        if let Some(note) = self.bundle_note() {
+            page.quiet(&note);
+            page.space(8.0);
+        }
         let wanted = self.wanted();
         let shares = self.rows.iter().enumerate().filter(|(_, row)| wanted.contains(&row.id));
         let shares = shares.map(|(at, row)| (row.name.clone(), row.load, HUES[at % HUES.len()])).collect();
         page.block(Shares(shares), Shares::HEIGHT);
         let [load, disk] = self.sizes(&wanted);
-        page.foot(&format!("{} download, {} on disk", size(load), size(disk)), Tone::Neutral);
+        let total = if self.offline { format!("{} on disk", size(disk)) } else { format!("{} download, {} on disk", size(load), size(disk)) };
+        page.foot(&total, Tone::Neutral);
         page.main("Install", Act::Install, true);
         page.also("Back", Act::Back);
         page
