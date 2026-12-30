@@ -100,7 +100,7 @@ pub(super) fn has_groups(component: &str) -> bool {
 /// Whether a component has such a group of fields.
 pub(super) fn is_group(name: &str) -> bool {
     let of = |field: &Field| field.name.split_once('.').is_some_and(|(group, _)| group == name);
-    ["Environment3D", "SoftMotion3D", "Hair3D"].iter().any(|kind| all_fields(kind).is_some_and(|fields| fields.iter().any(of)))
+    ["Environment3D", "Material3D", "SoftMotion3D", "Hair3D"].iter().any(|kind| all_fields(kind).is_some_and(|fields| fields.iter().any(of)))
 }
 
 pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) -> R) -> Option<R> {

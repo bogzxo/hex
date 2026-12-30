@@ -113,7 +113,7 @@ pub(crate) fn find(root: &Path, wanted: &Wanted) -> Result<String, String> {
         (Kind::Model | Kind::Clip, Some(kind)) => kind == Category::Models,
         (Kind::Texture, _) => is_picture(path),
         // The colour of a surface stands for all of its maps.
-        (Kind::Material, _) => is_picture(path) && maps_of(path, &files).0.iter().any(|(field, map)| *field == "base_color_map" && map == *path),
+        (Kind::Material, _) => is_picture(path) && maps_of(path, &files).0.iter().any(|(field, map)| *field == "maps.base_color" && map == *path),
         (Kind::Sound, Some(kind)) => kind == Category::Audio,
         (Kind::Prefab, Some(kind)) => kind == Category::Prefabs,
         (_, None) => false,
@@ -267,7 +267,7 @@ mod tests {
     fn a_material_is_its_color_with_the_other_maps() {
         let game = game();
         let said = find(game.path(), &Wanted { kind: Kind::Material, ..Default::default() }).expect("found");
-        assert_eq!(said.trim_end(), "textures/planks_color.png 2 by 1 pixels, with normal_map");
+        assert_eq!(said.trim_end(), "textures/planks_color.png 2 by 1 pixels, with maps.normal");
     }
 
     #[test]

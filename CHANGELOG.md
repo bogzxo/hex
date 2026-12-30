@@ -2,6 +2,14 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.2
+
+### Materials
+
+- **Material files** (`*.material.hor`) appear in the assets and can be based on another material. A `Material3D` uses one with `material: "materials/brick.material.hor"` and overrides single fields.
+- **Inspector:** the fields of `Material3D` are in groups: textures, displacement, emission, coat, glass, detail, layer, fabric, sheer, skin, brushed metal and weather.
+- **Separate textures** for occlusion, roughness, metallic and height. Export packs them into one.
+
 ## HexRS 5.1
 
 ### Updates
