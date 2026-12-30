@@ -241,4 +241,31 @@ mod tests {
         assert!(shown.view_mut().context_action(SEARCH));
         assert!(matches!(shown.view().popup, Some(Popup::Create)));
     }
+
+    #[test]
+    fn every_create_entry_selects_what_it_adds() {
+        for source in ["scene 3d\nentity Existing {}\n", "scene 2d\nentity Existing {}\n"] {
+            let first = Shown::new(source);
+            let entries: Vec<_> = first.view().all_to_add().filter_map(|(label, hit)| match hit {
+                Hit::Create(None) => Some((label, "empty".to_owned())),
+                Hit::Create(Some(kind)) => Some((label, format!("{CREATE}{kind}"))),
+                _ => None,
+            }).collect();
+            for (label, id) in entries {
+                let folder = tempfile::tempdir().unwrap();
+                let root = folder.path();
+                std::fs::write(root.join("project.hor"), "project { name: \"Create Test\", namespace: CreateTest }\n").unwrap();
+                let path = root.join("Test.scene.hor");
+                std::fs::write(&path, source).unwrap();
+                let mut view = EngineWorkspaceView::new();
+                view.set_workspace_data(Some(root.to_path_buf()), Some(path));
+                view.select(Some(0));
+                view.context.set(Some(0));
+                assert!(view.context_action(&id), "{label}");
+                let selected = view.selected().unwrap_or_else(|| panic!("{label} did not select the created entity"));
+                let document = view.document.as_ref().unwrap();
+                assert_ne!(document.entities[selected].name, "Existing", "{label}: {}", document.source);
+            }
+        }
+    }
 }
