@@ -1,3 +1,7 @@
+//! Building and shape operations for scene edits.
+
+use std::path::Path;
+
 use glam::{Vec2, Vec3};
 use horizon::build3d::{Opening, PolygonMesh, Selection};
 use serde::Deserialize;
@@ -9,6 +13,7 @@ use super::super::super::document::{Art, Fit, With, stem_of};
 use super::super::super::floor_plan::{self, PLAN};
 use super::super::super::viewport3d::kit;
 use super::super::super::world3d::DocumentWorld3D;
+use super::super::super::Category;
 use super::super::Scene;
 use super::{Step, three};
 
@@ -195,35 +200,51 @@ impl Scene {
                     .ok_or("The block could not be converted.")?
             }
         };
+        let mut mesh = match self.shapes.get(&file) {
+            Some((_, mesh)) => mesh.clone(),
+            None => block_mesh::read(&self.root, &file)?,
+        };
         if let Some(op) = op {
-            let mut mesh = match self.shapes.get(&file) {
-                Some((_, mesh)) => mesh.clone(),
-                None => block_mesh::read(&self.root, &file)?,
-            };
             block_mesh::apply(&mut mesh, selected.unwrap_or(Selection::Face(0)), op)?;
+        }
+        let said = describe_faces(&mesh);
+        if action != "convert" {
             let file = stage_shape(&self.root, &self.document.path, &mut self.shapes, mesh)?;
             block_mesh::set_file(&mut self.document, index, &file)?;
         }
-        Ok(self.path_of(index))
+        Ok(format!("Edited the shape of {}. {said}", self.path_of(index)))
     }
 
     pub(super) fn replace(
         &mut self,
         targets: &[usize],
         step: &Step,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, Vec<String>), String> {
         let mut fields = step.fields.clone();
         let restore = take::<bool>(&mut fields, "restore")?.unwrap_or(false);
         if restore {
             no_fields(fields)?;
             let swapped = self.document.swap_all(targets, With::RestoreBlocks)?;
-            return Ok(swapped.entities.iter().map(|&i| self.path_of(i)).collect());
+            return Ok((swapped.entities.iter().map(|&i| self.path_of(i)).collect(), swapped.lost));
         }
         let keep = take::<bool>(&mut fields, "keep_block")?.unwrap_or(step.fit.is_some());
         let given = take::<String>(&mut fields, "model")?;
         let file = match (step.prefab.as_deref(), given) {
             (Some(prefab), None) => self.prefab(prefab)?,
-            (None, Some(model)) => self.thing(&model)?,
+            (None, Some(model)) => {
+                let model = model.trim().replace('\\', "/");
+                if !super::stays_inside(&model) {
+                    return Err("Give a model of this project.".into());
+                }
+                let file = self.thing(&model)?;
+                let path = Path::new(file.split_once('#').map_or(file.as_str(), |(model, _)| model));
+                if Category::path(path) != Some(Category::Models)
+                    || !horizon_agent::place::real(&self.root.join(path)).is_some_and(|path| path.starts_with(&self.root))
+                {
+                    return Err("Give a model of this project.".into());
+                }
+                file
+            }
             _ => return Err("Give one prefab or model to replace with.".into()),
         };
         no_fields(fields)?;
@@ -268,15 +289,7 @@ impl Scene {
                 },
             )
         }?;
-        let paths = placed.entities.iter().map(|&id| self.path_of(id));
-        Ok(paths
-            .chain(
-                placed
-                    .lost
-                    .into_iter()
-                    .map(|field| format!("Dropped {field}")),
-            )
-            .collect())
+        Ok((placed.entities.iter().map(|&id| self.path_of(id)).collect(), placed.lost))
     }
 
     pub(super) fn kit(&mut self, step: &Step) -> Result<usize, String> {
@@ -361,6 +374,28 @@ fn no_fields(fields: Map<String, Value>) -> Result<(), String> {
     }
 }
 
+fn describe_faces(mesh: &PolygonMesh) -> String {
+    const MOST: usize = 16;
+    let xyz = |at: Vec3| format!("({:.2}, {:.2}, {:.2})", at.x, at.y, at.z);
+    let mut descriptions = mesh.faces.iter().take(MOST).enumerate().filter_map(|(index, face)| {
+        let normal = mesh.face_normal(index)?;
+        let points = face.corners.iter().map(|&corner| mesh.vertices[corner as usize]).collect::<Vec<_>>();
+        let middle = points.iter().copied().sum::<Vec3>() / points.len() as f32;
+        let twice_area = points.iter().zip(points.iter().cycle().skip(1))
+            .map(|(&a, &b)| (a - middle).cross(b - middle).dot(normal))
+            .sum::<f32>();
+        let material = &mesh.materials[face.material as usize];
+        Some(format!(
+            "Face {index}, normal {}, centre {}, {:.2} m², material {material}, corners {:?}.",
+            xyz(normal), xyz(middle), twice_area.abs() * 0.5, face.corners
+        ))
+    }).collect::<Vec<_>>();
+    if mesh.faces.len() > MOST {
+        descriptions.push(format!("{} more faces.", mesh.faces.len() - MOST));
+    }
+    descriptions.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,5 +427,31 @@ mod tests {
         let plan = horizon::components3d::floor_plan(&opened.world, id).unwrap();
         assert_eq!(plan.rooms().unwrap().len(), 4);
         assert!(horizon::components3d::invalid_openings(&opened.world, id).is_empty());
+    }
+
+
+    #[test]
+    fn agents_get_new_face_numbers_and_can_place_a_row_of_kit_pieces() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let path = root.join("Room.scene.hor");
+        std::fs::create_dir(root.join("prefabs")).unwrap();
+        std::fs::write(root.join("project.hor"), "project { name: \"Kit Test\", namespace: Kits.Test }").unwrap();
+        std::fs::write(root.join("prefabs/wall.prefab.hor"), "prefab 3d\nentity Wall { KitPiece3D kit { size: (2, 3, 0.25) }, PrototypeBlock3D block {} }\n").unwrap();
+        let source = "scene 3d\nentity Block { PrototypeBlock3D block { size: (2, 2, 2) } }\n";
+        let mut scene = Scene::read(root, &path, source).unwrap();
+        let steps = serde_json::from_value::<Vec<Step>>(json!([
+            {"do": "block", "entity": "Block", "fields": {"operation": "convert"}},
+            {"do": "block", "entity": "Block", "fields": {"operation": "extrude", "face": 0, "distance": 0.2}},
+            {"do": "replace", "entity": "Block", "prefab": "prefabs/wall.prefab.hor", "fit": "uniform"},
+            {"do": "kit", "position": [5, 0, 0], "fields": {"piece": "prefabs/wall.prefab.hor", "layout": "row", "end": [11, 0, 0], "snap": false}}
+        ])).unwrap();
+        let result = scene.change(&steps).unwrap();
+        assert!(result.done[0].contains("Face 0, normal"));
+        assert!(result.done[1].contains("corners ["));
+        assert!(result.done[2].contains("replaced Block"));
+        assert!(result.done[3].contains("placed 4 kit pieces"));
+        assert!(scene.text().contains("enabled: false"));
+        assert!(scene.text().contains("BlockMesh3D"));
     }
 }

@@ -373,13 +373,16 @@ impl Scene {
             }
             Do::Block => {
                 let id = one(self)?;
-                let path = self.polygon(id, step)?;
-                (format!("edited the shape of {path}"), vec![])
+                (self.polygon(id, step)?, vec![])
             }
             Do::Replace => {
                 let targets = all(self)?;
-                let paths = self.replace(&targets, step)?;
-                (format!("replaced {}", paths.join(", ")), vec![])
+                let (paths, lost) = self.replace(&targets, step)?;
+                let mut done = format!("replaced {}", paths.join(", "));
+                if !lost.is_empty() {
+                    done.push_str(&format!(". Could not keep {}", lost.join(", ")));
+                }
+                (done, paths)
             }
             Do::Kit => {
                 let count = self.kit(step)?;

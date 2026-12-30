@@ -1,4 +1,9 @@
-use glam::{Affine3, Vec2, Vec3};
+//! Selection and tools for editable block faces, edges and corners.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use glam::{Affine3, Quat, Vec2, Vec3};
 use horizon::build3d::{PolygonMesh, Selection};
 use horizon::components3d;
 use horizon::scene_view::CameraSight;
@@ -6,15 +11,17 @@ use horizon_core::Rect;
 use horizon_ui::{
     Theme,
     look::parts,
-    overlay::{Form, Shape},
+    overlay::{Form, Handles, Shape, line_meets, stepped},
 };
 
 use super::super::block_mesh::{self, Operation};
+use super::super::document::Document;
+use super::super::world3d::DocumentWorld3D;
 use super::super::floor_plan::{self, component};
 use super::super::{Category, EngineWorkspaceView, gizmos3d, pipeline};
 use super::scattering::Offers;
 use super::tool_panel::{Line, Part, Tracks, share_of};
-use super::{Hold, Viewport3D, plane_meets};
+use super::{Grasp, Hold, OverScene, Viewport3D, plane_meets};
 
 const PART: u8 = 100;
 const AMOUNT: u8 = 101;
@@ -28,14 +35,36 @@ const TURN: u8 = 108;
 const SCALE: u8 = 109;
 const CLOSE: u8 = 110;
 const APPLY_UV: u8 = 111;
+const PULL: u8 = 112;
 
 struct Drag {
-    origin: Vec3,
-    point: Vec3,
-    view: Vec3,
+    at: Vec3,
+    axis: usize,
     direction: Vec3,
+    from: f32,
+    extrude: bool,
+    distance: f32,
     typed: String,
     draft: Option<PolygonMesh>,
+}
+
+pub(super) struct ShapeTarget {
+    of: Vec<String>,
+    reading: Option<(String, Receiver<Result<PolygonMesh, String>>)>,
+    unreadable: Option<(String, String)>,
+}
+
+impl ShapeTarget {
+    fn new(of: Vec<String>) -> Self {
+        Self { of, reading: None, unreadable: None }
+    }
+}
+
+pub(super) struct ShapeSave {
+    path: PathBuf,
+    revision: u64,
+    open: Option<Vec<String>>,
+    answer: Receiver<Result<String, String>>,
 }
 
 pub(super) struct ShapeEdit {
@@ -45,10 +74,10 @@ pub(super) struct ShapeEdit {
     materials: Vec<String>,
     mode: usize,
     selection: Option<Selection>,
+    extrude: bool,
     amount: f32,
     scale: f32,
     turn: f32,
-    visible: bool,
     drag: Option<Drag>,
     fault: Option<String>,
     pub tracks: Tracks,
@@ -56,9 +85,6 @@ pub(super) struct ShapeEdit {
 
 impl ShapeEdit {
     pub fn lines(&self) -> Vec<Line> {
-        if !self.visible {
-            return vec![];
-        }
         let mut lines = vec![
             Line::Title("Edit Shape"),
             Line::Pick(
@@ -88,8 +114,9 @@ impl ShapeEdit {
         let action = |id, name, hint| (id, String::from(name), hint);
         match selected {
             Selection::Face(face) => {
+                lines.push(Line::Pick(PULL, &["Move", "Extrude"], usize::from(self.extrude), "What dragging the face does"));
                 lines.push(Line::Buttons(vec![
-                    action(EXTRUDE, "Extrude", "Extend the face along its normal"),
+                    action(EXTRUDE, "Apply Extrude", "Extend the face by the distance above"),
                     action(INSET, "Inset", "Create an inset face"),
                 ]));
                 lines.push(Line::Buttons(vec![
@@ -108,7 +135,7 @@ impl ShapeEdit {
                 ));
                 lines.push(Line::Slide(
                     TURN,
-                    format!("UV Turn  {:.0} deg", self.turn),
+                    format!("UV Turn  {:.0}°", self.turn),
                     self.turn / 360.0,
                     "Rotate the texture",
                 ));
@@ -137,50 +164,112 @@ impl ShapeEdit {
         lines
     }
 
-    pub fn visible(&self) -> bool {
-        self.visible
+    fn stand(&self, place: Affine3, own: Quat) -> Option<gizmos3d::Stand> {
+        let vertex = |id: u32| self.mesh.vertices[id as usize];
+        let (origin, axes) = match self.selection? {
+            Selection::Face(face) => {
+                let corners = &self.mesh.faces.get(face)?.corners;
+                let middle = corners.iter().copied().map(vertex).sum::<Vec3>() / corners.len() as f32;
+                let normal = place.transform_vector3(self.mesh.face_normal(face)?).try_normalize()?;
+                (middle, Quat::from_rotation_arc(Vec3::X, normal))
+            }
+            Selection::Edge(a, b) => ((vertex(a) + vertex(b)) * 0.5, own),
+            Selection::Corner(id) => (vertex(id), own),
+        };
+        let at = place.transform_point3(origin);
+        Some(gizmos3d::Stand { at, origin: at, axes, own, block: None, middle: Vec3::ZERO, hole: None })
+    }
+
+    fn axes(&self) -> usize {
+        if self.extrude && matches!(self.selection, Some(Selection::Face(_))) {
+            1
+        } else {
+            3
+        }
     }
 }
 
 impl EngineWorkspaceView {
     pub(in super::super) fn edit_shape(&mut self) {
         let Some(index) = self.selected() else { return };
-        let (Some(root), Some(document), Some(view)) =
-            (&self.project, &mut self.document, self.view3d.get_mut())
-        else {
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
             return;
         };
         if self.running || document.entities[index].locked(&document.source) {
             return;
         }
+        let of = pipeline::path(document, index);
         if block_mesh::file(document, index).is_some_and(|file| !file.is_empty()) {
+            view.shape_target = Some(ShapeTarget::new(of));
             self.follow_shape();
-            if let Some(shape) = self
-                .view3d
-                .get_mut()
-                .as_mut()
-                .and_then(|view| view.shape_edit.as_mut())
-            {
-                shape.visible = true;
-            }
-            return;
+        } else {
+            self.start_shape_change(Some(of), move |root, document| {
+                let mut scene = DocumentWorld3D::new(root);
+                scene.read(document);
+                let id = scene.id_of(index).ok_or("The entity has no scene object.")?;
+                block_mesh::convert(root, document, index, &scene.world, id)
+            });
         }
-        if !view.scene.is_up_to_date(document) {
-            view.scene.read(document);
-        }
-        let result = view
-            .scene
-            .id_of(index)
-            .ok_or_else(|| "The entity has no scene object.".to_owned())
-            .and_then(|id| block_mesh::convert(root, document, index, &view.scene.world, id));
-        if result.is_ok() {
-            self.follow_shape();
-            self.follow_plan();
-        }
-        self.result(result);
     }
 
-    pub(super) fn follow_shape(&mut self) {
+    fn start_shape_change(
+        &mut self,
+        open: Option<Vec<String>>,
+        work: impl FnOnce(&Path, &mut Document) -> Result<(), String> + Send + 'static,
+    ) {
+        let (Some(root), Some(document), Some(view)) =
+            (&self.project, &self.document, self.view3d.get_mut())
+        else {
+            return;
+        };
+        if view.shape_save.is_some() {
+            self.result(Err("A shape change is still being saved.".into()));
+            return;
+        }
+        let (send, answer) = channel();
+        let (root, path, source) = (root.clone(), document.path.clone(), document.source.clone());
+        let worker_path = path.clone();
+        match std::thread::Builder::new().name("hex-shape-save".into()).spawn(move || {
+            let changed = Document::parse(worker_path, source).and_then(|mut draft| {
+                work(&root, &mut draft)?;
+                Ok(draft.source)
+            });
+            let _ = send.send(changed);
+        }) {
+            Ok(_) => view.shape_save = Some(ShapeSave { path, revision: document.revision(), open, answer }),
+            Err(why) => self.result(Err(format!("Can't start saving the shape. {why}"))),
+        }
+    }
+
+    pub(super) fn finish_shape_change(&mut self) -> bool {
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else {
+            return false;
+        };
+        let Some(save) = &view.shape_save else { return false };
+        let result = match save.answer.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("The shape save stopped before finishing.".into()),
+        };
+        let save = view.shape_save.take().unwrap();
+        let result = result.and_then(|source| {
+            if self.running || document.path != save.path || document.revision() != save.revision {
+                return Err("The scene changed while the shape was saving. Apply the edit again.".into());
+            }
+            document.change_text(source)?;
+            if let Some(of) = save.open {
+                view.shape_target = Some(ShapeTarget::new(of));
+            }
+            Ok(())
+        });
+        if let Some(edit) = &mut view.shape_edit {
+            edit.fault = result.as_ref().err().cloned();
+        }
+        self.result(result);
+        true
+    }
+
+    pub(super) fn follow_shape(&mut self) -> bool {
         let index = self
             .selected()
             .filter(|_| !self.running && self.chosen().len() == 1);
@@ -188,44 +277,58 @@ impl EngineWorkspaceView {
             (&self.project, &self.document, self.view3d.get_mut(), index)
         else {
             if let Some(view) = self.view3d.get_mut() {
-                if view
-                    .shape_edit
-                    .take()
-                    .is_some_and(|shape| shape.drag.is_some())
-                {
-                    components3d::end_building_preview(&mut view.scene.world);
-                }
+                view.clear_shape_tools();
             }
-            return;
+            return false;
         };
+        let Some(target) = &view.shape_target else { return false };
+        let of = pipeline::path(document, index);
+        if target.of != of || document.entities[index].locked(&document.source) || disabled(document, index) {
+            view.clear_shape_tools();
+            return false;
+        }
         let Some(file) = block_mesh::file(document, index).filter(|file| !file.is_empty()) else {
-            view.shape_edit = None;
-            return;
+            view.clear_shape_tools();
+            return false;
         };
-        if document.entities[index].locked(&document.source) || disabled(document, index) {
-            view.shape_edit = None;
-            return;
+        if target.unreadable.as_ref().is_some_and(|(old, _)| old == &file) {
+            return false;
         }
         if !view.scene.is_up_to_date(document) {
             view.scene.read(document);
         }
         let materials = view.scene.id_of(index).and_then(|id| view.scene.world.get::<components3d::BlockMesh3D>(id))
             .map_or_else(Vec::new, |block| block.materials.clone());
-        let of = pipeline::path(document, index);
         if view
             .shape_edit
             .as_ref()
             .is_some_and(|shape| shape.of == of && shape.file == file && shape.materials == materials)
         {
-            return;
+            return false;
         }
-        match block_mesh::read(root, &file) {
+        let target = view.shape_target.as_mut().unwrap();
+        let answer = if let Some((_, receive)) = target.reading.as_ref().filter(|(old, _)| old == &file) {
+            match receive.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("Reading the shape stopped before finishing.".into()),
+            }
+        } else {
+            let (send, receive) = channel();
+            let (root, path) = (root.clone(), file.clone());
+            match std::thread::Builder::new().name("hex-shape-read".into()).spawn(move || {
+                let _ = send.send(block_mesh::read(&root, &path));
+            }) {
+                Ok(_) => {
+                    target.reading = Some((file, receive));
+                    return false;
+                }
+                Err(why) => Err(format!("Can't start reading the shape. {why}")),
+            }
+        };
+        target.reading = None;
+        match answer {
             Ok(mesh) => {
-                let visible = view
-                    .shape_edit
-                    .as_ref()
-                    .filter(|old| old.of == of)
-                    .is_none_or(|old| old.visible);
                 let mode = view
                     .shape_edit
                     .as_ref()
@@ -245,9 +348,9 @@ impl EngineWorkspaceView {
                     file,
                     mesh,
                     materials,
-                    visible,
                     mode,
                     selection,
+                    extrude: false,
                     amount: 0.25,
                     scale,
                     turn,
@@ -256,8 +359,12 @@ impl EngineWorkspaceView {
                     tracks: Vec::new(),
                 });
             }
-            Err(_) => view.shape_edit = None,
+            Err(why) => {
+                view.shape_edit = None;
+                target.unreadable = Some((file, why));
+            }
         }
+        true
     }
 
     pub(super) fn press_shape(&mut self, part: Part) {
@@ -265,21 +372,21 @@ impl EngineWorkspaceView {
             return self.offer(Offers::ShapeMaterials);
         }
         let Some(index) = self.selected() else { return };
-        let (Some(root), Some(document), Some(view)) =
-            (&self.project, &mut self.document, self.view3d.get_mut())
-        else {
+        let Some(view) = self.view3d.get_mut() else { return };
+        if part == Part::Press(CLOSE) {
+            view.clear_shape_tools();
             return;
-        };
+        }
         let Some(edit) = &mut view.shape_edit else {
             return;
         };
-        if part == Part::Press(CLOSE) {
-            edit.visible = false;
-            return;
-        }
         if let Part::Pick(PART, choice) = part {
             edit.mode = usize::from(choice);
             edit.selection = None;
+            return;
+        }
+        if let Part::Pick(PULL, choice) = part {
+            edit.extrude = choice == 1;
             return;
         }
         let Some(selected) = edit.selection else {
@@ -304,10 +411,14 @@ impl EngineWorkspaceView {
             }
             _ => return,
         };
-        let result = block_mesh::apply(&mut mesh, selected, op)
-            .and_then(|_| block_mesh::save(root, document, index, &mesh));
+        let result = block_mesh::apply(&mut mesh, selected, op);
         edit.fault = result.as_ref().err().cloned();
-        self.result(result);
+        match result {
+            Ok(()) => self.start_shape_change(None, move |root, document| {
+                block_mesh::save(root, document, index, &mesh)
+            }),
+            Err(why) => self.result(Err(why)),
+        }
     }
 
     pub(super) fn shape_material_offers(&self) -> Vec<(String, String)> {
@@ -320,7 +431,7 @@ impl EngineWorkspaceView {
 
     pub(super) fn take_shape_material(&mut self, asset: &str) {
         let Some(index) = self.selected() else { return };
-        let (Some(root), Some(document), Some(view)) = (&self.project, &mut self.document, self.view3d.get_mut()) else { return };
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
         let Some(edit) = view.shape_edit.as_mut().filter(|edit| edit.of == pipeline::path(document, index)) else { return };
         let Some(Selection::Face(face)) = edit.selection else { return };
         let mut mesh = edit.mesh.clone();
@@ -344,11 +455,15 @@ impl EngineWorkspaceView {
             };
             let uv = &mesh.faces[face];
             let operation = Operation::Material(slot as u8, uv.uv_size, uv.uv_turn);
-            block_mesh::apply(&mut mesh, Selection::Face(face), operation)?;
-            block_mesh::paint_face(root, document, index, &mesh, &materials)
+            block_mesh::apply(&mut mesh, Selection::Face(face), operation)
         })();
         edit.fault = result.as_ref().err().cloned();
-        self.result(result);
+        match result {
+            Ok(()) => self.start_shape_change(None, move |root, document| {
+                block_mesh::paint_face(root, document, index, &mesh, &materials)
+            }),
+            Err(why) => self.result(Err(why)),
+        }
     }
 
     pub(super) fn slide_shape(&mut self, which: u8, x: f32) {
@@ -379,7 +494,11 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
             return false;
         };
-        let Some(edit) = view.shape_edit.as_mut().filter(|edit| edit.visible) else {
+        if view.shape_save.is_some() {
+            return false;
+        }
+        let own = view.stand(document, index).axes;
+        let Some(edit) = view.shape_edit.as_mut() else {
             return false;
         };
         let place: Affine3 = document.world3(index).into();
@@ -389,8 +508,18 @@ impl EngineWorkspaceView {
         }
         let sight = view.stage.sight(area);
         let ray = sight.ray(point);
+        if let Some(stand) = edit.stand(place, own) {
+            let mut handles = Handles::default();
+            gizmos3d::move_axes(&sight, &stand, edit.axes(), &Theme::default(), &mut handles, |axis| axis);
+            if let Some(handle) = handles.at(point) {
+                if edit.grab(stand, handle.id, ray) {
+                    view.take_hold(Hold::ShapeEdit, point);
+                }
+                return true;
+            }
+        }
         let local = (back.transform_point3(ray.0), back.transform_vector3(ray.1));
-        let Some((face, hit)) = pick_face(&edit.mesh, local) else {
+        let Some((face, _)) = pick_face(&edit.mesh, local) else {
             edit.selection = None;
             return false;
         };
@@ -417,21 +546,12 @@ impl EngineWorkspaceView {
         if let Some(Selection::Face(face)) = nearest {
             (edit.scale, edit.turn) = (edit.mesh.faces[face].uv_size.x, edit.mesh.faces[face].uv_turn);
         }
-        if nearest.is_none() {
-            return true;
+        if matches!(nearest, Some(Selection::Face(_)))
+            && let Some(stand) = edit.stand(place, own)
+            && edit.grab(stand, 0, ray)
+        {
+            view.take_hold(Hold::ShapeEdit, point);
         }
-        let view_normal = sight.camera().ahead();
-        let world_hit = place.transform_point3(hit);
-        let direction = edit.mesh.face_normal(face).unwrap_or(Vec3::Y);
-        edit.drag = Some(Drag {
-            origin: hit,
-            point: world_hit,
-            view: view_normal,
-            direction,
-            typed: String::new(),
-            draft: None,
-        });
-        view.take_hold(Hold::ShapeEdit, point);
         true
     }
 
@@ -449,9 +569,6 @@ impl EngineWorkspaceView {
         let Some(id) = view.scene.id_of(index) else {
             return;
         };
-        let Some(hit) = plane_meets(view.stage.ray(point, area), drag.point, drag.view) else {
-            return;
-        };
         if let Some(key) = typed {
             if key == '\u{8}' {
                 drag.typed.pop();
@@ -460,18 +577,27 @@ impl EngineWorkspaceView {
             }
         }
         let back: Affine3 = document.world3(index).inverse().into();
-        let delta = if drag.typed.is_empty() {
-            let by = back.transform_point3(hit) - drag.origin;
-            view.grid
-                .filter(|_| !free)
-                .map_or(by, |snap| (by / snap).round() * snap)
+        let distance = if drag.typed.is_empty() {
+            let Some(at) = line_meets(view.stage.ray(point, area), drag.at, drag.direction) else {
+                return;
+            };
+            stepped(at - drag.from, view.grid.filter(|_| !free))
         } else if let Ok(distance) = drag.typed.parse::<f32>() {
-            drag.direction * distance
+            if !distance.is_finite() { return; }
+            distance
         } else {
             return;
         };
+        drag.distance = distance;
+        let delta = back.transform_vector3(drag.direction * distance);
         let mut mesh = edit.mesh.clone();
-        let result = block_mesh::apply(&mut mesh, selected, Operation::Move(delta));
+        let result = if distance.abs() < 1e-5 {
+            Ok(())
+        } else if drag.extrude {
+            block_mesh::apply(&mut mesh, selected, Operation::Extrude(delta.length().copysign(distance)))
+        } else {
+            block_mesh::apply(&mut mesh, selected, Operation::Move(delta))
+        };
         match result {
             Ok(()) if mesh != edit.mesh => {
                 components3d::preview_block(&mut view.scene.world, id, mesh.clone());
@@ -482,33 +608,27 @@ impl EngineWorkspaceView {
                 drag.draft = None;
                 components3d::end_building_preview(&mut view.scene.world);
             }
-            Err(why) => edit.fault = Some(why),
+            Err(why) => {
+                drag.draft = None;
+                components3d::end_building_preview(&mut view.scene.world);
+                edit.fault = Some(why);
+            }
         }
         components3d::show_buildings(&mut view.scene.world);
     }
 
     pub(super) fn end_shape(&mut self, keep: bool) {
         let index = self.selected();
-        let (Some(root), Some(index), Some(document), Some(view)) = (
-            &self.project,
-            index,
-            &mut self.document,
-            self.view3d.get_mut(),
-        ) else {
-            return;
-        };
+        let Some(view) = self.view3d.get_mut() else { return };
         let Some(drag) = view.shape_edit.as_mut().and_then(|edit| edit.drag.take()) else {
             return;
         };
         components3d::end_building_preview(&mut view.scene.world);
-        let result = if keep {
-            drag.draft.map_or(Ok(()), |mesh| {
+        if keep && let Some((index, mesh)) = index.zip(drag.draft) {
+            self.start_shape_change(None, move |root, document| {
                 block_mesh::save(root, document, index, &mesh)
-            })
-        } else {
-            Ok(())
-        };
-        self.result(result);
+            });
+        }
     }
 }
 
@@ -558,9 +678,82 @@ fn pick_face(mesh: &PolygonMesh, (origin, ray): (Vec3, Vec3)) -> Option<(usize, 
         })
 }
 
+impl ShapeEdit {
+    fn grab(&mut self, stand: gizmos3d::Stand, axis: usize, ray: (Vec3, Vec3)) -> bool {
+        let direction = stand.axes * gizmos3d::unit(axis);
+        let Some(from) = line_meets(ray, stand.at, direction) else { return false };
+        self.drag = Some(Drag {
+            at: stand.at,
+            axis,
+            direction,
+            from,
+            extrude: self.axes() == 1,
+            distance: 0.0,
+            typed: String::new(),
+            draft: None,
+        });
+        true
+    }
+}
+
+impl Drag {
+    fn says(&self) -> String {
+        if self.typed.is_empty() {
+            format!("{:+.2} m", self.distance)
+        } else {
+            format!("{} m", self.typed)
+        }
+    }
+}
+
 impl Viewport3D {
+    pub(super) fn shape_busy(&self) -> bool {
+        self.shape_save.is_some() || self.shape_target.as_ref().is_some_and(|target| target.reading.is_some())
+    }
+
+    pub(super) fn shape_lines(&self) -> Option<Vec<Line>> {
+        if self.shape_save.is_some() {
+            return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape…".into())]);
+        }
+        if let Some(edit) = &self.shape_edit {
+            return Some(edit.lines());
+        }
+        let target = self.shape_target.as_ref()?;
+        let note = target.unreadable.as_ref().map_or("Reading shape…", |(_, why)| why);
+        Some(vec![
+            Line::Title("Edit Shape"),
+            Line::Note(note.into()),
+            Line::Said(CLOSE, "Close Shape Tools".into(), "Return to the scene tools"),
+        ])
+    }
+
+    pub(super) fn clear_shape_tools(&mut self) {
+        self.shape_target = None;
+        if self.shape_edit.take().is_some_and(|edit| edit.drag.is_some()) {
+            components3d::end_building_preview(&mut self.scene.world);
+        }
+    }
+
+    pub(super) fn shape_handles(
+        &self,
+        over: &mut OverScene,
+        document: &super::super::document::Document,
+        index: usize,
+        sight: &CameraSight,
+        theme: &Theme,
+    ) -> Option<String> {
+        let edit = self.shape_edit.as_ref()?;
+        let mut stand = edit.stand(document.world3(index).into(), self.stand(document, index).axes)?;
+        if let Some(drag) = &edit.drag {
+            stand.at += drag.direction * drag.distance;
+            over.held = Some(Grasp::Shape(drag.axis));
+        }
+        gizmos3d::move_axes(sight, &stand, edit.axes(), theme, &mut over.handles, Grasp::Shape);
+        edit.drag.as_ref().map(|drag| drag.says())
+    }
+
     pub(super) fn shape_outlines(&self, place: Affine3, theme: &Theme) -> Vec<Shape> {
-        let Some(edit) = self.shape_edit.as_ref().filter(|edit| edit.visible) else {
+        let Some(edit) = self.shape_edit.as_ref() else {
             return Vec::new();
         };
         let mesh = edit
@@ -605,5 +798,108 @@ impl Viewport3D {
             }
         }
         shapes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::script_saved_tests::Shown;
+    use horizon::blockout3d::BlockSpec;
+    use std::time::{Duration, Instant};
+
+    const SCENE: &str = r#"scene 3d
+entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
+"#;
+
+    fn shape() -> (tempfile::TempDir, Shown) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Block.scene.hor");
+        let mut doc = Document::parse(path, SCENE.into()).unwrap();
+        let mesh = PolygonMesh::from_triangles(&BlockSpec::default().mesh()).unwrap();
+        block_mesh::save(folder.path(), &mut doc, 0, &mesh).unwrap();
+        let mut shown = Shown::new(&doc.source);
+        let view = shown.view_mut();
+        view.document = Some(doc);
+        view.project = Some(folder.path().to_path_buf());
+        view.choose(vec![0]);
+        shown.look();
+        (folder, shown)
+    }
+
+    fn open(shown: &mut Shown) {
+        shown.view_mut().edit_shape();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let view = shown.view_mut();
+            view.follow_shape();
+            if view.view3d.get_mut().as_ref().unwrap().shape_edit.is_some() {
+                break;
+            }
+            assert!(Instant::now() < until, "the saved shape did not open");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn selecting_a_shape_and_closing_its_tools_leave_the_entity_handles_available() {
+        let (_root, mut shown) = shape();
+        assert!(shown.view_mut().view3d.get_mut().as_ref().unwrap().shape_edit.is_none());
+        open(&mut shown);
+        shown.view_mut().press_shape(Part::Press(CLOSE));
+        shown.frame();
+        assert!(shown.view_mut().view3d.get_mut().as_ref().unwrap().shape_target.is_none());
+        open(&mut shown);
+    }
+
+    #[test]
+    fn accepted_panel_operations_save_once_and_undo_to_the_same_file() {
+        for (part, selected) in [
+            (EXTRUDE, Selection::Face(0)),
+            (INSET, Selection::Face(0)),
+            (BEVEL, Selection::Edge(0, 0)),
+            (CUT, Selection::Face(0)),
+            (DELETE, Selection::Corner(0)),
+        ] {
+            let (root, mut shown) = shape();
+            open(&mut shown);
+            let before = shown.source();
+            let view = shown.view_mut();
+            let edit = view.view3d.get_mut().as_mut().unwrap().shape_edit.as_mut().unwrap();
+            edit.selection = Some(if part == BEVEL {
+                let corners = &edit.mesh.faces[0].corners;
+                Selection::Edge(corners[0], corners[1])
+            } else {
+                selected
+            });
+            view.press_shape(Part::Press(part));
+            assert!(view.view3d.get_mut().as_ref().unwrap().shape_save.is_some(), "operation {part}");
+            assert_eq!(view.document.as_ref().unwrap().source, before, "no file reference before the write");
+            let until = Instant::now() + Duration::from_secs(10);
+            while !view.finish_shape_change() {
+                assert!(Instant::now() < until, "operation {part} did not finish");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let doc = view.document.as_mut().unwrap();
+            assert_ne!(doc.source, before, "operation {part}");
+            let written = block_mesh::file(doc, 0).unwrap();
+            block_mesh::read(root.path(), &written).unwrap();
+            doc.undo();
+            assert_eq!(doc.source, before, "operation {part}");
+        }
+    }
+
+    #[test]
+    fn refusing_to_delete_a_box_face_leaves_the_file_and_explains_why() {
+        let (_root, mut shown) = shape();
+        open(&mut shown);
+        let before = shown.source();
+        let view = shown.view_mut();
+        view.view3d.get_mut().as_mut().unwrap().shape_edit.as_mut().unwrap().selection = Some(Selection::Face(0));
+        view.press_shape(Part::Press(DELETE));
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+        let shape = view.view3d.get_mut().as_ref().unwrap();
+        assert!(shape.shape_save.is_none());
+        assert!(shape.shape_edit.as_ref().unwrap().fault.is_some());
     }
 }

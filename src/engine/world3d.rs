@@ -292,7 +292,6 @@ impl DocumentWorld3D {
         self.indices.clear();
     }
 
-    /// Has only this part of the scene in the world. Somebody chooses that for a large scene, see [`Self::wait_for_part`].
     /// Places an editor preview in the view's world without editing its document.
     pub(super) fn preview_prefab(&mut self, file: &str) -> Result<EntityId, String> {
         let prefab = self.assets.prefab_spec(file, None).map_err(|why| why.to_string())?;
@@ -306,6 +305,7 @@ impl DocumentWorld3D {
         Ok(id)
     }
 
+    /// Has only this part of the scene in the world. Somebody chooses that for a large scene, see [`Self::wait_for_part`].
     pub fn load_part(&mut self, part: LoadedPart) {
         let was_waiting = std::mem::take(&mut self.waits_for_part);
         if was_waiting || *self.part != part {

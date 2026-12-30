@@ -1,3 +1,5 @@
+//! Reads, writes and edits the polygon file of a BlockMesh3D.
+
 use std::io::Write as _;
 use std::path::{Component, Path};
 
@@ -119,6 +121,7 @@ impl ShapeFile {
             let mut temp =
                 tempfile::NamedTempFile::new_in(&folder).map_err(|why| why.to_string())?;
             temp.write_all(&self.data).map_err(|why| why.to_string())?;
+            temp.as_file().sync_all().map_err(|why| why.to_string())?;
             match temp.persist_noclobber(&file) {
                 Ok(_) => {}
                 Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}

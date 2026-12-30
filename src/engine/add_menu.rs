@@ -123,7 +123,7 @@ impl EngineWorkspaceView {
                 if id.is_some_and(|id| document.art_replacement(id).is_some()) {
                     menu.push(ContextMenuEntry::new("restore-blocks", "Restore Blocks"));
                 } else {
-                    menu.push(ContextMenuEntry::new("replace-art", "Replace with Art"));
+                    menu.push(ContextMenuEntry::new("replace-art", "Replace with Art…"));
                 }
             }
             let is_group = id.is_some_and(|id| document.is_group(id));

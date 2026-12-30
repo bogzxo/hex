@@ -471,6 +471,55 @@ mod tests {
         Document::parse("Test.scene.hor".into(), source).unwrap()
     }
 
+    #[test]
+    fn splitting_then_removing_a_plan_point_remaps_its_openings() {
+        let source = "scene 3d\nentity House {\n    Path3D outline { points: [(0, 0, 0), (8, 0, 0), (8, 0, 5), (0, 0, 5)], closed: true, corners: sharp },\n    FloorPlan3D plan {},\n    entity Near { Opening3D door { wall: 0, along: 2 } },\n    entity Far { Opening3D door { wall: 0, along: 6 } },\n    entity Next { Opening3D door { wall: 1, along: 1 } },\n}\n";
+        let mut document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        let original = Path::of(&document, 0).unwrap();
+        let mut split = original.clone();
+        split.path.points.insert(1, Vec3::X * 4.0);
+        let split_bend = Bend {
+            index: 0,
+            held: Held::Between(0),
+            from: original.clone(),
+            before: source.into(),
+            revision: document.revision(),
+            says: String::new(),
+        };
+        split.write(&original, &mut document, 0).unwrap();
+        remap_plan_openings(&mut document, 0, &split_bend, &split).unwrap();
+        document.finish_edit(split_bend.before);
+        let placement = |doc: &Document, child: usize| {
+            let values = &doc.entities[child].components[0].fields;
+            let read = |name| super::super::document::field_value(values, &doc.source, &[name])
+                .and_then(super::super::document::number).unwrap();
+            (read("wall") as u32, read("along"))
+        };
+        assert_eq!(placement(&document, 1), (0, 2.0));
+        assert_eq!(placement(&document, 2), (1, 2.0));
+        assert_eq!(placement(&document, 3), (2, 1.0));
+
+        let before = document.source.clone();
+        let remove = Bend {
+            index: 0,
+            held: Held::Point(1),
+            from: split.clone(),
+            before: before.clone(),
+            revision: document.revision(),
+            says: String::new(),
+        };
+        original.write(&split, &mut document, 0).unwrap();
+        remap_plan_openings(&mut document, 0, &remove, &original).unwrap();
+        document.finish_edit(before.clone());
+        assert!(placement(&document, 1).0 > 4);
+        assert!(placement(&document, 2).0 > 4);
+        assert_eq!(placement(&document, 3), (1, 1.0));
+        document.undo();
+        assert_eq!(document.source, before);
+        document.undo();
+        assert_eq!(document.source, source);
+    }
+
     /// Pulls a handle from where it is to a place of the world.
     fn pull(document: &mut Document, held: Held, to: Vec3, other: bool, grid: Option<f32>) -> String {
         let eye = ViewCamera::towards(Vec3::new(10.0, 30.0, 25.0), Vec3::new(10.0, 0.0, 0.0)).sight(AREA);

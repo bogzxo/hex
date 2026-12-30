@@ -496,6 +496,7 @@ enum Hold {
 pub(super) enum Grasp {
     Tool(Grip),
     Path(path3d::Held),
+    Shape(usize),
 }
 
 /// What lies over a 3D scene, but for the plates with buttons and the panels.
@@ -650,8 +651,12 @@ pub(super) struct Viewport3D {
     wayside: Option<wayside::Wayside>,
     pub(super) plan: Option<plan::PlanPanel>,
     shape_edit: Option<shape_edit::ShapeEdit>,
+    shape_target: Option<shape_edit::ShapeTarget>,
+    shape_save: Option<shape_edit::ShapeSave>,
     art: Option<art::ArtPanel>,
     kit: Option<kit::Kit>,
+    art_catalogue: super::building_art::Catalogue<Result<super::document::Bounds, String>>,
+    kit_catalogue: super::building_art::Catalogue<horizon::components3d::KitPiece3D>,
     breaking: Option<breaking::Breaking>,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
@@ -785,8 +790,12 @@ impl Viewport3D {
             wayside: None,
             plan: None,
             shape_edit: None,
+            shape_target: None,
+            shape_save: None,
             art: None,
             kit: None,
+            art_catalogue: Default::default(),
+            kit_catalogue: Default::default(),
             breaking: None,
             baking: None,
             tool_stands: tool_panel::Stands::default(),
@@ -918,6 +927,10 @@ impl Viewport3D {
             return;
         }
         self.leave_chunks();
+        self.clear_kit();
+        self.clear_shape_tools();
+        self.art = None;
+        self.plan = None;
         (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
@@ -934,7 +947,6 @@ impl Viewport3D {
         let light = before.scene.light();
         self.scene.set_light(light);
         self.stage.take_over(&mut before.stage);
-        self.clear_kit();
         let before_path = std::mem::replace(&mut self.path, path.to_owned());
         if self.kept.len() >= MOST_KEPT
             && let Some(any) = self.kept.keys().next().cloned()
@@ -1855,9 +1867,18 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
-        self.follow_shape();
+        if self.finish_shape_change() {
+            ctx.redraw();
+        }
+        if self.follow_shape() {
+            ctx.redraw();
+        }
+        if self.view3d.get_mut().as_ref().is_some_and(Viewport3D::shape_busy) {
+            ctx.redraw_after(LOADING);
+        }
         self.follow_plan();
         self.follow_way();
+        self.tick_building_assets(ctx);
         match self.follow_break(dt) {
             Some(0.0) => {
                 ctx.redraw();
@@ -2024,6 +2045,9 @@ impl EngineWorkspaceView {
             self.dock_mut().look_for_clips();
         }
         self.dock_mut().models_changed(files);
+        if let Some(view) = self.view3d.get_mut() {
+            view.art_catalogue.invalidate();
+        }
         if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
@@ -2035,6 +2059,10 @@ impl EngineWorkspaceView {
             return;
         }
         if let Some(view) = self.view3d.get_mut() {
+            if !prefabs.is_empty() {
+                view.kit_catalogue.invalidate();
+                view.art_catalogue.invalidate();
+            }
             for scene in view.kept.values_mut().map(|kept| &mut kept.scene).chain([&mut view.scene]) {
                 scene.files_changed(prefabs, layers);
             }
@@ -2402,6 +2430,9 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let node = &document.entities[index];
         if node.locked(&document.source) {
+            return false;
+        }
+        if view.shape_edit.is_some() {
             return false;
         }
         let (stand, sight) = (view.stand(document, index), view.stage.sight(area));

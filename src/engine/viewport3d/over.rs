@@ -236,6 +236,9 @@ impl EngineWorkspaceView {
         if let (Some(document), Some(index)) = (&self.document, self.selected()) {
             for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
             for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
+            if let Some(distance) = view.shape_handles(over, document, index, sight, theme).or_else(|| view.plan_distance()) {
+                over.plates.push(Plate::new(PlateCorner::BottomLeft).line(distance));
+            }
         }
         for shape in view.kit_shapes(theme) { over.shapes.push(shape); }
         over.notices.extend(notice(view));
@@ -266,6 +269,9 @@ impl EngineWorkspaceView {
     /// The handles of what is chosen, and what a drag of one shows.
     fn lay_handles(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight) {
         let (Some(document), Some(index)) = (&self.document, self.selected()) else { return };
+        if view.shape_edit.is_some() {
+            return;
+        }
         let is_held_otherwise = view.stage.is_held() && !matches!(view.hold, Some((Hold::Grip, _)));
         if document.entities[index].locked(&document.source) || is_held_otherwise {
             return;

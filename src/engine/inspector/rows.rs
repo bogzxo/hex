@@ -451,8 +451,10 @@ pub(in super::super) fn paint_items(
                     brush.hit(area, Hit::Note, *more);
                 }
                 Item::Room { name, area } => {
-                    let row = Rect::new(row.x, y, row.width, rows.line);
-                    brush.word(row, &format!("{name} · {area}"), text::SIDE, false);
+                    let left = row.x + icon::ARROW + space::NEAR;
+                    let value = row.x + row.width * 0.68;
+                    brush.word(Rect::new(left, y, (value - left).max(0.0), rows.line), name, text::SIDE, false);
+                    brush.word(Rect::new(value, y, row.right() - value, rows.line), area, text::SIDE, true);
                 }
                 Item::Loads(reason) => {
                     // Below the value that it explains.

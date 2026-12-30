@@ -232,6 +232,30 @@ pub(super) fn pick(tool: Tool, sight: &CameraSight, stand: &Stand, point: Vec2) 
     found.at(point).map(|handle| handle.id)
 }
 
+/// Move handles without the plane squares, for an element of a mesh.
+pub(super) fn move_axes<Id: Copy + PartialEq>(
+    sight: &CameraSight,
+    stand: &Stand,
+    count: usize,
+    theme: &Theme,
+    into: &mut Handles<Id>,
+    id: impl Fn(usize) -> Id,
+) {
+    let Some(start) = sight.on_screen(stand.at) else { return };
+    let length = arrow(sight, stand.at);
+    for axis in 0..count {
+        if let Some(end) = sight.on_screen(stand.at + stand.axes * unit(axis) * length) {
+            into.push(Handle {
+                id: id(axis),
+                name: Grip::Move(axis).name(),
+                form: HandleForm::Line { points: vec![start, end], tip: Tip::Arrow },
+                ink: theme.axis(axis),
+                cursor: Cursor::Grab,
+            });
+        }
+    }
+}
+
 /// The edges of the block whose faces are pulled, and of its opening.
 pub(super) fn outlines(tool: Tool, stand: &Stand, theme: &Theme) -> Vec<Shape> {
     let (Tool::Rect, Some((place, half))) = (tool, stand.block) else { return vec![] };

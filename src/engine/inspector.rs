@@ -482,6 +482,7 @@ struct Built {
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     checked: Instant,
     plain_size: Option<Vec2>,
+    rooms: Option<Rc<[(String, f32)]>>,
     items: Rc<[Item]>,
 }
 
@@ -489,7 +490,7 @@ struct Built {
 pub(super) struct Inspector {
     /// The size of the chosen entity where the file has none.
     pub plain_size: Cell<Option<Vec2>>,
-    pub rooms: RefCell<Vec<(String, f32)>>,
+    pub rooms: RefCell<Option<Rc<[(String, f32)]>>>,
     pub collapsed: HashSet<usize>,
     /// The groups that are open though they start folded, and the other way round. They stay so for every entity.
     pub flipped: HashSet<Rc<str>>,
@@ -579,6 +580,7 @@ impl Inspector {
 
     pub(super) fn items(&self, doc: &Document, id: usize, also: &[usize], root: Option<&Path>) -> Rc<[Item]> {
         let mut built = self.built.borrow_mut();
+        let rooms = self.rooms.borrow();
         if let Some(built) = built.as_mut()
             && built.revision == doc.revision()
             && built.id == id
@@ -588,6 +590,7 @@ impl Inspector {
             && built.flipped == self.flipped
             && built.filter == self.filter
             && built.plain_size == self.plain_size.get()
+            && built.rooms.as_ref() == rooms.as_ref()
         {
             let now = Instant::now();
             if now.duration_since(built.checked) < RECHECK {
@@ -606,6 +609,23 @@ impl Inspector {
         } else {
             leave_found(&mut items, &self.filter);
         }
+        if self.filter.trim().is_empty() && also.is_empty() && let Some(rooms) = rooms.as_ref() {
+            let key: Rc<str> = Rc::from("floor-plan.rooms");
+            let is_open = !self.flipped.contains(&key);
+            let total: f32 = rooms.iter().map(|(_, area)| area).sum();
+            items.push(Item::Group {
+                key,
+                name: Rc::from("Rooms"),
+                says: format!("{} · {total:.1} m²", rooms.len()).into(),
+                is_open,
+            });
+            if is_open {
+                items.extend(rooms.iter().map(|(name, area)| Item::Room {
+                    name: name.clone().into(),
+                    area: format!("{area:.1} m?").into(),
+                }));
+            }
+        }
         let items: Rc<[Item]> = items.into();
         *built = Some(Built {
             revision: doc.revision(),
@@ -618,6 +638,7 @@ impl Inspector {
             stamps,
             checked: Instant::now(),
             plain_size: self.plain_size.get(),
+            rooms: rooms.clone(),
             items: Rc::clone(&items),
         });
         items
@@ -1359,14 +1380,7 @@ impl Inspector {
             NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, |_| State::Rest);
             return;
         };
-        let old = self.items(doc, id, also, root);
-        let rooms = self.rooms.borrow();
-        let mut items = std::borrow::Cow::Borrowed(old.as_ref());
-        if !rooms.is_empty() {
-            items.to_mut().extend(rooms.iter().map(|(name, area)| Item::Room {
-                name: name.clone().into(), area: format!("{area:.1} m2").into(),
-            }));
-        }
+        let items = self.items(doc, id, also, root);
         // The button for another component stands below the last one, and stays in sight when there are many.
         let foot = height::BUTTON + space::EDGE * 2.0;
         let clip = Rect { height: (below.height - foot).max(0.0), ..below };

@@ -335,7 +335,7 @@ impl Viewport3D {
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
         let scattered = || self.scattering.as_ref().map(Scattering::lines);
         let breaking = || self.breaking.as_ref().map(super::breaking::Breaking::lines);
-        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.kit.as_ref().map(super::kit::Kit::lines)).or_else(|| self.art.as_ref().map(super::art::ArtPanel::lines)).or_else(|| self.shape_edit.as_ref().filter(|edit| edit.visible()).map(super::shape_edit::ShapeEdit::lines)).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
+        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -350,7 +350,7 @@ impl Viewport3D {
             scattering.tracks = tracks;
         } else if let Some(breaking) = &mut self.breaking {
             breaking.tracks = tracks;
-        } else if let Some(edit) = self.shape_edit.as_mut().filter(|edit| edit.visible()) {
+        } else if let Some(edit) = &mut self.shape_edit {
             edit.tracks = tracks;
         } else if let Some(plan) = &mut self.plan {
             plan.tracks = tracks;
@@ -636,6 +636,7 @@ impl EngineWorkspaceView {
             (self.popup, self.edit) = (None, None);
             return;
         }
+        self.start_building_catalogue(offers);
         let all = self.to_offer(offers);
         self.popup = Some(Popup::Scatter(offers, all.into()));
         self.begin_edit(Edit::File, String::new());
@@ -661,7 +662,7 @@ impl EngineWorkspaceView {
     }
 
     /// The models and prefabs of the project, or what a group can go along or around.
-    fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
+    pub(super) fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
         if matches!(offers, Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes) {
             return self.offers_of_way(offers);
         }

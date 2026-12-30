@@ -1,3 +1,7 @@
+//! Draws and edits outlines, inside walls, openings and roofs.
+
+use std::rc::Rc;
+
 use glam::{Affine3, Vec2, Vec3, Vec3Swizzles};
 use horizon::build3d::{FloorPlan, Opening, Room};
 use horizon::components3d;
@@ -29,7 +33,6 @@ const WINDOW: u8 = 91;
 const DELETE: u8 = 92;
 const COLLISION: u8 = 93;
 const FLOOR: u8 = 94;
-const MOVE_WALL: u8 = 95;
 const EDIT_SHAPE: u8 = 96;
 const ROOFS: &[&str] = &["None", "Flat", "Gable", "Hip"];
 const FIELDS: &[(u8, &str, &str, f32, f32)] = &[
@@ -47,12 +50,14 @@ struct Draft {
 }
 
 struct Drag {
-    before: String,
     revision: u64,
     from: Vec2,
     plan: FloorPlan,
     wall: u32,
+    elevation: f32,
+    distance: f32,
     typed: String,
+    next: Option<FloorPlan>,
 }
 
 pub(in super::super) struct PlanPanel {
@@ -67,6 +72,7 @@ pub(in super::super) struct PlanPanel {
     drag: Option<Drag>,
     before: Option<String>,
     rooms: Vec<Room>,
+    room_items: Rc<[(String, f32)]>,
     faults: Vec<String>,
     collision: bool,
     pub tracks: Tracks,
@@ -114,18 +120,7 @@ impl PlanPanel {
                         "Selected wall  {:.2} m",
                         wall[0].distance(wall[1])
                     )));
-                    lines.push(Line::Buttons(vec![
-                        (
-                            DELETE,
-                            "Delete Wall".into(),
-                            "Remove the wall and flag its openings",
-                        ),
-                        (
-                            MOVE_WALL,
-                            "Move Wall".into(),
-                            "Move the selected wall by one grid step",
-                        ),
-                    ]));
+                    lines.push(Line::Said(DELETE, "Delete Wall".into(), "Remove the wall and flag its openings"));
                 }
                 lines.push(Line::Said(
                     EDIT_SHAPE,
@@ -144,19 +139,18 @@ impl PlanPanel {
                     .filter(|room| room.floor == self.floor)
                     .take(4)
                 {
-                    lines.push(Line::Note(format!("{}  {:.1} m2", room.name, room.area)));
+                    lines.push(Line::Note(format!("{}  {:.1} m²", room.name, room.area)));
                 }
             }
             1 => {
-                lines.push(Line::Slide(
-                    FLOOR,
-                    format!("Floor  {}", self.floor + 1),
-                    share_of(
-                        (0.0, self.plan.floors.saturating_sub(1).max(1) as f32),
-                        self.floor as f32,
-                    ),
-                    "Floor for new openings",
-                ));
+                if self.plan.floors > 1 {
+                    lines.push(Line::Slide(
+                        FLOOR,
+                        format!("Floor  {}", self.floor + 1),
+                        share_of((0.0, (self.plan.floors - 1) as f32), self.floor as f32),
+                        "Floor for new openings",
+                    ));
+                }
                 if self.wall.is_some() {
                     lines.push(Line::Buttons(vec![
                         (DOOR, "Add Door".into(), "Cut a door in the selected wall"),
@@ -210,7 +204,7 @@ impl PlanPanel {
             return;
         };
         let units = match key {
-            PITCH => " deg",
+            PITCH => "°",
             FLOORS => "",
             _ => " m",
         };
@@ -237,16 +231,13 @@ fn blank_plan() -> FloorPlan {
 }
 
 impl EngineWorkspaceView {
-    pub(in crate::engine) fn rooms_for_inspector(&self) -> Vec<(String, f32)> {
-        let (Some(doc), Some(index)) = (&self.document, self.selected()) else { return Vec::new() };
+    pub(in crate::engine) fn rooms_for_inspector(&self) -> Option<Rc<[(String, f32)]>> {
+        let doc = self.document.as_ref()?;
+        let index = self.selected()?;
         let held = self.view3d.borrow();
-        let Some(plan) = held.as_ref().and_then(|view| view.plan.as_ref()).filter(|plan| {
-            plan.seen == doc.revision() && plan.of == pipeline::path(doc, index)
-        }) else { return Vec::new() };
-        plan.rooms.iter().map(|room| {
-            let name = if plan.plan.floors > 1 { format!("Floor {}  {}", room.floor + 1, room.name) } else { room.name.clone() };
-            (name, room.area)
-        }).collect()
+        let plan = held.as_ref()?.plan.as_ref()?;
+        (plan.seen == doc.revision() && plan.of == pipeline::path(doc, index) && !plan.room_items.is_empty())
+            .then(|| Rc::clone(&plan.room_items))
     }
 
     pub(super) fn follow_plan(&mut self) {
@@ -284,6 +275,10 @@ impl EngineWorkspaceView {
             .and_then(|id| components3d::floor_plan(world, id))
             .unwrap_or_else(blank_plan);
         let rooms = plan.rooms().unwrap_or_default();
+        let room_items = rooms.iter().map(|room| {
+            let name = if plan.floors > 1 { format!("Floor {}  {}", room.floor + 1, room.name) } else { room.name.clone() };
+            (name, room.area)
+        }).collect::<Rc<[_]>>();
         let faults = id.map_or_else(Vec::new, |id| {
             let plan_fault = components3d::invalid_plan(world, id)
                 .into_iter()
@@ -306,6 +301,7 @@ impl EngineWorkspaceView {
             panel.plan = plan;
             panel.seen = seen;
             panel.rooms = rooms;
+            panel.room_items = room_items;
             panel.faults = faults;
             panel.collision = collision;
             panel.floor = panel.floor.min(panel.plan.floors.saturating_sub(1));
@@ -324,6 +320,7 @@ impl EngineWorkspaceView {
             drag: None,
             before: None,
             rooms,
+            room_items,
             faults,
             collision,
             tracks: Vec::new(),
@@ -340,7 +337,6 @@ impl EngineWorkspaceView {
         else {
             return;
         };
-        let grid = view.grid.unwrap_or(0.25);
         let Some(panel) = &mut view.plan else { return };
         let write = |document: &mut Document, field: &str, value: String| {
             let component = component(document, index, PLAN).ok_or("Can't find the floor plan")?;
@@ -386,11 +382,6 @@ impl EngineWorkspaceView {
                 })
             }
             Part::Press(DELETE) => remove_wall(document, index, panel),
-            Part::Press(MOVE_WALL) => panel
-                .wall
-                .ok_or_else(|| "Select a wall first".to_owned())
-                .and_then(|wall| floor_plan::move_wall(&panel.plan, wall, grid))
-                .and_then(|next| floor_plan::write_plan(document, index, &next, true)),
             Part::Press(DOOR) | Part::Press(WINDOW) => {
                 add_opening(document, index, panel, part == Part::Press(DOOR))
             }
@@ -452,7 +443,8 @@ impl EngineWorkspaceView {
         if drawing != before_path_handles {
             return false;
         }
-        let Some(at) = local_point(place, sight.ray(point)) else {
+        let elevation = if drawing { 0.0 } else { (panel.floor + 1) as f32 * panel.plan.height };
+        let Some(at) = local_point(place, sight.ray(point), elevation) else {
             return false;
         };
         let snap = |at: Vec2| grid.map_or(at, |step| (at / step).round() * step);
@@ -488,7 +480,6 @@ impl EngineWorkspaceView {
             }
             return true;
         }
-        let elevation = panel.floor as f32 * panel.plan.height + panel.plan.height;
         let walls =
             floor_plan::walls(&panel.plan.outline).chain(panel.plan.inner_walls.iter().copied());
         let found = walls
@@ -507,16 +498,15 @@ impl EngineWorkspaceView {
         panel.wall = Some(wall);
         if panel.tab == 0 {
             panel.drag = Some(Drag {
-                before: document.source.clone(),
                 revision: document.revision(),
                 from: at,
                 plan: panel.plan.clone(),
                 wall,
+                elevation,
+                distance: 0.0,
                 typed: String::new(),
+                next: None,
             });
-            if let Some(id) = view.scene.id_of(index) {
-                components3d::preview_plan(&mut view.scene.world, id);
-            }
             view.take_hold(Hold::Plan, point);
         }
         true
@@ -524,7 +514,7 @@ impl EngineWorkspaceView {
 
     pub(super) fn drag_plan(&mut self, point: Vec2, area: Rect, free: bool, typed: Option<char>) {
         let Some(index) = self.selected() else { return };
-        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else {
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
             return;
         };
         let Some(drag) = view.plan.as_mut().and_then(|plan| plan.drag.as_mut()) else {
@@ -532,12 +522,13 @@ impl EngineWorkspaceView {
         };
         if drag.revision != document.revision() {
             view.plan.as_mut().unwrap().drag = None;
+            components3d::end_building_preview(&mut view.scene.world);
             return;
         }
         let Some([a, b]) = drag.plan.wall(drag.wall) else {
             return;
         };
-        let Some(at) = local_point(document.world3(index).into(), view.stage.ray(point, area))
+        let Some(at) = local_point(document.world3(index).into(), view.stage.ray(point, area), drag.elevation)
         else {
             return;
         };
@@ -557,33 +548,37 @@ impl EngineWorkspaceView {
         } else {
             return;
         };
-        let Ok(next) = floor_plan::move_wall(&drag.plan, drag.wall, metres) else {
+        if !metres.is_finite() || (metres - drag.distance).abs() < 1e-5 {
             return;
-        };
-        let result = floor_plan::write_plan(document, index, &next, false);
-        drag.revision = document.revision();
-        self.result(result);
+        }
+        drag.distance = metres;
+        drag.next = floor_plan::move_wall(&drag.plan, drag.wall, metres).ok();
+        if let Some((draft, id)) = drag.next.as_ref().zip(view.scene.id_of(index)) {
+            components3d::preview_plan(&mut view.scene.world, id, draft.clone());
+        } else {
+            components3d::end_building_preview(&mut view.scene.world);
+        }
     }
 
     pub(super) fn end_plan(&mut self, keep: bool) {
-        let Some(view) = self.view3d.get_mut().as_mut() else {
-            return;
-        };
+        let index = self.selected();
+        let (Some(view), Some(document)) = (self.view3d.get_mut().as_mut(), &mut self.document) else { return };
         let Some(panel) = &mut view.plan else { return };
-        let drag = panel.drag.take();
-        if drag.is_some() {
+        if let Some(drag) = panel.drag.take() {
             components3d::end_building_preview(&mut view.scene.world);
+            if keep && drag.revision == document.revision()
+                && let Some((index, next)) = index.zip(drag.next)
+            {
+                let result = floor_plan::write_plan(document, index, &next, true);
+                self.result(result);
+            }
+        } else if let Some(before) = panel.before.take() {
+            if keep {
+                document.finish_edit(before);
+            } else {
+                document.cancel_edit(before);
+            }
         }
-        let before = drag.map(|drag| drag.before).or_else(|| panel.before.take());
-        let (Some(before), Some(document)) = (before, &mut self.document) else {
-            return;
-        };
-        if keep {
-            document.finish_edit(before);
-        } else {
-            document.cancel_edit(before);
-        }
-        self.result(Ok(()));
     }
 }
 
@@ -655,16 +650,25 @@ fn remove_wall(document: &mut Document, index: usize, panel: &mut PlanPanel) -> 
     Ok(())
 }
 
-fn local_point(place: Affine3, ray: (Vec3, Vec3)) -> Option<Vec2> {
+fn local_point(place: Affine3, ray: (Vec3, Vec3), elevation: f32) -> Option<Vec2> {
     let back = place.inverse();
     if !back.is_finite() {
         return None;
     }
     let ray = (back.transform_point3(ray.0), back.transform_vector3(ray.1));
-    plane_meets(ray, Vec3::ZERO, Vec3::Y).map(|point| point.xz())
+    plane_meets(ray, Vec3::Y * elevation, Vec3::Y).map(|point| point.xz())
 }
 
 impl Viewport3D {
+    pub(super) fn plan_distance(&self) -> Option<String> {
+        let drag = self.plan.as_ref()?.drag.as_ref()?;
+        Some(if drag.typed.is_empty() {
+            format!("{:+.2} m", drag.distance)
+        } else {
+            format!("{} m", drag.typed)
+        })
+    }
+
     pub(super) fn plan_shapes(
         &self,
         document: &Document,
@@ -675,7 +679,8 @@ impl Viewport3D {
             return Vec::new();
         };
         let place: Affine3 = document.world3(index).into();
-        let top = panel.plan.height * (panel.floor + 1) as f32;
+        let plan = panel.drag.as_ref().and_then(|drag| drag.next.as_ref()).unwrap_or(&panel.plan);
+        let top = plan.height * (panel.floor + 1) as f32;
         let point = |at: Vec2, top| place.transform_point3(Vec3::new(at.x, top, at.y));
         let mut shapes = Vec::new();
         if panel.tab == 0 && panel.mode == 0 {
@@ -699,8 +704,8 @@ impl Viewport3D {
             }
             return shapes;
         }
-        for (i, [a, b]) in floor_plan::walls(&panel.plan.outline)
-            .chain(panel.plan.inner_walls.iter().copied())
+        for (i, [a, b]) in floor_plan::walls(&plan.outline)
+            .chain(plan.inner_walls.iter().copied())
             .enumerate()
         {
             let selected = panel.wall == Some(i as u32);
@@ -727,5 +732,79 @@ impl Viewport3D {
             );
         }
         shapes
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::script_saved_tests::Shown;
+    use horizon::scene_view::ViewCamera;
+
+    const HOUSE: &str = r#"scene 3d
+entity House {
+    Path3D outline { points: [(-4, 0, -3), (4, 0, -3), (4, 0, 3), (-4, 0, 3)], closed: true, corners: sharp },
+    FloorPlan3D plan { height: 3, inner_walls: [(0, -3, 0, 3)] },
+    entity Door { Opening3D door { wall: 0, along: 2 } },
+}
+"#;
+
+    fn house() -> (tempfile::TempDir, Shown) {
+        let root = tempfile::tempdir().unwrap();
+        let mut shown = Shown::new(HOUSE);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        shown.view_mut().choose(vec![0]);
+        shown.frame();
+        (root, shown)
+    }
+
+    #[test]
+    fn dragging_a_plan_wall_moves_its_door_and_inner_wall_in_one_edit() {
+        let (_root, mut shown) = house();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let camera = ViewCamera::towards(Vec3::new(-8.0, 11.0, -12.0), Vec3::ZERO);
+        let sight = camera.sight(area);
+        let from = sight.on_screen(Vec3::new(0.0, 3.0, -3.0)).unwrap();
+        let to = sight.on_screen(Vec3::new(0.0, 3.0, -2.0)).unwrap();
+        let view = shown.view_mut();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        assert!(view.begin_plan(from, area, false));
+        view.drag_plan(to, area, true, None);
+        assert_eq!(view.document.as_ref().unwrap().source, HOUSE);
+        view.end_plan(false);
+        assert_eq!(view.document.as_ref().unwrap().source, HOUSE);
+
+        assert!(view.begin_plan(from, area, false));
+        view.drag_plan(to, area, true, None);
+        view.end_plan(true);
+        view.follow_plan();
+        let plan = &view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap().plan;
+        assert!((plan.inner_walls[0][0] - Vec2::new(0.0, -2.0)).length() < 0.002);
+        let door = plan.place_opening(plan.openings[0]).unwrap().position;
+        assert!(door.distance(Vec3::new(-2.0, 0.0, -2.0)) < 0.002, "{door}");
+        let document = view.document.as_mut().unwrap();
+        document.undo();
+        assert_eq!(document.source, HOUSE);
+    }
+
+    #[test]
+    fn deleting_a_wall_keeps_its_opening_as_a_fault() {
+        let (_root, mut shown) = house();
+        let view = shown.view_mut();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let panel = viewport.plan.as_mut().unwrap();
+        panel.wall = Some(0);
+        panel.plan.inner_walls.clear();
+        view.press_plan(Part::Press(DELETE));
+        view.follow_plan();
+        let panel = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
+        assert_eq!(panel.plan.openings.len(), 1);
+        assert_eq!(panel.faults.len(), 1);
+        assert_eq!(panel.plan.outline.len(), 3);
+        let doc = view.document.as_mut().unwrap();
+        doc.undo();
+        assert_eq!(doc.source, HOUSE);
     }
 }

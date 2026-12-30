@@ -1,4 +1,8 @@
+//! Bounds shared by block replacement in the viewport and scene edits.
+
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::{Affine3A, Vec3};
 use horizon::components3d::{self, AssetPath, BlockMesh3D, Mesh3D, MeshShapes3D, PrototypeBlock3D};
@@ -8,6 +12,61 @@ use horizon::scene::{EntityId, World};
 use super::block_mesh;
 use super::document::{Bounds, Document};
 use super::world3d::DocumentWorld3D;
+
+pub(super) struct Catalogue<T> {
+    files: Option<Vec<String>>,
+    entries: HashMap<String, T>,
+    reading: Option<Receiver<HashMap<String, T>>>,
+}
+
+impl<T> Default for Catalogue<T> {
+    fn default() -> Self {
+        Self { files: None, entries: HashMap::new(), reading: None }
+    }
+}
+
+impl<T: Send + 'static> Catalogue<T> {
+    pub fn start(
+        &mut self,
+        files: Vec<String>,
+        read: impl FnOnce(Vec<String>) -> HashMap<String, T> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.files.as_ref() == Some(&files) {
+            return Ok(());
+        }
+        let (send, receive) = channel();
+        let names = files.clone();
+        std::thread::Builder::new().name("hex-building-assets".into()).spawn(move || {
+            let _ = send.send(read(names));
+        }).map_err(|why| format!("Can't start reading project assets. {why}"))?;
+        self.files = Some(files);
+        self.reading = Some(receive);
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> bool {
+        let Some(reading) = &self.reading else { return false };
+        match reading.try_recv() {
+            Ok(entries) => self.entries = entries,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => self.files = None,
+        }
+        self.reading = None;
+        true
+    }
+
+    pub fn busy(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub fn entries(&self) -> &HashMap<String, T> {
+        &self.entries
+    }
+
+    pub fn invalidate(&mut self) {
+        *self = Self::default();
+    }
+}
 
 pub(super) fn block_bounds(root: &Path, world: &World, id: EntityId) -> Option<Bounds> {
     let entity = world.entity(id)?;

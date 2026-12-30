@@ -1,3 +1,5 @@
+//! Places matching prefab pieces singly, in rows or in areas.
+
 use std::path::Path;
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
@@ -48,7 +50,7 @@ pub(super) struct Kit {
 }
 
 impl Kit {
-    pub fn lines(&self) -> Vec<Line> {
+    fn lines(&self, loading: bool, empty: bool) -> Vec<Line> {
         let name = if self.file.is_empty() {
             "Choose a piece"
         } else {
@@ -75,10 +77,14 @@ impl Kit {
             ),
             Line::Buttons(vec![
                 (CLOSE, "Done".into(), "Put away the kit"),
-                (TURN, "Turn 90 deg".into(), "Rotate the piece (R)"),
+                (TURN, "Turn 90°".into(), "Rotate the piece (R)"),
             ]),
         ];
-        if self.snapped.is_some() {
+        if loading {
+            lines.push(Line::Note("Reading project kit pieces…".into()));
+        } else if empty {
+            lines.push(Line::Note("Add KitPiece3D to the root of a 3D prefab to use it here.".into()));
+        } else if self.snapped.is_some() {
             lines.push(Line::Note("Matching kit connection".into()));
         }
         lines
@@ -175,6 +181,19 @@ pub(in crate::engine) fn snap(
     point: Vec3,
     reach: f32,
 ) -> Option<Vec3> {
+    snap_by(world, ignore, piece, turn, |_, place| {
+        let distance = point.distance_squared(place);
+        (distance <= reach * reach).then_some(distance)
+    })
+}
+
+fn snap_by(
+    world: &World,
+    ignore: Option<EntityId>,
+    piece: &KitPiece3D,
+    turn: u8,
+    score: impl Fn(Vec3, Vec3) -> Option<f32>,
+) -> Option<Vec3> {
     let turn = Quat::from_rotation_y((f32::from(turn % 4) * 90.0).to_radians());
     let mut best: Option<(f32, Vec3)> = None;
     for (id, other) in world.query::<KitPiece3D>() {
@@ -200,8 +219,9 @@ pub(in crate::engine) fn snap(
                     continue;
                 }
                 let to = socket_at - turn * socket(piece, side);
-                let distance = point.distance_squared(to);
-                if distance <= reach * reach && best.is_none_or(|(best, _)| distance < best) {
+                if let Some(distance) = score(socket_at, to)
+                    && best.is_none_or(|(best, _)| distance < best)
+                {
                     best = Some((distance, to));
                 }
             }
@@ -220,34 +240,19 @@ impl EngineWorkspaceView {
         }
         view.kit.get_or_insert_default();
         view.art = None;
+        view.clear_shape_tools();
         self.offer(Offers::Kit);
     }
 
     pub(super) fn kit_offers(&self) -> Vec<(String, String)> {
-        let Some(root) = &self.project else {
-            return Vec::new();
-        };
-        let view = self.view3d.borrow();
+        let held = self.view3d.borrow();
+        let Some(view) = held.as_ref() else { return Vec::new() };
         let folder = view
-            .as_ref()
-            .and_then(|view| view.kit.as_ref())
+            .kit.as_ref()
             .map(|kit| &kit.file)
             .filter(|asset| !asset.is_empty())
             .and_then(|asset| Path::new(asset).parent());
-        let dock = self.dock();
-        let all = dock
-            .files
-            .iter()
-            .filter(|path| path.to_string_lossy().ends_with(".prefab.hor"))
-            .filter_map(|path| {
-                let file = self.reference(path);
-                // Read only the declarations here. Geometry is loaded for the piece when it is chosen.
-                let document = Document::load_alone(&root.join(&file)).ok()?;
-                let index = document.root_of_prefab()?;
-                document.entities[index].component("KitPiece3D")?;
-                Some(file)
-            });
-        let mut files = all.collect::<Vec<_>>();
+        let mut files: Vec<_> = view.kit_catalogue.entries().keys().cloned().collect();
         files.sort_by_key(|file| {
             (
                 folder.is_some_and(|folder| Path::new(file).parent() != Some(folder)),
@@ -258,10 +263,10 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn take_kit(&mut self, file: &str) {
-        let (Some(root), Some(view)) = (&self.project, self.view3d.get_mut()) else {
-            return;
-        };
-        let result = piece(root, file).and_then(|piece| {
+        let Some(view) = self.view3d.get_mut() else { return };
+        let result = view.kit_catalogue.entries().get(file).cloned()
+            .ok_or_else(|| "This prefab is no longer in the kit list.".to_owned())
+            .and_then(|piece| {
             let ghost = view.scene.preview_prefab(file)?;
             let kit = view.kit.get_or_insert_default();
             if let Some(old) = kit.ghost.replace(ghost) {
@@ -334,36 +339,46 @@ impl EngineWorkspaceView {
         let Some(view) = self.view3d.get_mut() else {
             return false;
         };
-        let Some(kit) = &mut view.kit else {
+        let Some(kit) = view.kit.as_ref().filter(|kit| kit.piece.is_some()) else {
             return false;
         };
-        let Some(piece) = &kit.piece else {
-            return false;
+        let sight = view.stage.sight(area);
+        let world = &view.scene.world;
+        let without = kit.ghost.into_iter().flat_map(|ghost| world.subtree(ghost, true)).collect();
+        let at = if let Some(first) = kit.first {
+            plane_meets(sight.ray(pointer), first, Vec3::Y)
+        } else {
+            view.place_under(pointer, area, &without)
         };
-        let ray = view.stage.ray(pointer, area);
-        let height = kit.first.map_or(0.0, |at| at.y);
-        let Some(at) = plane_meets(ray, Vec3::Y * height, Vec3::Y) else {
+        let Some(at) = at else {
             return false;
         };
         let grid = view.grid.unwrap_or(0.05);
-        let here = Vec3::new(
-            (at.x / grid).round() * grid,
-            height,
-            (at.z / grid).round() * grid,
-        );
-        kit.snapped = snap(
-            &view.scene.world,
-            kit.ghost,
-            piece,
-            kit.turn,
-            here,
-            grid.max(0.35) * 1.5,
-        );
-        kit.last = Some(kit.snapped.unwrap_or(here));
+        let mut here = Vec3::new((at.x / grid).round() * grid, at.y, (at.z / grid).round() * grid);
+        if kit.first.is_none() {
+            here.y = view.ground_near(here, &without).unwrap_or(at.y);
+        }
+        let kit = view.kit.as_mut().unwrap();
+        kit.snapped = if kit.first.is_none() {
+            let piece = kit.piece.as_ref().unwrap();
+            snap_by(world, kit.ghost, piece, kit.turn, |socket, _| {
+                let distance = sight.on_screen(socket)?.distance_squared(pointer);
+                let nearby = socket.distance(at) <= piece.size.length().max(1.0);
+                (nearby && distance <= 24.0 * 24.0).then_some(distance)
+            })
+        } else {
+            kit.snapped
+        };
+        let place = match (kit.layout, kit.first) {
+            (Layout::Piece, Some(first)) => first,
+            (_, Some(_)) => here,
+            (_, None) => kit.snapped.unwrap_or(here),
+        };
+        kit.last = Some(place);
         if let Some(ghost) = kit.ghost {
             let rotation = Quat::from_rotation_y((kit.turn as f32 * 90.0).to_radians());
             let pose = Transform3D {
-                position: kit.last.unwrap_or(here),
+                position: place,
                 rotation,
                 ..Default::default()
             };
@@ -393,6 +408,10 @@ impl EngineWorkspaceView {
 }
 
 impl Viewport3D {
+    pub(super) fn kit_lines(&self) -> Option<Vec<Line>> {
+        self.kit.as_ref().map(|kit| kit.lines(self.kit_catalogue.busy(), self.kit_catalogue.entries().is_empty()))
+    }
+
     pub(super) fn clear_kit(&mut self) {
         if let Some(ghost) = self.kit.take().and_then(|kit| kit.ghost) {
             self.scene.world.destroy(ghost);
@@ -430,6 +449,45 @@ mod tests {
         let result = placements(&piece, 1, Layout::Row, Vec3::ZERO, Vec3::NEG_Z * 38.0).unwrap();
         assert_eq!(result.len(), 20);
         assert!(result[19].position.distance(Vec3::NEG_Z * 38.0) < 0.001);
+    }
+
+    #[test]
+    fn a_piece_follows_the_pointer_to_a_raised_surface() {
+        use crate::engine::script_saved_tests::Shown;
+        use horizon::scene_view::ViewCamera;
+
+        let root = tempfile::tempdir().unwrap();
+        let scene = "scene 3d\nentity Ground { position: (0, 2, 0), PrototypeBlock3D block { size: (20, 1, 20) } }\n";
+        let mut shown = Shown::new(scene);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let view = shown.view_mut();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        viewport.stage.camera = ViewCamera::towards(Vec3::new(5.0, 7.0, 8.0), Vec3::Y * 2.5);
+        viewport.kit = Some(Kit { piece: Some(KitPiece3D::default()), ..Kit::default() });
+
+        assert!(view.move_kit(area.center(), area));
+        let position = view.view3d.get_mut().as_ref().unwrap().kit.as_ref().unwrap().last.unwrap();
+        assert!(position.distance(Vec3::Y * 2.5) < 0.01, "{position}");
+    }
+
+    #[test]
+    fn matching_top_socket_places_a_second_storey() {
+        let mut world = World::new();
+        let wall = world.spawn("First storey");
+        let part = KitPiece3D {
+            size: Vec3::new(2.0, 2.7, 0.25),
+            sides: ["", "", "wall", "wall"].map(str::to_owned).to_vec(),
+        };
+        world.add(wall, part.clone());
+        world.set_spatial(wall, Spatial::D3(Transform3D::at(Vec3::Y * 1.5)));
+        let top = Vec3::Y * 4.2;
+        let snapped = snap_by(&world, None, &part, 0, |socket, _| {
+            let distance = socket.distance_squared(top);
+            (distance < 0.01).then_some(distance)
+        });
+        assert!(snapped.unwrap().distance(top) < 0.001);
     }
 
     #[test]
