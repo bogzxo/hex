@@ -207,6 +207,12 @@ impl EngineWorkspaceView {
             && let Some(added) = node.components.iter().rposition(|component| component.kind == kind)
         {
             self.inspector.show_component(doc, id, &also, added, self.project.as_deref());
+            if doc.is_3d()
+                && matches!(kind, super::path3d::PATH | super::ways::ROAD)
+                && node.component(super::path3d::PATH).is_some()
+            {
+                self.viewport.tool = super::Tool::Rect;
+            }
         }
     }
 
