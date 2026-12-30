@@ -534,6 +534,46 @@ fn quoted_values(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The GLBs in ruins that no project text or retained editor text names.
+pub(in crate::engine) fn unreferenced_cut_models<'a>(
+    root: &Path,
+    retained: impl IntoIterator<Item = (&'a str, &'a str)>,
+    code: Vec<(String, Vec<String>)>,
+) -> Result<Vec<String>, String> {
+    let inventory = Inventory::scan(root, &[]).map_err(|why| why.to_string())?;
+    let index = Index::new(&inventory.files);
+    let mut named = BTreeSet::new();
+    let mut scan = |owner: &str, source: &str| {
+        for value in quoted_values(source) {
+            named.extend(index.text(owner, &value).into_iter().map(|file| file.path.as_str()));
+        }
+    };
+    let mut keep = Vec::new();
+    for file in &inventory.files {
+        if file.kind != Kind::Asset || file.path.ends_with(".hor") {
+            let source = fs::read_to_string(root.join(&file.path)).map_err(|why| format!("{}: {why}", file.path))?;
+            scan(&file.path, &source);
+            if file.kind == Kind::Project {
+                keep = keep_globs(&source);
+            }
+        }
+    }
+    for (owner, source) in retained {
+        scan(owner, source);
+    }
+    for (owner, lines) in code {
+        for line in lines {
+            scan(&owner, &line);
+        }
+    }
+    Ok(inventory.files.iter().filter(|file| {
+        let piece = file.path.strip_prefix("ruins/").is_some_and(|name| {
+            !name.contains('/') && name.to_ascii_lowercase().ends_with(".glb")
+        });
+        piece && !named.contains(file.path.as_str()) && !keep.iter().any(|pattern| glob(pattern, &file.path))
+    }).map(|file| file.path.clone()).collect())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Manifest {
     pub entry_scene: String,
@@ -876,6 +916,20 @@ mod tests {
         let plan = plan(&root, &Inventory::scan(&root, &[]).unwrap(), None).unwrap();
         let _ = fs::remove_dir_all(&root);
         plan
+    }
+
+    #[test]
+    fn a_published_cut_keeps_the_named_bake_and_its_original() {
+        let kept = kept("cut-assets", &[
+            ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
+            ("scenes/Main.scene.hor", "scene 3d\nentity A { Mesh3D mesh { asset: \"ruins/Current.glb\" }, Cut3D cut { model: \"models/Original.glb\", baked: \"ruins/Current.glb\" } }"),
+            ("models/Original.glb", ""),
+            ("ruins/Current.glb", ""),
+            ("ruins/Prior.glb", ""),
+        ]);
+        assert!(kept.contains("models/Original.glb"));
+        assert!(kept.contains("ruins/Current.glb"));
+        assert!(!kept.contains("ruins/Prior.glb"));
     }
 
     #[test]

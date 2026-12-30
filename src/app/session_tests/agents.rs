@@ -374,6 +374,45 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
     });
 }
 
+#[test]
+fn a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file() {
+    alone("agents::a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let path = "scenes/Cuts.scene.hor";
+        let source = "scene 3d\nentity Wall { PrototypeBlock3D block { size: (3, 2, 0.3) } }\nentity Other { PrototypeBlock3D block { size: (3, 2, 0.3) } }\n";
+        put(&project, path, source);
+        let files = || fs::read_dir(project.join("ruins")).map_or(0, |entries| entries.count());
+        let cut = |entity: &str, center: [f32; 3]| json!({
+            "do": "cut_region", "entity": entity,
+            "fields": { "shape": "box", "center": center, "size": [0.65, 0.65, 0.65], "jaggedness": 0.0, "removed": "vanish" }
+        });
+        let first = cut("Wall", [1.25, 0.85, 0.0]);
+        let steps = |values| json!({ "scene": path, "steps": values });
+        let accepts = Agent::new(window, &project, PermissionMode::Bypass);
+        let failed = accepts.asks(window, "scene_edit", steps(vec![first.clone(), cut("Other", [40.0, 40.0, 40.0])]), |_| {});
+        assert!(failed.failed && failed.said().contains("scene wasn't changed"), "{}", failed.said());
+        assert_eq!(files(), 0);
+
+        let refuses = Agent::new(window, &project, PermissionMode::Auto);
+        let mut saw_bake = false;
+        let refused = refuses.asks(window, "scene_edit", steps(vec![first.clone()]), |app| {
+            if let Some(question) = app.chat_questions().first() {
+                saw_bake |= files() == 1;
+                app.chat_answers(question.number, question.answers.len() - 1);
+            }
+        });
+        assert!(saw_bake && refused.failed && refused.said().contains("The person said no"), "{}", refused.said());
+        assert_eq!(files(), 0);
+        assert_eq!(fs::read_to_string(project.join(path)).unwrap(), source);
+
+        let written = accepts.asks(window, "scene_edit", steps(vec![first]), |_| {});
+        assert!(!written.failed, "{}", written.said());
+        assert_eq!(files(), 1);
+        assert!(fs::read_to_string(project.join(path)).unwrap().contains("asset: \"ruins/"));
+    });
+}
+
 /// Where this process listens on the network, as the system tells it.
 #[cfg(windows)]
 fn ports() -> Vec<String> {

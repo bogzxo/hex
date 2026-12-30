@@ -374,7 +374,9 @@ impl Viewport3D {
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
         let scattered = || self.scattering.as_ref().map(Scattering::lines);
         let breaking = || self.breaking.as_ref().map(super::breaking::Breaking::lines);
-        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
+        self.growing.as_ref().map(super::growing::Growing::lines)
+            .or_else(|| self.copies.as_ref().map(super::repeat::Copies::lines))
+            .or_else(scattered).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -383,7 +385,9 @@ impl Viewport3D {
     }
 
     pub(super) fn keep_tracks(&mut self, tracks: Tracks) {
-        if let Some(copies) = &mut self.copies {
+        if let Some(growth) = &mut self.growing {
+            growth.tracks = tracks;
+        } else if let Some(copies) = &mut self.copies {
             copies.tracks = tracks;
         } else if let Some(scattering) = &mut self.scattering {
             scattering.tracks = tracks;

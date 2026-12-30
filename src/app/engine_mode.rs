@@ -890,12 +890,14 @@ impl super::HexApp {
 
     /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
     pub(super) fn engine_saves_tick(&mut self) -> bool {
+        let cut_files = self.engine_cut_files_tick();
         let Some(view) = workspace_mut!(self) else {
             return false;
         };
         let has_keyboard = self.window_focused || self.engine_state.windows.has_keyboard;
         view.window_in_front(has_keyboard);
         let (news, busy) = view.saves_tick();
+        let changed = !news.is_empty() || cut_files == Some(0.0);
         for news in news {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
@@ -911,9 +913,32 @@ impl super::HexApp {
                     self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
                 }
             }
+        }
+        if changed {
             engine_ui!(self).request_redraw();
         }
-        busy
+        busy || cut_files.is_some()
+    }
+
+    fn engine_cut_files_tick(&mut self) -> Option<f32> {
+        let (trashing, moved) = workspace_mut!(self).map_or((false, Vec::new()), EngineWorkspaceView::take_cut_trash);
+        if !moved.is_empty() {
+            let panel = self.explorer_panel;
+            let events = self.with_sidebar_ui(|ui| {
+                let panel = ui.get_mut::<crate::workspace::ExplorerPanel>(panel?)?;
+                panel.workspace_mut().record_trashed_files(moved);
+                Some(panel.take_events())
+            }).flatten();
+            if let Some(events) = events {
+                self.workspace_handle_events(events);
+            }
+        }
+        if trashing {
+            return Some(0.1);
+        }
+        let snapshot = workspace!(self).and_then(EngineWorkspaceView::cut_files_check)?;
+        let Some(code) = self.documents_cut_refs(snapshot) else { return Some(0.1) };
+        workspace_mut!(self).and_then(|view| view.follow_unused_cut_files(code))
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.

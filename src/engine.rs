@@ -23,11 +23,13 @@ mod blockout;
 mod block_mesh;
 mod building_art;
 pub(crate) mod breaking;
+pub(crate) mod cutting;
 pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod growth_paint;
 mod hair3d;
 mod grounds3d;
 mod person;
@@ -72,6 +74,7 @@ mod ways;
 mod rig3d;
 pub(crate) mod runtime;
 mod saves;
+mod scene_change;
 mod schema3d;
 mod scene_tree;
 mod sculpt3d;
@@ -496,6 +499,8 @@ struct Regions {
 
 #[derive(Clone)]
 enum Edit {
+    ToolNumber(u8),
+    CutName,
     /// Which values the Inspector or the tab Environment shows.
     Values,
     Component,
@@ -739,6 +744,7 @@ pub(crate) struct EngineWorkspaceView {
     elsewhere: Option<String>,
     /// Documents that a busy disk is still writing.
     saves: saves::Saves,
+    cut_trash: Option<std::sync::mpsc::Receiver<viewport3d::CutTrashResult>>,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
     /// A file was missing or couldn't be read at the last look, so there has to be another one.
@@ -859,6 +865,7 @@ impl EngineWorkspaceView {
             is_behind: false,
             play_document: None,
             saves: saves::Saves::default(),
+            cut_trash: None,
             files_seen: Default::default(),
             files_unsure: false,
             unread: None,
@@ -1053,6 +1060,8 @@ impl EngineWorkspaceView {
         if !models.is_empty() {
             self.models_changed(&models);
         }
+        let growth: Vec<_> = others.iter().filter(|path| growth_paint::is_growth_file(path)).cloned().collect();
+        self.growth_files_changed(&growth);
         let mut parts = of(&[Category::Prefabs, Category::Scenes]);
         // The scene that is open is known already as it was saved.
         parts.retain(|path| self.document.as_ref().is_none_or(|document| document.path != *path));
@@ -1079,8 +1088,23 @@ impl EngineWorkspaceView {
         }
         let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments, Category::Materials, Category::Garments]);
         assets.extend(beside);
+        assets.extend(growth);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
+    }
+
+    /// Paint sidecars are cooked by the 3D library, and open scenes may still hold their last saved snapshot.
+    fn growth_files_changed(&mut self, files: &[PathBuf]) {
+        if files.is_empty() {
+            return;
+        }
+        if let Some(library) = self.library3d.there() {
+            library.growth_files_changed(files);
+        }
+        let docs = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
+        for document in docs.chain(self.open_documents.values_mut()) {
+            document.growth.files_changed(files);
+        }
     }
 
     /// Goes along with files that have another name now: the open documents among them, and those that name them and have
@@ -2161,9 +2185,23 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
+            Edit::CutName => {
+                if let Err(why) = self.type_cut_name(editor.text()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
             Edit::SelectionSet => {
                 if let Err(why) = self.save_selection_set(editor.text()) {
                     editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::ToolNumber(which) => {
+                if let Err(why) = self.type_tool_number(which, editor.text()) {
+                    editor.fault = Some(why.to_owned());
                     self.edit = Some(editor);
                     return;
                 }

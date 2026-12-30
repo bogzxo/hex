@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use glam::{Vec2, Vec3};
 use horizon::components3d::{LightProbeVolume3D, OmniLight3D, PrototypeBlock3D, Shores3D, SpotLight3D};
 use horizon::physics3d::{BodyKind3D, RigidBody3D};
+use horizon::scatter::MAX_PIVOT_SINK;
 
 use super::super::super::viewport3d::measure::{Body, Reached, Thing, Way, held_together, near_pairs};
 use super::area::{Part, Spot};
@@ -146,6 +147,13 @@ impl Known {
         let mut all = Vec::new();
         for body in bodies.iter().filter(|body| is_in(body)) {
             let (thing, (low, high)) = (body.thing, body.thing.span);
+            if let Some((pivot, scale)) = thing.scatter_pivot {
+                // A written position is rounded to millimetres.
+                if let Some(depth) = self.measurer.scatter_depth(pivot).filter(|depth| *depth > MAX_PIVOT_SINK * scale + 0.001) {
+                    all.push(format!("{} at {} stands {} m below the ground at its pivot.", thing.name, xz(pivot), m(depth)));
+                }
+                continue;
+            }
             let at = xz((low + high) * 0.5);
             // A floor or a path is flat and may lie in the ground, so only what is seen of it says something.
             let stands = self.measurer.stands(body).filter(|_| high.y - low.y > 0.3);

@@ -33,7 +33,7 @@ pub(super) fn has_solid(document: &Document, index: usize) -> bool {
 }
 
 /// A name as files have it, `stone_wall` for `Stone Wall`.
-fn file_name(name: &str) -> String {
+pub(super) fn file_name(name: &str) -> String {
     let words = name.split(|sign: char| !sign.is_alphanumeric()).filter(|word| !word.is_empty());
     let name = words.map(str::to_lowercase).collect::<Vec<_>>().join("_");
     if name.is_empty() { "breakable".to_owned() } else { name }

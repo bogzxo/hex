@@ -13,7 +13,7 @@ use horizon_input::Event;
 use horizon_ui::{EventCtx, Paint};
 
 use super::document::{Document, field_value, unquote};
-use super::library3d::Library3D;
+use super::library3d::{Library3D, show_growth};
 use super::presets3d::Presets;
 use super::world3d::DocumentWorld3D;
 
@@ -105,6 +105,7 @@ impl Side3D {
             self.give_looks(document);
         }
         self.library.provide(&mut self.scene.world);
+        show_growth(&mut self.scene.world, frame);
         let marked = Some((chosen, document.revision()));
         if self.marked != marked {
             self.marked = marked;

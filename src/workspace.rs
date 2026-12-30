@@ -1615,25 +1615,44 @@ impl Workspace {
                 is_dir,
             }
         } else {
-            move_to_trash(&full)?
+            Self::trash_in_hex(&full)?
         };
-        Arc::make_mut(&mut self.selected).remove(&path_key(&full));
-        self.expanded_paths.remove(&path_key(&full));
-        if !system {
-            self.undo_stack.push(UndoEntry::Trashed(record.clone()));
-        }
-        self.emit_event(WorkspaceEvent::FileRemoved {
-            path: full.clone(),
-            is_dir: record.is_dir,
-            in_hex: true,
-        });
-        if is_project_or_manifest(&full) {
-            self.detect_projects();
-            self.emit_project_if_manifest(&full);
-        }
-        self.refresh_tree();
-        self.sync_watcher();
+        self.record_trashed_files(std::iter::once(record.clone()));
         Ok(record)
+    }
+
+    /// Puts a file in Hex's reversible trash. This part can run outside the workspace's window.
+    pub(crate) fn trash_in_hex(path: &Path) -> io::Result<TrashRecord> {
+        move_to_trash(path)
+    }
+
+    /// Records files a worker has moved to the trash and refreshes the file tree once.
+    pub(crate) fn record_trashed_files(&mut self, files: impl IntoIterator<Item = TrashRecord>) {
+        let mut changed = false;
+        let mut manifests = Vec::new();
+        for record in files {
+            let full = record.original.clone();
+            Arc::make_mut(&mut self.selected).remove(&path_key(&full));
+            self.expanded_paths.remove(&path_key(&full));
+            self.emit_event(WorkspaceEvent::FileRemoved { path: full.clone(), is_dir: record.is_dir, in_hex: true });
+            if !record.in_system_trash() {
+                self.undo_stack.push(UndoEntry::Trashed(record));
+            }
+            if is_project_or_manifest(&full) {
+                manifests.push(full);
+            }
+            changed = true;
+        }
+        if !manifests.is_empty() {
+            self.detect_projects();
+            for path in manifests {
+                self.emit_project_if_manifest(&path);
+            }
+        }
+        if changed {
+            self.refresh_tree();
+            self.sync_watcher();
+        }
     }
 
     /// Read properties of a file or directory without opening it in an editor.

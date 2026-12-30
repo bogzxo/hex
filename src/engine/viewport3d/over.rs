@@ -55,6 +55,11 @@ const TOOLS: &[ToolbarTool] = &[
         face: |view, _| Face::text(if view.own_axes { "Local" } else { "World" }), shown: |_, view| Some(view.own_axes),
     },
     ToolbarTool {
+        name: "Growth", group: "Tools", hit: Hit::View3D(Chip::Growth),
+        hint: "Grow and paint moss, ivy, lichen or grass on the selected model",
+        face: |_, _| Face::text("Growth"), shown: |editor, view| editor.can_grow().then_some(view.growing.is_some()),
+    },
+    ToolbarTool {
         name: "Ruler", group: "Measure", hit: Hit::View3D(Chip::Ruler), hint: "Ruler: measure between points",
         face: |_, _| Face::icon(Icon::MEASURE), shown: |_, view| Some(view.ruler.active),
     },
@@ -329,6 +334,7 @@ impl EngineWorkspaceView {
             Chip::Detail => Some(view.sliders),
             Chip::Grid => Some(view.grid.is_some()),
             Chip::Axes => Some(view.own_axes),
+            Chip::Growth => self.can_grow().then_some(view.growing.is_some()),
             Chip::Ruler => Some(view.ruler.active),
             Chip::Navigation => Some(view.navigation.shows),
             Chip::NavigationPath => Some(view.navigation.tests_path),
@@ -356,13 +362,22 @@ impl EngineWorkspaceView {
             view.navigation.draw(over, theme);
         }
         over.axes = Some(view.stage.camera.rotation());
-        self.lay_marks(over, sight, &view.sight(), pointer, self.resized_audio_area(view));
+        let cut_open = view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_open);
+        self.lay_marks(over, sight, &view.sight(), pointer, self.resized_audio_area(view), cut_open);
         over.spot = view.carried.as_ref().and_then(|carried| carried.spot);
         // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
         for cut in self.chosen_cuts(view) {
             over.shapes.push(gizmos3d::edges(cut, theme));
         }
-        self.lay_handles(over, theme, view, sight);
+        if let Some(growth) = &view.growing {
+            if let Some(ring) = pointer.and_then(|point| growth.ring(sight.ray(point), theme)) {
+                over.shapes.push(ring);
+            }
+            over.plates.push(Plate::new(PlateCorner::BottomLeft).line(growth.hint()));
+        } else if !cut_open {
+            self.lay_handles(over, theme, view, sight);
+            self.lay_brush(over, theme, view, sight, rows, pointer);
+        }
         if let (Some(document), Some(index)) = (&self.document, self.selected()) {
             for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
             for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
@@ -372,7 +387,6 @@ impl EngineWorkspaceView {
         }
         for shape in view.kit_shapes(theme) { over.shapes.push(shape); }
         over.notices.extend(notice(view));
-        self.lay_brush(over, theme, view, sight, rows, pointer);
         if let (Some(open), Some(document)) = (&view.scattering, &self.document) {
             for shape in open.shapes(theme) {
                 over.shapes.push(shape);
@@ -387,6 +401,7 @@ impl EngineWorkspaceView {
         if let (Some(open), Some(index)) = (&view.breaking, self.selected())
             && let Some(place) = view.scene.id_of(index).and_then(|id| view.scene.world.world_matrix(id))
         {
+            open.lay_region_handles(over, place.into(), sight, theme);
             for shape in open.shapes(place.into(), theme) {
                 over.shapes.push(shape);
             }
