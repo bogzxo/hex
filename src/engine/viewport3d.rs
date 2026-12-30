@@ -17,6 +17,7 @@ pub(super) mod scatter;
 mod scattering;
 pub(super) mod surface;
 mod tool_panel;
+mod tool_lines;
 mod wayside;
 
 pub(super) use saved_views::{SelectionSet, SetMenu, ViewMenu};
@@ -36,7 +37,7 @@ use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
-use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
+use horizon::render3d::{Culled3D, CullingCounts, DebugGeometry3D, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene_view::{CLICK, CameraInput, CameraSight, LOADING, SceneView, join, paint_layer, wake};
 use horizon::scene3d::{Detail3D, HairFault};
@@ -664,6 +665,7 @@ pub(super) struct Viewport3D {
     falling: Option<drop::Falling>,
     ruler: ruler::Ruler,
     navigation: navigation::Navigation,
+    tool_warning: Color,
     range_drag: Option<ranges::Drag>,
     saved_views: saved_views::SavedViews,
     view_save_problem: Option<String>,
@@ -808,6 +810,7 @@ impl Viewport3D {
             falling: None,
             ruler: ruler::Ruler::default(),
             navigation: navigation::Navigation::default(),
+            tool_warning: horizon_ui::Theme::default().warning(),
             range_drag: None,
             saved_views,
             view_save_problem,
@@ -1040,6 +1043,12 @@ impl Viewport3D {
             self.library.provide(&mut self.scene.world);
         }
         self.navigation.present(&mut self.scene.world, game.is_none());
+        let mut guides = DebugGeometry3D::default();
+        if game.is_none() {
+            self.ruler.lines(&mut guides, self.tool_warning);
+            self.navigation.lines(&mut guides, self.tool_warning);
+        }
+        tool_lines::present(&mut self.scene.world, guides);
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -1574,6 +1583,7 @@ impl EngineWorkspaceView {
         };
         view.stage.paint_in(ctx, area);
         view.navigation.set_ink(ctx.theme.info());
+        view.tool_warning = ctx.theme.warning();
         // Nothing of the scene belongs over its loading screen.
         if view.stage.shows_loading(&view.path) {
             return;

@@ -18,7 +18,7 @@ use horizon_ui::overlay::{Form, Plate, PlateCorner, Shape};
 use super::super::document::Document;
 use super::super::library3d::Library3D;
 use super::measure::{Measurer, OnFoot};
-use super::{OverScene, Viewport3D};
+use super::{OverScene, Viewport3D, tool_lines};
 
 const LIFT: Vec3 = Vec3::new(0.0, 0.03, 0.0);
 
@@ -86,7 +86,7 @@ impl Bake {
             if triangles == 0 {
                 return Err("The selected agent has no walkable surface here.".to_owned());
             }
-            let geometry = geometry.prepare(DebugOcclusion3D::Hidden);
+            let geometry = geometry.prepare(DebugOcclusion3D::Dashed);
             Ok(Preview { ground, geometry: Some(geometry), triangles, tiles: tiles.len(), name })
         };
         let _ = reply.send(build());
@@ -203,8 +203,6 @@ impl Navigation {
             }
             let how = match self.route.as_ref() {
                 Some((route, complete)) => {
-                    let places: Vec<_> = route.iter().map(|at| *at + LIFT).collect();
-                    over.shapes.push(Shape::new(Form::Line { places, is_closed: false }).lined(3.0, ink));
                     if !complete && let Some(end) = route.last() {
                         over.shapes.push(Shape::new(Form::Dot { at: *end + LIFT, size: 6.0 }).filled(ink));
                     }
@@ -216,6 +214,12 @@ impl Navigation {
             plate = plate.line(how);
         }
         over.plates.push(plate);
+    }
+
+    pub(super) fn lines(&self, drawing: &mut DebugGeometry3D, color: Color) {
+        if self.shows && self.tests_path && let Some((route, _)) = &self.route {
+            tool_lines::path(drawing, route.iter().map(|at| *at + LIFT), 3.0, color);
+        }
     }
 
     fn poll(&mut self) {
