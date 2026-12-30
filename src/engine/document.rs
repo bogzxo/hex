@@ -2457,6 +2457,11 @@ impl Document {
         })
     }
 
+    pub(super) fn part_name_taken(&self, entity: usize, name: &str) -> bool {
+        self.entities[entity].components.iter().any(|part| part.name == name)
+            || self.entities.iter().any(|node| node.parent == Some(entity) && node.name == name)
+    }
+
     pub(super) fn rename_component(&mut self, entity: usize, at: usize, value: &str) -> Result<(), String> {
         let name = value.trim();
         if name.is_empty() || name.chars().any(char::is_control) {
@@ -2467,8 +2472,8 @@ impl Document {
         if here.name == name {
             return Ok(());
         }
-        if parts.iter().any(|part| part.name == name) {
-            return Err("A component already uses this name.".into());
+        if self.part_name_taken(entity, name) {
+            return Err("A component or child entity already uses this name.".into());
         }
         self.patch(vec![(here.name_range.clone(), entity_label(name))], true)
     }

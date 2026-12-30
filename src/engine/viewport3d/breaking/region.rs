@@ -500,7 +500,7 @@ impl Regions {
             .saved
             .iter()
             .filter(|(name, _)| self.selected.as_ref() != Some(name))
-            .flat_map(|(_, cut)| draw(cut).into_iter().map(|form| Shape::new(form).lined(1.0, theme.accent.with_alpha(0.28))))
+            .flat_map(|(_, cut)| draw(cut).into_iter().map(|form| Shape::new(form).lined(1.0, horizon_ui::look::tool_rows::passive_outline(theme))))
             .collect();
         if self.placed {
             shapes.extend(draw(&self.draft).into_iter().map(|form| Shape::new(form).lined(2.0, theme.accent)));
@@ -566,7 +566,11 @@ impl EngineWorkspaceView {
         let at = document.entities[index].components.iter().position(|part| part.kind == CUT && part.name == selected)
             .ok_or("This cut is no longer available.")?;
         document.rename_component(index, at, name)?;
-        state.selected = Some(name.trim().to_owned());
+        let name = name.trim();
+        if let Some((previous, _)) = state.saved.iter_mut().find(|(known, _)| known == selected) {
+            name.clone_into(previous);
+        }
+        state.selected = Some(name.to_owned());
         Ok(())
     }
 
@@ -578,6 +582,7 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn begin_region(&mut self) {
+        self.end_growth(true);
         self.end_array(true);
         self.end_scatter(true);
         self.end_break(true);
@@ -587,6 +592,7 @@ impl EngineWorkspaceView {
         if self.running || !breaking_allowed(document, index) {
             return;
         }
+        view.discard_growth();
         let of = pipeline::path(document, index);
         let open = view.breaking.get_or_insert_with(|| Breaking::new(of.clone(), Breakable3D::default()));
         if open.of != of {
@@ -652,7 +658,7 @@ impl EngineWorkspaceView {
             }
             Part::Number(which) => {
                 if let Some(value) = state.number(which) {
-                    self.begin_edit(super::super::super::Edit::CutNumber(which), value);
+                    self.begin_edit(super::super::super::Edit::ToolNumber(which), value);
                 }
             }
             Part::Row(SAVED_FIRST, index) => state.select(index),
@@ -941,6 +947,57 @@ mod panel_tests {
     use crate::engine::Hit;
 
     use super::*;
+
+    #[test]
+    fn renaming_a_cut_keeps_the_draft_and_cannot_take_a_child_name() {
+        let source = r#"scene 3d
+entity Wall {
+    PrototypeBlock3D wall { size: (3, 2, 0.3) },
+    Cut3D "Cut 1" { size: (0.5, 0.5, 0.5) },
+    entity "Cut 2" {},
+}
+"#;
+        let mut shown = Shown::new(source);
+        shown.look();
+        shown.view_mut().begin_region();
+        shown.look();
+        shown.view_mut().press_region(Part::Row(SAVED_FIRST, 0));
+        shown.view_mut().type_cut_number(SIZE_X, "1.2").unwrap();
+        assert!(shown.view_mut().type_cut_name("Cut 2").is_err());
+        assert_eq!(shown.view().document.as_ref().unwrap().source, source);
+        shown.view_mut().type_cut_name("Wall corner").unwrap();
+        shown.look();
+        let view = shown.view();
+        let viewport = view.view3d.borrow();
+        let region = &viewport.as_ref().unwrap().breaking.as_ref().unwrap().region;
+        assert_eq!(region.selected.as_deref(), Some("Wall corner"));
+        assert_eq!(region.draft.size.x, 1.2);
+
+        let document = view.document.as_ref().unwrap();
+        assert!(document.source.contains(r#"Cut3D "Wall corner""#));
+        let declared = hidl_compiler::gameplay::Declared::default();
+        let types = std::collections::BTreeMap::new();
+        let surrounds = hidl_compiler::world::Surroundings {
+            declared: &declared, types: &types, entity: &|_| None, missing: &|_| None, names: None,
+        };
+        let read = hidl_syntax::parse(&document.source, hidl_syntax::ParseOptions::default());
+        assert!(read.errors.is_empty(), "{:?}", read.errors);
+        let faults = hidl_compiler::world::check_document(&read.ast, &surrounds);
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+
+    #[test]
+    fn adding_a_cut_skips_the_name_of_a_child_entity() {
+        let source = r#"scene 3d
+entity Wall {
+    PrototypeBlock3D wall {},
+    entity "Cut 1" {},
+}
+"#;
+        let mut document = Document::parse("Wall.scene.hor".into(), source.into()).unwrap();
+        cutting::add(&mut document, 0, &[]).unwrap();
+        assert!(document.source.contains(r#"Cut3D "Cut 2""#));
+    }
 
     #[test]
     fn four_cuts_keep_the_selected_actions_inside_the_viewport() {

@@ -69,8 +69,7 @@ pub(super) fn add(document: &mut Document, index: usize, fields: &[(&str, &str)]
     if !has_solid(document, index) {
         return Err("Choose an entity with its own Mesh3D or PrototypeBlock3D.".to_owned());
     }
-    let parts = &document.entities[index].components;
-    let name = (1usize..).map(|number| format!("Cut {number}")).find(|name| parts.iter().all(|part| part.name != *name))
+    let name = (1usize..).map(|number| format!("Cut {number}")).find(|name| !document.part_name_taken(index, name))
         .expect("a scene uses only finitely many cut names");
     let entries = entries_of(fields.iter().map(|(key, value)| (*key, (*value).to_owned())).collect(), true);
     document.preview_parts(index, &[block_text(&format!("{CUT} {}", quoted(&name)), &entries)])

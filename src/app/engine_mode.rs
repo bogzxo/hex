@@ -897,6 +897,7 @@ impl super::HexApp {
         let has_keyboard = self.window_focused || self.engine_state.windows.has_keyboard;
         view.window_in_front(has_keyboard);
         let (news, busy) = view.saves_tick();
+        let changed = !news.is_empty() || cut_files == Some(0.0);
         for news in news {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
@@ -912,12 +913,14 @@ impl super::HexApp {
                     self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
                 }
             }
+        }
+        if changed {
             engine_ui!(self).request_redraw();
         }
-        busy || cut_files
+        busy || cut_files.is_some()
     }
 
-    fn engine_cut_files_tick(&mut self) -> bool {
+    fn engine_cut_files_tick(&mut self) -> Option<f32> {
         let (trashing, moved) = workspace_mut!(self).map_or((false, Vec::new()), EngineWorkspaceView::take_cut_trash);
         if !moved.is_empty() {
             let panel = self.explorer_panel;
@@ -931,17 +934,11 @@ impl super::HexApp {
             }
         }
         if trashing {
-            return true;
+            return Some(0.1);
         }
-        let Some(snapshot) = workspace!(self).and_then(EngineWorkspaceView::cut_files_check) else {
-            return false;
-        };
-        let Some(code) = self.documents_cut_refs(snapshot) else { return true };
-        let wait = workspace_mut!(self).and_then(|view| view.follow_unused_cut_files(code));
-        if wait == Some(0.0) {
-            engine_ui!(self).request_redraw();
-        }
-        wait.is_some()
+        let snapshot = workspace!(self).and_then(EngineWorkspaceView::cut_files_check)?;
+        let Some(code) = self.documents_cut_refs(snapshot) else { return Some(0.1) };
+        workspace_mut!(self).and_then(|view| view.follow_unused_cut_files(code))
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.

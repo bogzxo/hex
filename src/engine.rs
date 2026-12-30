@@ -499,7 +499,7 @@ struct Regions {
 
 #[derive(Clone)]
 enum Edit {
-    CutNumber(u8),
+    ToolNumber(u8),
     CutName,
     /// Which values the Inspector or the tab Environment shows.
     Values,
@@ -2178,8 +2178,8 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
-            Edit::CutNumber(which) => {
-                if let Err(why) = self.type_cut_number(which, editor.text()) {
+            Edit::ToolNumber(which) => {
+                if let Err(why) = self.type_tool_number(which, editor.text()) {
                     editor.fault = Some(why.to_owned());
                     self.edit = Some(editor);
                     return;

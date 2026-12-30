@@ -1699,14 +1699,7 @@ impl EngineWorkspaceView {
             paint_sliders(ctx, panel, &sliders, hits, Chip::Slide);
         }
         if let Some(hint) = view.breaking.as_ref().and_then(breaking::Breaking::region_hint) {
-            let room = (area.width - 24.0).max(0.0);
-            let label = parts::fit(ctx.font, hint, text::SMALL, room - 16.0);
-            let width = (ctx.font.measure(&label, text::SMALL).x + 16.0).min(room);
-            if width > 16.0 {
-                let foot = Rect::new(area.center().x - width * 0.5, area.bottom() - 36.0, width, 26.0);
-                parts::plate(ctx.canvas, ctx.theme, foot);
-                parts::word(ctx.canvas, ctx.font, foot.expand(-8.0), &label, text::SMALL, ctx.theme.ink());
-            }
+            horizon_ui::look::tool_rows::viewport_hint(ctx, area, hint);
         }
         view.panels.clear();
         view.panels.extend(hits[first..].iter().filter(|region| region.hit == Hit::View3D(Chip::Panel)).map(|region| region.area));

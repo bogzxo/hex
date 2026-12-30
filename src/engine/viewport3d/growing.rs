@@ -34,13 +34,13 @@ const DAMP: u8 = 109;
 const SEED: u8 = 110;
 const CLEAR: u8 = 111;
 const GROW: u8 = 112;
+const RESEED: u8 = 113;
 const RADIUS: (f32, f32) = (0.05, 4.0);
 const HIGHEST: f32 = 20.0;
-const SEEDS: (f32, f32) = (1.0, 1000.0);
 const NAMES: &[&str] = &["Moss", "Ivy", "Lichen", "Grass"];
 const KINDS: [&str; 4] = ["moss", "ivy", "lichen", "grass"];
-const COLORS: [&str; 4] = ["0x607049", "0x4c6135", "0xa6a072", "0x77884c"];
-const MODES: [Mode; 4] = [Mode::Add, Mode::Remove, Mode::Smooth, Mode::Restore];
+const COLORS: [u32; 4] = [0x607049, 0x4c6135, 0xa6a072, 0x77884c];
+const MODES: [Mode; 3] = [Mode::Add, Mode::Remove, Mode::Smooth];
 
 #[derive(Clone, Copy, PartialEq)]
 struct Recipe {
@@ -163,22 +163,25 @@ impl Growing {
     }
 
     pub(super) fn lines(&self) -> Vec<Line> {
-        let mut lines = vec![Line::Title("Growth"), Line::Pick(KIND, NAMES, self.preset().unwrap_or(NAMES.len()), "Choose the kind of growth")];
+        let cards = Line::Swatches(KIND, NAMES, &COLORS, self.preset().unwrap_or(NAMES.len()), "Choose the kind of growth");
+        let mut lines = vec![Line::Title("Growth"), cards];
         let own = self.coats.iter().enumerate().filter(|(_, coat)| !KINDS.contains(&coat.name.as_str())).map(|(index, coat)| {
             Line::Choice(COAT, index, coat.name.clone(), coat.name == self.selected, "Paint this existing Growth3D")
         });
         lines.extend(own);
         lines.extend([
-            Line::Pick(MODE, &["Paint", "Erase", "Smooth", "Restore"], MODES.iter().position(|mode| *mode == self.brush.mode).unwrap_or(0), "Choose what the brush does"),
-            Line::Slide(SIZE, format!("Size  {:.2} m", self.brush.radius * 2.0), share_of(RADIUS, self.brush.radius), "Change the brush size"),
-            Line::Slide(STRENGTH, format!("Strength  {:.0}%", self.brush.strength * 100.0), self.brush.strength, "Change the strength of a stroke"),
+            Line::Pick(MODE, &["Paint", "Erase", "Smooth"], MODES.iter().position(|mode| *mode == self.brush.mode).unwrap_or(0), "Choose what the brush does"),
+            Line::Number(SIZE, "Size", format!("{:.2} m", self.brush.radius * 2.0), share_of(RADIUS, self.brush.radius), "Change the brush size"),
+            ratio(STRENGTH, "Strength", self.brush.strength, "Change the strength of a stroke"),
+            Line::Section("Grow on Whole Model"),
             ratio(AMOUNT, "Amount", self.recipe.amount, "How much grows by itself"),
-            Line::Slide(HEIGHT, if self.recipe.height == 0.0 { "Up To  no limit".into() } else { format!("Up To  {:.1} m", self.recipe.height) }, (self.recipe.height / HIGHEST).clamp(0.0, 1.0), "How high it grows above the foot of the model"),
+            Line::Number(HEIGHT, "Up To", if self.recipe.height == 0.0 { "No limit".into() } else { format!("{:.1} m", self.recipe.height) },
+                (self.recipe.height / HIGHEST).clamp(0.0, 1.0), "How high it grows above the foot of the model"),
             ratio(JOINTS, "In Joints", self.recipe.joints, "How much growth fills joints first"),
             ratio(TOP, "Top Faces", self.recipe.top, "How much more grows on surfaces that face up"),
             ratio(DAMP, "Damp Side", self.recipe.damp, "How much less grows on the sunny side"),
-            Line::Slide(SEED, format!("Seed  {}", self.recipe.seed), share_of(SEEDS, self.recipe.seed as f32), "Change where the patches grow"),
-            Line::Buttons(vec![(CLEAR, "Clear Paint".into(), "Take away the strokes of this kind"), (GROW, "Grow".into(), "Apply the recipe to the whole surface")]),
+            Line::NumberAction { which: SEED, name: "Seed", value: self.recipe.seed.to_string(), action: RESEED, label: "Reseed" },
+            Line::Footer(vec![(CLEAR, "Clear Paint".into(), "Take away the strokes of this kind"), (GROW, "Grow".into(), "Apply the recipe to the whole surface")], Some(GROW)),
         ]);
         lines
     }
@@ -189,7 +192,7 @@ impl Growing {
         }
         let (point, facing) = self.touch(ray)?;
         let at = self.place.transform_point3(point);
-        let facing = Vec3::from(self.place.matrix3.inverse().transpose() * glam::Vec3A::from(facing)).normalize_or_zero();
+        let facing = Vec3::from(self.place.matrix3.inverse().transpose() * glam::Vec3A::from(facing)).normalize_or(Vec3::Y);
         let (u, v) = facing.any_orthonormal_pair();
         let places = (0..32).map(|i| {
             let (sin, cos) = (i as f32 * std::f32::consts::TAU / 32.0).sin_cos();
@@ -216,8 +219,8 @@ impl Growing {
     }
 }
 
-fn ratio(id: u8, name: &str, share: f32, tip: &'static str) -> Line {
-    Line::Slide(id, format!("{name}  {:.0}%", share * 100.0), share, tip)
+fn ratio(id: u8, name: &'static str, share: f32, tip: &'static str) -> Line {
+    Line::Number(id, name, format!("{:.0}%", share * 100.0), share, tip)
 }
 
 struct Stroke {
@@ -333,9 +336,32 @@ impl EngineWorkspaceView {
             JOINTS => open.recipe.joints = share,
             TOP => open.recipe.top = share,
             DAMP => open.recipe.damp = share,
-            SEED => open.recipe.seed = grown(SEEDS, share).round() as u32,
             _ => {}
         }
+    }
+
+    pub(in crate::engine) fn type_tool_number(&mut self, id: u8, text: &str) -> Result<(), &'static str> {
+        let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.growing.as_mut()) else {
+            return self.type_cut_number(id, text);
+        };
+        if id == SEED {
+            open.recipe.seed = text.trim().parse().map_err(|_| "Enter a whole seed number.")?;
+            return Ok(());
+        }
+        let number = text.trim().trim_end_matches(['m', '%']).trim().parse::<f32>().ok()
+            .filter(|value| value.is_finite()).ok_or("Enter a number.")?;
+        let share = (number * 0.01).clamp(0.0, 1.0);
+        match id {
+            SIZE => open.brush.radius = (number * 0.5).clamp(RADIUS.0, RADIUS.1),
+            STRENGTH => open.brush.strength = share,
+            AMOUNT => open.recipe.amount = share,
+            HEIGHT => open.recipe.height = number.clamp(0.0, HIGHEST),
+            JOINTS => open.recipe.joints = share,
+            TOP => open.recipe.top = share,
+            DAMP => open.recipe.damp = share,
+            _ => return Err("This field is no longer available."),
+        }
+        Ok(())
     }
 
     pub(super) fn press_growth(&mut self, part: Part) {
@@ -348,6 +374,21 @@ impl EngineWorkspaceView {
                     Part::Pick(KIND, kind) if let Some(name) = KINDS.get(kind as usize) => open.select((*name).into()),
                     Part::Row(COAT, index) if let Some(coat) = open.coats.get(index) => open.select(coat.name.clone()),
                     Part::Pick(MODE, mode) if let Some(&mode) = MODES.get(mode as usize) => open.brush.mode = mode,
+                    Part::Press(RESEED) => open.recipe.seed = open.recipe.seed.wrapping_add(1),
+                    Part::Number(id) => {
+                        let value = match id {
+                            SIZE => format!("{:.2}", open.brush.radius * 2.0),
+                            STRENGTH => format!("{:.0}", open.brush.strength * 100.0),
+                            AMOUNT => format!("{:.0}", open.recipe.amount * 100.0),
+                            HEIGHT => format!("{:.1}", open.recipe.height),
+                            JOINTS => format!("{:.0}", open.recipe.joints * 100.0),
+                            TOP => format!("{:.0}", open.recipe.top * 100.0),
+                            DAMP => format!("{:.0}", open.recipe.damp * 100.0),
+                            SEED => open.recipe.seed.to_string(),
+                            _ => return,
+                        };
+                        self.begin_edit(super::super::Edit::ToolNumber(id), value);
+                    }
                     _ => {}
                 }
                 return;
@@ -376,16 +417,14 @@ impl EngineWorkspaceView {
         let kind = open.preset().ok_or("Choose a kind of growth.")?;
         let name = KINDS[kind];
         let root = &view.library.root;
-        let child_use = document.entities.iter().any(|node| node.parent == Some(index) && node.name == name);
-        let component_use = document.entities[index].components.iter().any(|component| component.name == name);
-        if child_use || component_use {
+        if document.part_name_taken(index, name) {
             return Err(format!("There is already a part named {name} on this model."));
         }
 
         let file = format!("growth/materials/{name}.material.hor");
         let surface = if kind == 2 { "stone" } else { "grass" };
         let color = COLORS[kind];
-        let text = format!("material {name} {{ base_color: {color}, roughness: 0.97, surface: {surface} }}\n");
+        let text = format!("material {name} {{ base_color: 0x{color:06x}, roughness: 0.97, surface: {surface} }}\n");
         let path = Path::new(&file);
         if !project_file(root, path)?.exists() {
             save_project_file(root, path, text.as_bytes(), |old| old.is_none())?;
