@@ -39,18 +39,15 @@ impl SampleProject {
     /// What somebody reads who opens it without its module.
     #[must_use]
     pub fn missing(&self) -> String {
-        if self.is_large && !cfg!(windows) {
-            return format!("{} is only available in Hex for Windows.", self.module);
-        }
         format!("Module not installed: {}. Install it from Help > Modules and Updates.", self.module)
     }
 }
 
 /// The module with the three games.
 const GAMES: &str = "Sample Games";
-/// The module with the landscape. The packages for Linux and macOS don't have it.
+/// The module with the landscape.
 const FOREST: &str = "Forest Sample";
-/// The module with the street that breaks. It is for Windows only as well.
+/// The module with the street that breaks.
 const BISTRO: &str = "Bistro Sample";
 
 pub const SAMPLES: [SampleProject; 5] = [
