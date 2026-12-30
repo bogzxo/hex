@@ -1697,10 +1697,11 @@ impl EngineWorkspaceView {
         } else {
             self.document.as_ref()
         };
+        let pending = self.shape_saving_path();
         current
             .into_iter()
             .chain(self.open_documents.values())
-            .filter(|document| document.dirty())
+            .filter(|document| document.dirty() || pending.as_ref() == Some(&document.path))
             .map(|document| &document.path)
             .chain(&self.editors.unsaved())
             .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
