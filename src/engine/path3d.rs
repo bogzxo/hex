@@ -2,7 +2,7 @@
 //! has a width. They are out with the tool that pulls the faces of blocks.
 
 use glam::{Affine3, Vec2, Vec3};
-use horizon::nature::{Cut, Line, Path3D};
+use horizon::nature::{Cut, Line, Path3D, PathCorners3D};
 use horizon::physics3d::{Filter, Physics3D};
 use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
@@ -144,8 +144,10 @@ impl Path {
         };
         let width = value("width").and_then(document::number).unwrap_or(usual.width);
         let closed = value("closed").is_some_and(|text| text.trim() == "true");
+        let is_sharp = value("corners").is_some_and(|text| text.trim() == "sharp");
+        let corners = if is_sharp { PathCorners3D::Sharp } else { PathCorners3D::Smooth };
         let wide = node.components.iter().any(|component| WIDE.contains(&&*component.kind));
-        Some(Self { component, place: document.world3(index).into(), path: Path3D { points, widths, width, closed }, wide })
+        Some(Self { component, place: document.world3(index).into(), path: Path3D { points, widths, width, closed, corners }, wide })
     }
 
     pub fn width(&self) -> f32 {
@@ -234,7 +236,7 @@ impl Path {
         let grips = self.grips(&self.line()?);
         let from = grips.iter().find(|(other, _)| *other == held)?.1;
         let mut after = self.clone();
-        let Path3D { points, widths, width, closed } = &mut after.path;
+        let Path3D { points, widths, width, closed, .. } = &mut after.path;
         let (Held::Point(number) | Held::Between(number)) = held else {
             let Held::Side(number, _) = held else { return None };
             let cut = self.stations(&self.line()?).into_iter().find(|(other, _)| *other == number)?.1;
