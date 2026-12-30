@@ -21,7 +21,7 @@ use horizon_input::{Key, Modifiers};
 use horizon_ui::overlay::Clicks;
 
 use super::clips::{rig_of_text, rig_text};
-use super::file_editor::{ProjectSave, ProjectQueue, project_file, same_project_text, save_confirmed_project_copy, save_project_file};
+use super::file_editor::{ProjectSave, ProjectQueue, remove_project_file, same_project_text, save_confirmed_project_copy, save_project_file};
 pub(super) use wearer::{Swap, Wearer};
 
 mod bones;
@@ -178,12 +178,12 @@ pub(super) struct RigEditor {
 #[derive(Clone, PartialEq)]
 enum RigSave {
     File { rig: RigFile, text: Option<String>, confirmed: Option<Option<String>> },
-    Copy { rig: RigFile, target: PathBuf, text: String },
+    Copy { rig: RigFile, target: PathBuf, text: String, keep_source: bool },
 }
 
 enum RigSaveResult {
     File { rig: RigFile, text: Option<String>, result: Result<ProjectSave, String> },
-    Copy { rig: RigFile, target: PathBuf, result: Result<(), String> },
+    Copy { rig: RigFile, target: PathBuf, keep_source: bool, result: Result<(), String> },
 }
 
 fn write_rig(
@@ -195,20 +195,7 @@ fn write_rig(
     if let Some(text) = text {
         return save_project_file(root, relative, text.as_bytes(), accepts);
     }
-    let target = project_file(root, relative)?;
-    let file = relative.display();
-    let on_disk = match std::fs::read(&target) {
-        Ok(bytes) => Some(bytes),
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
-        Err(why) => return Err(format!("Can't read {file}: {why}")),
-    };
-    if !accepts(on_disk.as_deref()) {
-        return Ok(ProjectSave::Changed(on_disk));
-    }
-    match std::fs::remove_file(&target) {
-        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(format!("Can't delete {file}: {why}")),
-        _ => Ok(ProjectSave::Written),
-    }
+    remove_project_file(root, relative, accepts)
 }
 
 /// The name of a humanoid bone as a heading.
@@ -740,7 +727,7 @@ impl RigEditor {
         let Some(edit) = &self.edit else { return Ok(()) };
         let rig = edit.file().clone();
         let text = rig.write()?;
-        self.writes.push(RigSave::Copy { rig, target: target.to_owned(), text });
+        self.writes.push(RigSave::Copy { rig, target: target.to_owned(), text, keep_source: false });
         self.start_save()
     }
 
@@ -756,9 +743,9 @@ impl RigEditor {
                 });
                 RigSaveResult::File { rig, text, result }
             }
-            RigSave::Copy { rig, target, text } => {
+            RigSave::Copy { rig, target, text, keep_source } => {
                 let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
-                RigSaveResult::Copy { rig, target, result }
+                RigSaveResult::Copy { rig, target, keep_source, result }
             }
         })
     }
@@ -770,9 +757,9 @@ impl RigEditor {
         while let Some(answer) = self.writes.finish(until) {
             let done = answer.and_then(|answer| match answer {
                 RigSaveResult::File { rig, text, result } => self.finish_write(rig, text, result?),
-                RigSaveResult::Copy { rig, target, result } => {
+                RigSaveResult::Copy { rig, target, keep_source, result } => {
                     result?;
-                    if self.edit.as_ref().is_some_and(|edit| edit.file() == &rig) {
+                    if !keep_source && self.edit.as_ref().is_some_and(|edit| edit.file() == &rig) {
                         self.take_other()?;
                     }
                     Ok(vec![target])
@@ -781,8 +768,13 @@ impl RigEditor {
             let succeeded = matches!(&done, Ok(files) if !files.is_empty());
             results.push(done);
             if !succeeded {
-                self.writes.discard_waiting();
-                break;
+                self.writes.keep_waiting(|save| match save {
+                    RigSave::Copy { keep_source, .. } => {
+                        *keep_source = true;
+                        true
+                    }
+                    RigSave::File { .. } => false,
+                });
             }
             if let Err(why) = self.start_save() {
                 self.writes.discard_waiting();

@@ -441,6 +441,23 @@ fn the_rig_saves_the_latest_queued_version_and_keeps_later_edits() {
 }
 
 #[test]
+fn a_queued_rig_copy_is_written_when_the_original_conflicts() {
+    let folder = Folder::new("rig-copy-clash");
+    let mut editor = changed_editor(&folder, &person(&[("LeftForeArm", "Lever")]));
+    std::fs::write(folder.file(), THEIRS).unwrap();
+    let copy = folder.0.join("models/Copy.rig.hor");
+    let disk = EngineWorkspaceView::hold_project_writer();
+    editor.save_in_background(false).unwrap();
+    editor.save_copy_in_background(&copy).unwrap();
+    drop(disk);
+    assert_eq!(editor.finished_saves(None), [Ok(vec![]), Ok(vec![copy.clone()])]);
+    assert!(editor.asks() && !editor.asks());
+    assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), THEIRS);
+    assert_eq!(RigFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap().bones.len(), 1);
+    assert!(editor.is_changed());
+}
+
+#[test]
 fn closing_a_rig_tab_waits_for_a_save_queued_after_undo() {
     let folder = Folder::new("close-queued");
     let mut view = EngineWorkspaceView::new();
@@ -961,6 +978,7 @@ fn paint(area: Rect, draw: impl FnOnce(&mut Paint<'_>)) {
 /// The tab as Hex has it, until the model stands there and somebody walks in the corner.
 fn tab(folder: &Folder) -> (RigTab, Frame) {
     let mut tab = RigTab::new(Library3D::new(&folder.0), &folder.0.join(MODEL)).unwrap();
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
     let until = Instant::now() + Duration::from_secs(50);
     while frame.world3d.as_ref().is_none_or(|shown| shown.views.len() < 2) {
@@ -1019,8 +1037,10 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let save = tab.desk.button(Want::Save);
-    send(&mut tab, InputEvent::MouseMotion(save), save);
-    assert_eq!(tab.tooltip_at(WINDOW, save).as_deref(), Some("No changes"));
+    let over = horizon_input::Pointer::mouse(horizon_input::Phase::Move, save, MouseButton::Left);
+    send(&mut tab, InputEvent::Pointer(over), save);
+    let tooltip = tab.tooltip_at(WINDOW, save).expect("Save explains why it is disabled");
+    assert_eq!(horizon_ui::tip::Said::of(&tooltip).why, "No changes");
     send(&mut tab, InputEvent::MouseMotion(view.center()), view.center());
     assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
@@ -1107,6 +1127,58 @@ fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
 }
 
 #[test]
+fn the_first_outfit_frame_presents_the_controls_before_recording_a_new_viewport() {
+    let folder = Folder::new("first-outfit-frame");
+    let (mut tab, _) = tab(&folder);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_none());
+    assert!(tab.room(WINDOW).cards.width > 0.0 && tab.desk.button(Want::Save).x > 0.0);
+    go_on(&mut tab);
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some());
+
+    tab.turn_to(&mut event_ctx(), Page::Rig);
+    go_on(&mut tab);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some(), "returning to Outfit keeps its viewport from the first frame");
+}
+
+#[test]
+fn opening_hair_before_outfit_draws_does_not_defer_the_next_outfit_frame() {
+    let folder = Folder::new("first-outfit-interrupted");
+    let (mut tab, _) = tab(&folder);
+    let mut ctx = event_ctx();
+    tab.turn_to(&mut ctx, Page::Outfit);
+    tab.turn_to(&mut ctx, Page::Hair);
+    tab.turn_to(&mut ctx, Page::Outfit);
+    go_on(&mut tab);
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some());
+}
+
+#[test]
+fn the_character_controls_are_centered_in_their_bars() {
+    let folder = Folder::new("centered-bars");
+    let (mut tab, _) = tab(&folder);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let room = tab.room(WINDOW);
+    for (button, bar) in [(Want::Save, room.bar), (Want::Play, room.motion)] {
+        let difference = tab.desk.button(button).y - bar.center().y;
+        assert!(difference.abs() <= 1.0, "{button:?} is {difference:.1} px from the center");
+    }
+}
+
+#[test]
 fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     let folder = Folder::new("outfit");
     let coat = "let garment = {\n  slot: \"outer\",\n  model: \"models/coat.glb\",\n};\n";
@@ -1122,6 +1194,7 @@ fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
         paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     };
     let press = |tab: &mut RigTab, at: Vec2| {
+        send(tab, InputEvent::MouseMotion(at), at);
         for down in [true, false] {
             send(tab, InputEvent::mouse(MouseButton::Left, down, at), at);
         }
@@ -1131,7 +1204,7 @@ fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     press(&mut tab, to_page);
     show(&mut tab);
     assert_eq!(tab.page, Page::Outfit);
-    let worn = |tab: &RigTab| tab.world.query::<Garment3D>().count();
+    let worn = |tab: &RigTab| tab.world.iter().map(|(_, entity)| entity.enabled_components::<Garment3D>().count()).sum::<usize>();
     assert_eq!(worn(&tab), 0);
 
     // The second press right after the first puts it on. Its card is below the search and the slots.

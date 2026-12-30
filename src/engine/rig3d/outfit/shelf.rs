@@ -23,7 +23,7 @@ pub(super) struct Stand {
 
 /// The thumbnails are only asked for when a card comes into sight, so three hundred garments cost as much as twenty.
 pub(super) struct Shelf {
-    pub stands: Vec<Stand>,
+    pub stands: Rc<[Stand]>,
     pub shots: Option<Rc<Shots>>,
     pub materials: Arc<Materials3D>,
 }

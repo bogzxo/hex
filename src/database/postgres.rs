@@ -27,6 +27,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::address::{Secret, Server, Tls};
 use super::connection::{About, Field, Page, Table, Trouble, capital, shown};
+use super::guards::{Guard, holds};
 use super::statements::{Dialect, Kind, calls_unknown, changes_rows, is_transfer, kind};
 use crate::words::size_of;
 
@@ -109,7 +110,7 @@ impl Postgres {
                 }
             }));
             // In the other way of reading texts a backslash could end one, and Hex would see other statements than the server.
-            let reads = if allows_changes { "" } else { "; SET default_transaction_read_only = on" };
+            let reads = if allows_changes || !holds(Guard::ServerSetting) { "" } else { "; SET default_transaction_read_only = on" };
             client.batch_execute(&format!("SET standard_conforming_strings = on{reads}")).await?;
             let about = about(&client).await?;
             Ok::<_, Left>((client, about))
@@ -250,10 +251,11 @@ impl Postgres {
     pub fn rows(&mut self, sql: &str, from: usize, most: usize) -> Result<Page, Trouble> {
         let kind = kind(sql, Dialect::Postgres);
         if !self.allows_changes {
-            if kind == Kind::Other {
+            if kind == Kind::Other && holds(Guard::ServerStatements) {
                 return Err(Trouble { says: "This connection only reads.".to_owned(), wants_changes: true, ..Trouble::default() });
             }
-            return self.wait(|client| alone(client, "BEGIN READ ONLY", sql, kind, from, most));
+            let begin = if holds(Guard::ServerReads) { "BEGIN READ ONLY" } else { "BEGIN" };
+            return self.wait(|client| alone(client, begin, sql, kind, from, most));
         }
         if is_transfer(sql) {
             return Err(Trouble { says: "COPY from STDIN or to STDOUT needs psql.".to_owned(), ..Trouble::default() });
@@ -305,11 +307,13 @@ async fn alone(client: &Client, begin: &str, sql: &str, kind: Kind, from: usize,
     client.batch_execute(begin).await?;
     let read = async {
         // From the first row that it reads on, a transaction can't be told any more to write.
-        client.batch_execute("SELECT 1").await?;
+        if holds(Guard::ServerFirstRead) {
+            client.batch_execute("SELECT 1").await?;
+        }
         if kind == Kind::Query { paged(client, sql, from, most).await } else { told(client, sql, from, most).await }
     };
     let read = read.await;
-    let ended = client.batch_execute("ROLLBACK").await;
+    let ended = client.batch_execute(if holds(Guard::ServerRollback) { "ROLLBACK" } else { "COMMIT" }).await;
     let page = read?;
     ended?;
     Ok(page)
@@ -430,9 +434,9 @@ fn trouble(wrong: &Error, sql: Option<&str>) -> Trouble {
 fn tls(tls: Tls) -> Result<MakeRustlsConnect, rustls::Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier: Arc<dyn ServerCertVerifier> = match tls {
-        Tls::Checked => Arc::new(Verifier::new(Arc::clone(&provider))?),
+        Tls::Checked if holds(Guard::Certificate) => Arc::new(Verifier::new(Arc::clone(&provider))?),
         // Without encryption nobody shows a certificate.
-        Tls::Unchecked | Tls::Off => Arc::new(Anybody(Arc::clone(&provider))),
+        Tls::Checked | Tls::Unchecked | Tls::Off => Arc::new(Anybody(Arc::clone(&provider))),
     };
     let config = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?;
     Ok(MakeRustlsConnect::new(config.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth()))
@@ -461,7 +465,7 @@ impl ServerCertVerifier for Anybody {
 }
 
 /// Against a server of one's own, which has nothing that is needed: `HEX_TEST_POSTGRES` is the address of its first user with the
-/// password. Without it these tests say so and end.
+/// password. Without it these tests say so and end. The certificate is only looked at if that server also answers encrypted.
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -491,6 +495,8 @@ mod tests {
     /// A schema of its own for each test, as they run at the same time.
     fn schema(name: &str) -> Option<Postgres> {
         let mut server = opened(true)?;
+        // Another program of these tests may be at the same tables. It lets go of them with its connection.
+        run(&mut server, &format!("SELECT pg_advisory_lock(hashtext('{name}'))"));
         run(&mut server, &format!("DROP SCHEMA IF EXISTS {name} CASCADE"));
         run(&mut server, &format!("CREATE SCHEMA {name}"));
         run(&mut server, &format!("CREATE TABLE {name}.items (id int PRIMARY KEY, name text, photo bytea, price numeric(10, 2))"));
@@ -518,7 +524,7 @@ mod tests {
         assert_eq!((items.quoted().as_str(), items.key.as_slice()), ("\"hex_pages\".\"items\"", ["id".to_owned()].as_slice()));
         assert_eq!(items.query(None), "SELECT * FROM \"hex_pages\".\"items\" ORDER BY \"id\"");
         let fields: Vec<String> = reads.fields().expect("columns").iter().filter(|field| field.schema == "hex_pages").map(|field| format!("{} {}", field.name, field.about())).collect();
-        assert_eq!(fields, ["id integer, primary key", "name text", "photo bytea", "price numeric"]);
+        assert_eq!(fields, ["id integer, primary key", "name text", "photo bytea", "price numeric(10,2)"]);
         assert!(reads.about().program.starts_with("PostgreSQL 1") && reads.about().is_mighty);
         run(&mut server, "DROP SCHEMA hex_pages CASCADE");
     }
@@ -527,6 +533,7 @@ mod tests {
     #[test]
     fn nothing_makes_a_reading_connection_write() {
         let Some(mut server) = schema("hex_reads") else { return };
+        run(&mut server, "SELECT lo_unlink(oid) FROM pg_largeobject_metadata WHERE oid = 424242");
         run(&mut server, "CREATE SEQUENCE hex_reads.ids");
         run(&mut server, "CREATE FUNCTION hex_reads.gone() RETURNS int LANGUAGE sql AS 'DELETE FROM hex_reads.items; SELECT 1'");
         run(
@@ -562,7 +569,10 @@ mod tests {
         // A large object is one that a transaction that only reads can make in older versions. It goes with the transaction.
         run(&mut reads, "SELECT lo_create(424242)");
         assert_eq!(run(&mut reads, "SELECT count(*) FROM pg_largeobject_metadata WHERE oid = 424242").rows[0][0], "0");
+        let told = reads.wait(|client| alone(client, "BEGIN READ ONLY", "SET TRANSACTION READ WRITE", Kind::Tells, 0, 1));
+        assert!(told.is_err(), "a statement can't make it a transaction that writes");
         // The transaction itself is the lock, and not the setting of the session.
+        assert_eq!(run(&mut reads, "SHOW default_transaction_read_only").rows, [["on"]]);
         reads.wait(async |client| Ok(client.batch_execute("SET default_transaction_read_only = off").await?)).expect("a setting");
         assert!(reads.rows("SELECT hex_reads.gone()", 0, 500).expect_err("a refusal").wants_changes);
         assert_eq!(reads.count("hex_reads.items").expect("a number"), 1200);
@@ -616,11 +626,15 @@ mod tests {
 
     #[test]
     fn a_refusal_says_what_can_be_done() {
-        let Some((server, _)) = boss() else { return };
+        let Some((server, password)) = boss() else { return };
         let refused = |server: &Server, password: Option<Secret>| Postgres::open(server, password.as_ref(), false, || false).err().and_then(|wrong| wrong.refused);
         assert_eq!(refused(&server, None), Some(Refused::Password));
         assert_eq!(refused(&server, Secret::new("wrong")), Some(Refused::Password));
-        assert_eq!(refused(&Server { tls: Tls::Checked, ..server.clone() }, Secret::new("wrong")).is_some(), true);
+        let checked = refused(&Server { tls: Tls::Checked, ..server.clone() }, password.clone());
+        assert!(matches!(checked, Some(Refused::Certificate | Refused::Encryption)), "{checked:?}");
+        if checked == Some(Refused::Certificate) {
+            assert_eq!(refused(&Server { tls: Tls::Unchecked, ..server.clone() }, password), None);
+        }
         assert_eq!(refused(&Server { port: 9, ..server }, None), None);
     }
 }

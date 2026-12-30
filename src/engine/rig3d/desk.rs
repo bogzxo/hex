@@ -458,6 +458,13 @@ fn put<T: PartialEq>(there: &mut T, new: T) -> bool {
     is_new
 }
 
+/// The controls of a strip use their own height. Center the first row in the room allotted to it.
+fn place_strip(pane: &mut UiPane<View<Shown>>, area: Rect, parts: &[&'static str]) {
+    let at = parts.iter().find_map(|part| pane.get().button_place(area, part, 0));
+    let down = at.map_or(0.0, |button| (area.center().y - button.center().y).round().max(0.0));
+    pane.place(Rect { y: area.y + down, height: (area.height - down).max(0.0), ..area });
+}
+
 impl Desk {
     pub fn set_save_shortcut(&mut self, keys: &str) {
         let mut state = self.state.borrow_mut();
@@ -488,8 +495,10 @@ impl Desk {
 
     pub fn place(&mut self, room: Room) {
         // The lines that part them from the rest are beside them.
-        self.bar.place(Rect { height: (room.bar.height - line::THIN).max(0.0), ..room.bar });
-        self.motion.place(Rect { y: room.motion.y + line::THIN, height: (room.motion.height - line::THIN).max(0.0), ..room.motion });
+        let bar = Rect { height: (room.bar.height - line::THIN).max(0.0), ..room.bar };
+        let motion = Rect { y: room.motion.y + line::THIN, height: (room.motion.height - line::THIN).max(0.0), ..room.motion };
+        place_strip(&mut self.bar, bar, &[TOOLS]);
+        place_strip(&mut self.motion, motion, &[PLAYS, AROUND]);
         self.motion.show(room.motion.height > 0.0);
         let view = room.view;
         let most = (view.width - AWAY * 2.0).max(0.0);

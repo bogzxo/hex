@@ -21,6 +21,20 @@ Switch workspaces from the top bar; all four share the active project:
 
 Saving a script in **Code** hot-reloads the running game in **Engine**. On compile errors, the previous script keeps running and diagnostics appear in **Problems**. In **Code**, **Preview** at the right of the tab bar opens a side-by-side 2D/3D scene preview (off by default, remembered per project).
 
+### 3D scene tools
+
+- Use **Arrange** in the Inspector to replace selected objects, drop them onto their surroundings, isolate them, or save the selection. **Replace** reports any overrides it could not carry over. The scene tree opens **Selection Sets** and accepts searches such as `uses:"models/street lamp.glb"`.
+- Choose **Ruler** in the viewport toolbar and click two surface points. Shift-click adds a segment. Escape clears the measurement and a second Escape closes the ruler.
+- Open the viewport camera menu to save, recall, rename, or delete a view. Views and selection sets are saved with the project in `.hex/viewport.json`.
+- In the viewport display menu, enable **Navigation Mesh** to inspect walkable ground. Enable **Test Navigation Path** and click a start and destination. Select a local light, spatial sound, or Audio Area 3D to see and edit its range in the viewport.
+
+| Shortcut | 3D viewport action |
+|---|---|
+| `Shift+H` | Toggle Isolate |
+| `1`–`9` | Recall a saved view |
+| `Shift+1`–`Shift+9` | Save the current view in that slot |
+| `G` | Cycle grid snap sizes |
+
 ## Navigation
 
 ### Search and symbols
@@ -127,7 +141,7 @@ Hex reads SQLite files and PostgreSQL servers without a separate program. Other 
 
 - **Tables:** open a `.db`, `.sqlite`, `.sqlite3` or `.db3` file. Tables and views are on the left, the rows of the selected one on the right. Rows load 500 at a time while you scroll. Click a column name to sort. The view is read-only, and **Refresh** reads the database again.
 - **Servers:** `Database: Connect...` lists the SQLite files and PostgreSQL servers of the open folder. Servers are read from `.env`, `appsettings.json`, `application.properties`, `application.yml` and `compose.yaml`. **Add Server...** takes an address such as `postgres://user@host:5432/database`. Hex never connects before you select **Connect**, and doesn't reconnect when it starts.
-- **Passwords:** a password from a project file is used only for the server named there. Otherwise Hex asks for it. **Connect and Save Password** stores it in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, for this server, port, user and database only.
+- **Passwords:** a password from a project file is used only for the server named there. Otherwise type it beside the server. The checkbox below it saves it in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, for this server, port, user and database only.
 - **Encryption:** connections to other computers use TLS, and the certificate must be valid for the host. If it isn't, or if the server doesn't support TLS, Hex asks each time before it connects anyway. Connections to this computer aren't encrypted.
 - **Statements:** in a `.sql` file, `Ctrl+Enter` runs the statement at the cursor, or the selected text. `SQL: Run All Statements` runs the file and stops at the first error. The rows of the last query appear below the editor.
 - **Completion:** tables and columns of the connected database are offered in `.sql` files. Type `.` after a table or its alias for its columns.
@@ -247,7 +261,7 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Terrain:** select a `Terrain3D` to show the brush panel. Sculpt raises, lowers, flattens and smooths, and has landforms, ramps, terraces and erosion. Apply to Whole Terrain uses the tool everywhere. Import and export height maps as PNG or RAW files with 16 bits.
 - **Paint, Foliage and Biomes:** Paint covers with terrain layers, Foliage with grass and single plants. Biomes paint ground, grass and plants together. If the project has no models for a biome, the panel offers those of the module Forest Sample with their size and license.
 - **Scatter:** select a path, river, lake or object and choose Scatter in the context menu. Without a selection, paint an area. Select the group again to change it. Objects that you moved by hand stay. Update places the others again after the ground has changed.
-- **Roads and fences:** add `Road3D` or `PathMesh3D` to an entity with a `Path3D`. The ground and the fence follow when you move a point.
+- **Roads and paths:** select a `Path3D` and open **Road** to choose a material. In **Along Path**, add models for each curb, wall or row of posts and choose **Repeat** or **Bend**. Use **Cable** to add a cable, rope or pipe. Moving a control point updates the attached geometry.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
 ## Editing Hair

@@ -657,8 +657,8 @@ pub(crate) fn write_atomic_if(
     write_and_put(path, bytes, true, can_replace)
 }
 
-/// As [`write_atomic`], without waiting until the disk really has it, which takes seconds on one that is busy. For what
-/// Hex notes for itself: the file is whole whatever happens to Hex, and only a power cut may take the last of it.
+/// As [`write_atomic`], without flushing the file to disk. Use for recoverable data such as editor notes and the bundled skills
+/// copied into a new project. The file is replaced atomically, but a power cut can lose the latest write.
 pub fn write_note(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
     write_and_put(path, bytes, false, |_| Ok(true)).map(drop)
 }

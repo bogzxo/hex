@@ -104,6 +104,8 @@ pub(super) struct Outfit {
     shown: Vec<AssetPath>,
     over: Option<AssetPath>,
     shots: Option<Rc<Shots>>,
+    /// Prepared card names and their order, reused when thumbnails arrive.
+    shelf_stands: RefCell<Option<Rc<[shelf::Stand]>>>,
     /// What the cards are narrowed down to.
     search: String,
     slot: Option<GarmentSlot>,
@@ -308,6 +310,7 @@ impl Outfit {
     }
 
     fn changed(&mut self) {
+        self.shelf_stands.get_mut().take();
         self.revision += 1;
         self.said = None;
     }
@@ -396,7 +399,6 @@ impl Outfit {
     }
 
     fn build_shelf(&self, parts: &mut Parts<'_>) {
-        let shelf = self.shelf();
         parts.field(SEARCH, Field { is_search: true, hint: "Search by name, slot or fabric", ..Field::new(&self.search) });
         let chip = |id: &str, name: &str, is_chosen: bool| Tool::new(id, name).chosen(is_chosen);
         let mut chips = vec![chip(ALL, ALL, self.slot.is_none())];
@@ -406,6 +408,7 @@ impl Outfit {
             }
         }
         parts.tools(SLOTS, chips);
+        let shelf = self.shelf();
         let chosen = self.chosen.as_ref().and_then(|chosen| shelf.place(chosen));
         let empty = if self.now.files.is_empty() {
             "No garments in this project. A garment is a model with a .garment.hor file beside it."
@@ -420,24 +423,38 @@ impl Outfit {
 
     /// The cards that the search and the chosen slot leave.
     fn shelf(&self) -> Rc<Shelf> {
-        let words: Vec<_> = self.search.split_whitespace().map(str::to_lowercase).collect();
-        let is_wanted = |path: &AssetPath, file: &GarmentFile| {
-            let all = format!("{} {} {}", spoken(path), short(path.as_str(), GARMENTS), self.says(file)).to_lowercase();
-            self.slot.is_none_or(|slot| slot == file.slot) && words.iter().all(|word| all.contains(word))
-        };
-        let garments = self.now.files.iter().filter(|(path, file)| is_wanted(path, file));
-        let mut stands: Vec<_> = garments
-            .map(|(path, file)| shelf::Stand {
-                garment: path.clone(),
-                name: spoken(path),
-                says: self.says(file),
-                file: file.clone(),
-                is_worn: self.is_worn(path),
-                is_changed: self.saved.get(path) != Some(file),
-            })
-            .collect();
-        stands.sort_by(|a, b| (a.file.slot, &a.name).cmp(&(b.file.slot, &b.name)));
-        Rc::new(Shelf { stands, shots: self.shots.clone(), materials: self.bench.materials(false).clone() })
+        let mut cached = self.shelf_stands.borrow_mut();
+        let stands = cached.get_or_insert_with(|| {
+            let words: Vec<_> = self.search.split_whitespace().map(str::to_lowercase).collect();
+            let mut stands: Vec<_> = self.now.files.iter().filter_map(|(path, file)| {
+                if self.slot.is_some_and(|slot| slot != file.slot) {
+                    return None;
+                }
+                let name = spoken(path);
+                let says = self.says(file);
+                if !words.is_empty() {
+                    let all = format!("{name} {} {says}", short(path.as_str(), GARMENTS)).to_lowercase();
+                    if !words.iter().all(|word| all.contains(word)) {
+                        return None;
+                    }
+                }
+                Some(shelf::Stand {
+                    garment: path.clone(),
+                    name,
+                    says,
+                    file: file.clone(),
+                    is_worn: self.is_worn(path),
+                    is_changed: self.saved.get(path) != Some(file),
+                })
+            }).collect();
+            stands.sort_by(|a, b| (a.file.slot, &a.name).cmp(&(b.file.slot, &b.name)));
+            stands.into()
+        });
+        Rc::new(Shelf {
+            stands: stands.clone(),
+            shots: self.shots.clone(),
+            materials: self.bench.materials(false).clone(),
+        })
     }
 }
 
@@ -550,7 +567,7 @@ impl PageModel for Outfit {
         match said {
             Said::Typed(text) => {
                 self.search = text;
-                self.revision += 1;
+                self.changed();
             }
             Said::Chose(line) => {
                 if let Some(garment) = line.and_then(|line| self.at(part, line)) {
@@ -578,7 +595,7 @@ impl PageModel for Outfit {
             Said::Details(of) => self.wants(of),
             Said::Pressed(id) if part == SLOTS => {
                 self.slot = GarmentSlot::of_name(&id);
-                self.revision += 1;
+                self.changed();
             }
             Said::Pressed(id) if id == APPLY => self.applies = true,
             _ => {}
@@ -756,6 +773,7 @@ impl PageModel for Outfit {
             }
         }
         self.looks = Some(names.looks.clone());
+        self.shelf_stands.get_mut().take();
         self.revision += 1;
         let is_known = self.bench.knows(&materials);
         if !is_known {
@@ -802,6 +820,7 @@ impl PageModel for Outfit {
                 self.step(None);
             }
             self.now.worn = worn;
+            self.shelf_stands.get_mut().take();
         }
     }
 
@@ -816,16 +835,20 @@ impl PageModel for Outfit {
     }
 
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool) {
-        if is_in_front {
-            // As they are here, which no file says yet.
-            Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
-            let files = if self.shows_saved { &self.saved } else { &self.now.files };
-            Garments3D::new(files.iter().map(|(path, file)| (path.clone(), (**file).clone()))).provide(world);
-        }
-        self.parts.retain(|part| world.component::<Garment3D>(*part).is_some());
         let before = self.wearer.as_ref().filter(|_| self.shows_saved).map(|(_, worn)| worn);
         let mut worn = if is_in_front { before.unwrap_or(&self.now.worn).clone() } else { vec![] };
         worn.retain(|own| !self.hidden.contains(&own.garment));
+        if is_in_front {
+            // Only worn garments are submitted to this preview world.
+            Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
+            let files = if self.shows_saved { &self.saved } else { &self.now.files };
+            let worn_files = worn.iter().filter_map(|own| {
+                let file = files.get(&own.garment)?;
+                Some((own.garment.clone(), (**file).clone()))
+            });
+            Garments3D::new(worn_files).provide(world);
+        }
+        self.parts.retain(|part| world.component::<Garment3D>(*part).is_some());
         self.shown = worn.iter().map(|own| own.garment.clone()).collect();
         for (at, own) in worn.iter().enumerate() {
             match self.parts.get(at) {
@@ -946,9 +969,9 @@ impl PageModel for Outfit {
                     }
                     done
                 }
-                Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                Ok(TextSaveResult::Copy { source, target, text, keep_source, result }) => {
                     let done = result.and_then(|()| {
-                        if self.copy_text(&source).is_ok_and(|current| current == text) {
+                        if !keep_source && self.copy_text(&source).is_ok_and(|current| current == text) {
                             self.take_other(&source)?;
                         }
                         Ok(target)
@@ -960,8 +983,7 @@ impl PageModel for Outfit {
             let succeeded = complete && done.iter().all(Result::is_ok);
             results.extend(done);
             if !succeeded {
-                self.writes.discard_waiting();
-                break;
+                self.writes.keep_copies();
             }
             if let Err(why) = self.writes.resume(self.root.clone(), |path| {
                 if path.to_string_lossy().ends_with(MATERIALS) {
@@ -1077,6 +1099,19 @@ mod tests {
     }
 
     #[test]
+    fn a_small_shelf_has_every_card_from_its_first_view() {
+        let mut own = outfit(&[("coat", "outer"), ("shirt", "top"), ("hat", "hat")]);
+        assert_eq!(own.shelf().count(), 3);
+        let mut world = World::new();
+        let figure = world.spawn("Preview");
+        for _ in 0..2 {
+            own.poll();
+            own.show(&mut world, figure, true);
+            assert_eq!(own.shelf().count(), 3);
+        }
+    }
+
+    #[test]
     fn a_batch_save_preserves_outfit_history_and_queues_newer_edits() {
         use crate::engine::EngineWorkspaceView;
         use crate::engine::project_names::ProjectNames;
@@ -1119,6 +1154,34 @@ mod tests {
         own.history(false);
         assert_eq!(own.now.files[&coat].support.arms, 0.6);
         assert!(!own.is_changed());
+    }
+
+    #[test]
+    fn a_queued_copy_is_written_after_a_garment_conflict() {
+        use crate::engine::EngineWorkspaceView;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let file = own.root.join(garment.as_str());
+        let copy = file.with_file_name("copy.garment.hor");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let other = r#"let garment = { slot: "outer", model: "other.glb" };"#;
+        std::fs::write(&file, other).unwrap();
+        own.saved_texts.insert(garment.clone(), own.saved[&garment].write().unwrap().into());
+        own.change(&garment, "support arms", |garment| garment.support.arms = 0.5);
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save().unwrap();
+        own.save_as(&file, &copy).unwrap();
+        assert!(!copy.exists());
+        drop(disk);
+        assert_eq!(own.finished_saves(None), [Ok(copy.clone())]);
+        assert_eq!(own.asks(), [file.clone()]);
+        assert!(own.is_changed());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), other);
+        let saved = GarmentFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap();
+        assert_eq!(saved.support.arms, 0.5);
     }
 
     #[test]

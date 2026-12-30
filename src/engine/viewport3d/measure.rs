@@ -113,6 +113,13 @@ fn written(path: &PathBuf) -> Option<SystemTime> {
 }
 
 impl Measurer {
+    /// Lets the chosen things fall together and puts each one where it came to rest.
+    pub fn drop_all(&self, document: &mut Document, chosen: &[usize], goes_on: &dyn Fn() -> bool) -> Result<Vec<usize>, String> {
+        let rested = self.view.drop_all(document, chosen, goes_on)?;
+        document.set_places(&rested.places, false)?;
+        Ok(rested.lost)
+    }
+
     /// Reads a scene and waits for its models and terrains, as long as `goes_on` says so.
     pub fn new(library: Rc<Library3D>, document: &Document, goes_on: &dyn Fn() -> bool) -> Self {
         let mut view = Viewport3D::new(library, &document.path);
@@ -134,6 +141,23 @@ impl Measurer {
         let ids = view.solids();
         let solids = ids.into_iter().filter_map(|id| Some(Solid { id, span: view.quick_box(id, &mut boxes)?, carries: view.carries(id), triangles: OnceCell::new() })).collect();
         Self { view, solids, lands, files, missing }
+    }
+
+    /// Lets the world check report failed cooks even for sections that have no collider.
+    pub fn prepare_path_diagnostics(&self, goes_on: &dyn Fn() -> bool) -> bool {
+        let end = Instant::now() + PATIENCE;
+        while goes_on() {
+            let Ok(mut cooks) = self.view.library.cooks().lock() else { return false };
+            if !cooks.prepare_path_cooks(&self.view.scene.world) {
+                return true;
+            }
+            drop(cooks);
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
 
     /// Whether the files of its models are still the ones that were read.

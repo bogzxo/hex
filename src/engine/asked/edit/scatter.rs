@@ -103,7 +103,7 @@ impl Scene {
     }
 
     /// A model or a prefab by its path or by its name.
-    fn thing(&self, name: &str) -> Result<String, String> {
+    pub(super) fn thing(&self, name: &str) -> Result<String, String> {
         let name = name.trim().replace('\\', "/");
         let (file, part) = name.split_once('#').map_or((name.as_str(), None), |(file, part)| (file, Some(part)));
         let is_model = |file: &str| ["glb", "gltf", "fbx", "obj"].iter().any(|end| file.rsplit_once('.').is_some_and(|(_, own)| own.eq_ignore_ascii_case(end)));

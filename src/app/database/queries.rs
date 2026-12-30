@@ -19,6 +19,7 @@ use super::super::ask::Question;
 use super::choosing::Purpose;
 use super::{Heard, Waits, heard, middle, order_by, placed};
 use crate::bridge::{DiagnosticItem, Severity};
+use crate::database::guards::{Guard, holds};
 use crate::database::statements::{self, Danger, Dialect};
 use crate::database::{Connection, Field, PAGE, Page, Part, Place, Ran, Secret, Trouble};
 use crate::editor::TabId;
@@ -435,7 +436,7 @@ impl HexApp {
             self.set_status("There is no SQL statement to run", false);
             return;
         }
-        let dangers: Vec<Danger> = all.iter().filter_map(|one| one.danger.clone()).collect();
+        let dangers: Vec<Danger> = all.iter().filter_map(|one| one.danger.clone()).filter(|_| holds(Guard::Dangers)).collect();
         let parts = all.into_iter().map(|one| Part { begins: begins + one.at.start, sql: slice[one.at].to_owned() }).collect();
         let Some(results) = self.database_state.results.get_mut(&tab) else { return };
         // Without Allow Changes nothing can happen to the rows, and the database says that by itself.

@@ -83,6 +83,32 @@ pub(super) fn save_project_file(
     Ok(if written { ProjectSave::Written } else { ProjectSave::Changed(on_disk) })
 }
 
+/// Checks the version of a project file before removing it, on the same writer lane as replacements.
+pub(super) fn remove_project_file(
+    root: &Path,
+    relative: &Path,
+    accepts_disk: impl FnOnce(Option<&[u8]>) -> bool,
+) -> Result<ProjectSave, String> {
+    let _writer = PROJECT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+    let target = project_file(root, relative)?;
+    let file = relative.display();
+    let on_disk = match std::fs::read(&target) {
+        Ok(bytes) => Some(bytes),
+        Err(why) if why.kind() == ErrorKind::NotFound => None,
+        Err(why) => return Err(format!("Can't read {file}: {why}")),
+    };
+    if !accepts_disk(on_disk.as_deref()) {
+        return Ok(ProjectSave::Changed(on_disk));
+    }
+    if project_file(root, relative)? != target {
+        return Err(format!("{file} changed before it could be removed."));
+    }
+    match std::fs::remove_file(&target) {
+        Err(why) if why.kind() != ErrorKind::NotFound => Err(format!("Can't delete {file}: {why}")),
+        _ => Ok(ProjectSave::Written),
+    }
+}
+
 /// Finds the path chosen in the dialog relative to the project, even when the two use different names for the root.
 fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
     let outside = || format!("{} is outside the project. Choose a file in the project.", target.display());
@@ -243,6 +269,10 @@ impl<S: Clone + PartialEq + Send + 'static, T: Send + 'static> ProjectQueue<S, T
         Some(answer)
     }
 
+    pub fn keep_waiting(&mut self, keep: impl FnMut(&mut S) -> bool) {
+        self.waiting.retain_mut(keep);
+    }
+
     pub fn discard_waiting(&mut self) {
         self.waiting.clear();
     }
@@ -275,13 +305,13 @@ impl TextWrite {
 
 pub(super) enum TextSaveResult {
     Update(Vec<TextWritten>),
-    Copy { source: PathBuf, target: PathBuf, text: String, result: Result<(), String> },
+    Copy { source: PathBuf, target: PathBuf, text: String, keep_source: bool, result: Result<(), String> },
 }
 
 #[derive(Clone, PartialEq)]
 enum TextSave {
     Update(Vec<TextWrite>),
-    Copy { source: PathBuf, target: PathBuf, text: String },
+    Copy { source: PathBuf, target: PathBuf, text: String, keep_source: bool },
 }
 
 #[derive(Default)]
@@ -307,16 +337,16 @@ impl TextSaves {
     }
 
     pub fn copy(&mut self, root: PathBuf, source: PathBuf, target: PathBuf, text: String) -> Result<(), String> {
-        self.0.push(TextSave::Copy { source, target, text });
+        self.0.push(TextSave::Copy { source, target, text, keep_source: false });
         self.start_next(root)
     }
 
     fn start_next(&mut self, root: PathBuf) -> Result<(), String> {
         self.0.start_next(move |next| match next {
             TextSave::Update(writes) => TextSaveResult::Update(writes.into_iter().map(|write| write.run(&root)).collect()),
-            TextSave::Copy { source, target, text } => {
+            TextSave::Copy { source, target, text, keep_source } => {
                 let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
-                TextSaveResult::Copy { source, target, text, result }
+                TextSaveResult::Copy { source, target, text, keep_source, result }
             }
         })
     }
@@ -335,6 +365,17 @@ impl TextSaves {
             }
         }
         self.start_next(root)
+    }
+
+    /// A conflicted update can't supply the next update's baseline. A copy can still be written.
+    pub fn keep_copies(&mut self) {
+        self.0.keep_waiting(|request| match request {
+            TextSave::Copy { keep_source, .. } => {
+                *keep_source = true;
+                true
+            }
+            TextSave::Update(_) => false,
+        });
     }
 
     pub fn discard_waiting(&mut self) {

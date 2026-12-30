@@ -3,16 +3,23 @@
 
 mod arrange;
 mod breaking;
+mod drop;
 mod ground;
 pub(super) mod measure;
+mod navigation;
 mod over;
 pub(super) use over::{QUALITIES, quality_name};
+mod ranges;
 mod repeat;
+mod ruler;
+mod saved_views;
 pub(super) mod scatter;
 mod scattering;
-mod wayside;
 pub(super) mod surface;
 mod tool_panel;
+mod wayside;
+
+pub(super) use saved_views::{SelectionSet, SetMenu, ViewMenu};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_path_meshes};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, has_path_geometry, show_path_geometry, show_path_meshes};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
@@ -113,6 +120,16 @@ pub(super) enum Chip {
     Quality(Quality3D),
     /// The menu of where the view looks from.
     Cameras,
+    /// The tools that don't fit on the toolbar.
+    MoreTools,
+    Ruler,
+    Navigation,
+    NavigationPath,
+    SavedView(usize),
+    SaveView(usize),
+    ManageViews(ViewMenu),
+    RenameView(usize),
+    DeleteView(usize),
     /// Goes to where what is selected fills the view, or everything.
     Frame(bool),
     /// Looks from an end of an axis: which one, and whether it is the end that the axis points to.
@@ -490,6 +507,7 @@ enum Hold {
 pub(super) enum Grasp {
     Tool(Grip),
     Path(path3d::Held),
+    Range(ranges::Grip),
 }
 
 /// What lies over a 3D scene, but for the plates with buttons and the panels.
@@ -643,6 +661,13 @@ pub(super) struct Viewport3D {
     scattering: Option<scattering::Scattering>,
     wayside: Option<wayside::Wayside>,
     breaking: Option<breaking::Breaking>,
+    falling: Option<drop::Falling>,
+    ruler: ruler::Ruler,
+    navigation: navigation::Navigation,
+    range_drag: Option<ranges::Drag>,
+    saved_views: saved_views::SavedViews,
+    view_save_problem: Option<String>,
+    view_saves: saved_views::ViewSaves,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
     /// Where the panel of these two is.
@@ -703,6 +728,7 @@ pub(super) struct Viewport3D {
     own_detail: bool,
     /// How far down the plates reach, whose menus and panels are below them.
     top: f32,
+    more_tools: Vec<(String, Hit)>,
     /// Where the panels were in the last frame. The brush paints nothing below them.
     panels: Vec<Rect>,
     /// Whether the sliders are open, and whether the counts are shown.
@@ -726,6 +752,10 @@ const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
     pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
+        let (saved_views, view_save_problem) = match saved_views::SavedViews::read(&library.root) {
+            Ok(saved) => (saved, None),
+            Err(why) => (saved_views::SavedViews::default(), Some(why)),
+        };
         Self {
             path: path.to_owned(),
             scene: DocumentWorld3D::new(&library.root),
@@ -761,6 +791,7 @@ impl Viewport3D {
             detail: Detail::default(),
             own_detail: false,
             top: plates::BELOW,
+            more_tools: Vec::new(),
             panels: Vec::new(),
             sliders: false,
             counts: false,
@@ -774,6 +805,13 @@ impl Viewport3D {
             scattering: None,
             wayside: None,
             breaking: None,
+            falling: None,
+            ruler: ruler::Ruler::default(),
+            navigation: navigation::Navigation::default(),
+            range_drag: None,
+            saved_views,
+            view_save_problem,
+            view_saves: saved_views::ViewSaves::default(),
             baking: None,
             tool_stands: tool_panel::Stands::default(),
         }
@@ -904,6 +942,12 @@ impl Viewport3D {
             return;
         }
         self.leave_chunks();
+        self.forget_fall();
+        self.scene.clear_isolation();
+        self.more_tools.clear();
+        self.ruler = ruler::Ruler::default();
+        self.navigation = navigation::Navigation::default();
+        self.range_drag = None;
         (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
@@ -988,12 +1032,14 @@ impl Viewport3D {
         if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
             wake(frame, again);
         }
-        // Nothing ticks here, so somebody has to say when the fences follow their paths and the ground.
-        let waits_for_fences = show_path_meshes(&mut self.scene.world);
+        // Nothing ticks here, so somebody has to say when path models follow their paths and the ground.
+        show_path_geometry(&mut self.scene.world);
+        let waits_for_path_models = show_path_meshes(&mut self.scene.world);
         // The strands come from a file, which may be another one at any time.
         if self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
         }
+        self.navigation.present(&mut self.scene.world, game.is_none());
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -1013,11 +1059,11 @@ impl Viewport3D {
         let provide = |world: &mut World| library.provide(world);
         // The heights of land come from files, which may be others at any time.
         let has_land = self.scene.world.resources.get::<TerrainHeights3D>().is_some_and(|heights| !heights.is_empty());
-        if self.stage.extractor.waits_for_heights() || has_land || waits_for_fences {
+        if self.stage.extractor.waits_for_heights() || has_land || waits_for_path_models || has_path_geometry(&self.scene.world) {
             provide(&mut self.scene.world);
         }
-        if waits_for_fences && !show_path_meshes(&mut self.scene.world) {
-            // The model has a size now, and the rest of its fence is still to be seen.
+        if waits_for_path_models && !show_path_meshes(&mut self.scene.world) {
+            // The model has a size now, and the rest of the path models are still to be seen.
             frame.wake_after = Some(0.0);
         }
         let grows = !self.stage.extractor.grass().is_empty()
@@ -1129,13 +1175,13 @@ impl Viewport3D {
     /// Where the handles of an entity stand.
     fn stand(&self, document: &Document, index: usize) -> Stand {
         let ahead = self.dragged.iter().flat_map(|dragged| &dragged.ahead).find(|(other, _)| *other == index);
-        let world = match ahead {
+        let world = self.falling.as_ref().and_then(|falling| falling.world_of(index)).unwrap_or_else(|| match ahead {
             Some((_, place)) => {
                 let parent = document.entities[index].parent;
                 parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent)) * place.matrix()
             }
             None => document.world3(index),
-        };
+        });
         let (_, own, _) = world.to_scale_rotation_translation();
         let own_block = document.entities[index].component(BLOCK);
         let shape = own_block.and_then(|block| document::field_value(&block.fields, &document.source, &["shape"]));
@@ -1458,7 +1504,7 @@ impl Viewport3D {
 
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
-        self.dragged.is_some() || self.bend.is_some()
+        self.dragged.is_some() || self.bend.is_some() || self.range_drag.is_some()
     }
 
     /// Something other than the camera is held from here on.
@@ -1527,15 +1573,28 @@ impl EngineWorkspaceView {
             };
         };
         view.stage.paint_in(ctx, area);
+        view.navigation.set_ink(ctx.theme.info());
         // Nothing of the scene belongs over its loading screen.
         if view.stage.shows_loading(&view.path) {
             return;
         }
         let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
-        let (tools, looks) = (self.tools_3d(view, &snap), self.looks_3d(view));
+        let (tools, more_tools) = self.tools_3d(view, &snap, ctx.font, area.width);
+        view.more_tools = more_tools;
+        let looks = self.looks_3d(view);
         let plates = Plates::new(ctx.font, area, &tools, &looks);
         plates.cover(hits);
         view.top = plates.below - area.y;
+        let status = view.scene.isolation_counts().map(|(shown, total)| format!("Isolated: {shown} of {total} entities"));
+        let isolation = status.as_deref().map(|status| self.isolation_plate(status));
+        let isolation = isolation.as_ref().and_then(|items| {
+            let plate = plates.underneath(area, ctx.font, items);
+            (plate.bottom() <= area.bottom()).then_some((plate, items))
+        });
+        if let Some((plate, _)) = isolation {
+            hits.push(Region::new(plate, Hit::Note, ""));
+            view.top = plate.bottom() - area.y + super::plates::APART;
+        }
         view.stage.extractor.read_stats(&mut view.stats);
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
@@ -1551,6 +1610,9 @@ impl EngineWorkspaceView {
         }
         // Over the handles, which would lie across the buttons.
         self.paint_plates(ctx, &plates, hits);
+        if let Some((plate, items)) = isolation {
+            self.paint_status_plate(ctx, "Isolation", plate, items, hits);
+        }
         let first = hits.len();
         let below = view.under_the_plates(area);
         if let Some(lines) = view.tool_lines() {
@@ -1590,13 +1652,52 @@ impl EngineWorkspaceView {
             Chip::Qualities => return self.turn_menu(Popup::Qualities),
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
+            Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
+            Chip::ManageViews(menu) if !self.running => {
+                self.popup = Some(Popup::ManageViews(menu));
+                return;
+            }
+            Chip::RenameView(slot) => {
+                self.popup = None;
+                return self.begin_rename_view(slot);
+            }
+            Chip::DeleteView(slot) => {
+                self.popup = None;
+                return self.delete_view(slot);
+            }
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
         }
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras => {}
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools | Chip::ManageViews(_) | Chip::RenameView(_) | Chip::DeleteView(_) => {}
+            Chip::Ruler => {
+                view.ruler.active = !view.ruler.active;
+                view.ruler.clear();
+                if view.ruler.active {
+                    view.navigation.tests_path = false;
+                    view.navigation.clear_path();
+                }
+            }
+            Chip::Navigation if !self.running => view.navigation.toggle(),
+            Chip::NavigationPath if !self.running && view.navigation.shows => {
+                view.navigation.tests_path = !view.navigation.tests_path;
+                view.navigation.clear_path();
+                if view.navigation.tests_path {
+                    view.ruler.active = false;
+                    view.ruler.clear();
+                }
+            }
+            Chip::Navigation | Chip::NavigationPath => {}
+            Chip::SavedView(slot) if !self.running => view.recall_saved_view(slot),
+            Chip::SaveView(slot) if !self.running => {
+                let name = selected.and_then(|index| self.document.as_ref()?.entities.get(index)).map(|entity| entity.name.as_str());
+                if let Err(why) = view.save_view(slot, name) {
+                    self.result(Err(why));
+                }
+            }
+            Chip::SavedView(_) | Chip::SaveView(_) => {}
             Chip::Light(light) => view.scene.set_light(light),
             Chip::View(shown) => view.stage.debug = shown,
             Chip::Freeze => view.stage.frozen = !view.stage.frozen,
@@ -1819,6 +1920,7 @@ impl EngineWorkspaceView {
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.tick_marks(ctx);
         self.tick_cells(ctx);
+        let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
         problems.extend(self.tick_models(ctx));
@@ -1838,6 +1940,15 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
+        if view.read_ruler() {
+            ctx.redraw();
+        }
+        if !self.running
+            && let Some(document) = &self.document
+            && let Some(changed) = view.follow_navigation(document, selected)
+        {
+            if changed { ctx.redraw(); } else { ctx.redraw_after(LOADING); }
+        }
         self.follow_way();
         match self.follow_break(dt) {
             Some(0.0) => {
@@ -1847,12 +1958,32 @@ impl EngineWorkspaceView {
             Some(again) => ctx.redraw_after(again),
             None => {}
         }
+        if self.follow_fall(dt) {
+            ctx.redraw();
+            ctx.request_smooth();
+        }
         if self.tend_scatter() {
             ctx.redraw_after(LOADING);
         }
         if self.sculpt(self.view_area.get(), dt) {
             ctx.redraw();
             ctx.request_smooth();
+        }
+        let Some(view) = self.view3d.get_mut() else { return };
+        let mut saved = Vec::new();
+        saved.extend(view.view_save_problem.take().map(|why| (why, true)));
+        while let Some(result) = view.view_saves.poll() {
+            saved.push(match result {
+                Ok((views, notice)) => {
+                    view.saved_views = views;
+                    (notice, false)
+                }
+                Err(why) => (why, true),
+            });
+        }
+        for (notice, failed) in saved {
+            self.push_console(notice, failed);
+            ctx.redraw();
         }
         let Some(view) = self.view3d.get_mut() else { return };
         let (picked, also) = (view.picked(), view.picks_also);
@@ -2008,6 +2139,9 @@ impl EngineWorkspaceView {
         if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
+        if let Some(view) = self.view3d.get_mut() {
+            view.navigation.models_changed();
+        }
     }
 
     /// Prefabs, areas or the names of the project's layers are others now, and the scenes are read again with them.
@@ -2019,6 +2153,7 @@ impl EngineWorkspaceView {
             for scene in view.kept.values_mut().map(|kept| &mut kept.scene).chain([&mut view.scene]) {
                 scene.files_changed(prefabs, layers);
             }
+            view.navigation.invalidate();
         }
     }
 
@@ -2083,7 +2218,9 @@ impl EngineWorkspaceView {
         let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
         let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
-        everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes).collect()
+        let tubes = super::ways::TubePreset::ALL.into_iter().map(|preset| makes("Tube", preset.name()));
+        everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes)
+            .chain([super::heading("Path Tubes")]).chain(tubes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2093,6 +2230,11 @@ impl EngineWorkspaceView {
             return true;
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
+        if what == "Tube" {
+            let Some(preset) = super::ways::TubePreset::ALL.into_iter().find(|preset| preset.name() == name) else { return false };
+            self.create_tube(preset);
+            return true;
+        }
         let spot = self.new_spot(what == "Block");
         let place = spot.at;
         if what == environment3d::VOLUME_MENU {
@@ -2184,6 +2326,35 @@ impl EngineWorkspaceView {
             self.select(added);
         }
         true
+    }
+
+    fn create_tube(&mut self, preset: super::ways::TubePreset) {
+        let selected = self.selected();
+        let at = self.new_spot(false).at;
+        let Some(document) = &mut self.document else { return };
+        let fields = preset.fields();
+        let before = document.source.clone();
+        let result = if let Some(index) = selected.filter(|index| document.entities[*index].component(path3d::PATH).is_some()) {
+            let fields: Vec<_> = fields.iter().map(|(field, value)| (*field, value.as_str())).collect();
+            (|| {
+                if matches!(preset, super::ways::TubePreset::Pipe) {
+                    let path = document.entities[index].components.iter().position(|component| component.kind == path3d::PATH).unwrap();
+                    document.preview_field(index, Some(path), "corners", "sharp".into())?;
+                }
+                document.bring_component(index, super::ways::TUBE, &fields, false)
+            })()
+        } else {
+            let path = matches!(preset, super::ways::TubePreset::Pipe).then(|| "corners: sharp".to_owned()).into_iter().collect();
+            let fields = fields.into_iter().map(|(field, value)| format!("{field}: {value}")).collect();
+            let name = document.free_name(document.root_of_prefab(), preset.name());
+            document.preview_with(&name, at, None, &[(path3d::PATH, path), (super::ways::TUBE, fields)])
+        };
+        if result.is_ok() {
+            document.finish_edit(before);
+        } else {
+            document.cancel_edit(before);
+        }
+        self.result(result);
     }
 
     /// A cut works on the block that is its parent, so it goes into the chosen one, through its wall and down to its
@@ -2322,7 +2493,7 @@ impl EngineWorkspaceView {
     /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
     /// the entity stays.
     fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
-        if !copy && self.grab_path(point, area) {
+        if !copy && (self.grab_range(point, area) || self.grab_path(point, area)) {
             return true;
         }
         let Some(mut index) = self.selected() else { return false };
@@ -2409,7 +2580,7 @@ impl EngineWorkspaceView {
     }
 
     fn pull_3d(&mut self, point: Vec2, area: Rect, free: bool, both: bool) {
-        if self.bend_path(point, area, free, both) {
+        if self.pull_range(point, area, free) || self.bend_path(point, area, free, both) {
             return;
         }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
@@ -2515,7 +2686,7 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_area() || self.end_stroke(keep) || self.end_bend(keep) {
+        if self.end_area() || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2645,6 +2816,17 @@ impl EngineWorkspaceView {
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
+                if bare && free && !alt && !self.space && p.button == MouseButton::Left
+                    && self.view3d.get_mut().as_mut().is_some_and(|view| {
+                        view.ask_ruler(p.position, area, shift) || !self.running && view.ask_route(p.position, area)
+                    })
+                {
+                    self.popover = None;
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
                 if bare && free && !alt && !self.space && p.button == MouseButton::Left && self.picks_of_break(p.position, area) {
                     self.popover = None;
                     ctx.focus();
@@ -2846,6 +3028,37 @@ impl EngineWorkspaceView {
                     && (matches!(key, Key::Delete | Key::F2) || event.modifiers.primary() && !matches!(key, Key::S))
                 {
                     // Whatever makes entities, takes them away or chooses others waits until the handle is let go.
+                    true
+                } else if *down && !open && !self.running && !view.drags() && !view.stage.is_held()
+                    && !event.modifiers.primary() && !event.modifiers.alt
+                    && let Some(slot) = saved_views::slot(*key)
+                    && (event.modifiers.shift || view.has_saved_view(slot))
+                {
+                    let chip = if event.modifiers.shift { Chip::SaveView(slot) } else { Chip::SavedView(slot) };
+                    self.press_3d(chip);
+                    ctx.redraw();
+                    true
+                } else if *key == Key::H && *down && !open && !self.running && !view.drags()
+                    && event.modifiers.shift && !event.modifiers.primary() && !event.modifiers.alt
+                {
+                    self.arrange(Arrange::Isolate);
+                    ctx.redraw();
+                    true
+                } else if *key == Key::Escape && *down && !open && view.is_falling() {
+                    view.forget_fall();
+                    ctx.redraw();
+                    true
+                } else if *key == Key::Escape && *down && !open && view.ruler.active {
+                    if !view.ruler.clear() {
+                        view.ruler.active = false;
+                    }
+                    ctx.redraw();
+                    true
+                } else if *key == Key::Escape && *down && !open && view.navigation.tests_path {
+                    if !view.navigation.clear_path() {
+                        view.navigation.tests_path = false;
+                    }
+                    ctx.redraw();
                     true
                 } else if *key == Key::Escape && *down && !open && view.trial.is_some() {
                     view.trial = None;
@@ -4363,7 +4576,7 @@ mod tests {
         seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
     }
 
-    /// The viewport shows a fence as the game does, takes it along with its path, and a click on it chooses the path.
+    /// Path models follow the path in the viewport. Clicking one selects its path.
     #[test]
     fn a_fence_stands_along_its_path_and_follows_it() {
         let root = tempfile::tempdir().unwrap();

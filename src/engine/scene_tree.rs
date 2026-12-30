@@ -14,9 +14,11 @@ use horizon_ui::look::{Icon, Ink};
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, ViewModel};
 
-use super::document::{Document, Entity, is_place};
-use super::tags;
+use super::document::{Document, Entity, is_place, unquote};
+use super::inspector::{Kind, Property};
+use super::{schema3d, tags};
 use super::thumbs::{Thumb, ThumbCache};
+use super::viewport3d::SelectionSet;
 
 /// Siblings whose names differ only in a trailing number fold into one row from this many.
 const GROUP: usize = 4;
@@ -24,6 +26,27 @@ const GROUP: usize = 4;
 const SMALL_IMAGE: f32 = 32.0;
 /// How much of the height of a line at its upper and its lower edge is for what goes beside it.
 const QUARTER: f32 = 0.25;
+
+/// Matches a prefab or asset reference authored on this entity.
+fn uses(doc: &Document, node: &Entity, asked: &str) -> bool {
+    let matches = |path: &str| {
+        let path = unquote(path);
+        !path.is_empty() && path.to_lowercase().replace('\\', "/").contains(asked)
+    };
+    if node.base.as_deref().is_some_and(|base| matches(base) || matches(&base.replace('.', "/"))) {
+        return true;
+    }
+    let reference = |at, kind: Option<&str>, field: &super::document::Field| {
+        let raw = &doc.source[field.value.clone()];
+        matches(raw)
+            && kind.and_then(|kind| schema3d::field(kind, &field.name, |field| schema3d::editor(field.kind)))
+                .unwrap_or_else(|| Property::new(at, &field.name, raw).kind) == Kind::Reference
+    };
+    node.fields.iter().any(|field| reference(None, None, field))
+        || node.components.iter().enumerate().any(|(at, component)| {
+            component.fields.iter().any(|field| reference(Some(at), Some(&component.kind), field))
+        })
+}
 
 /// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
 /// player.
@@ -39,6 +62,7 @@ const SIGNS: &[(&str, Icon)] = &[
     ("Road3D", Icon::PATH),
     ("TerrainHole3D", Icon::PATH),
     ("PathMesh3D", Icon::PATH),
+    ("Tube3D", Icon::PATH),
     ("Path3D", Icon::PATH),
     ("OmniLight3D", Icon::LIGHT),
     ("SpotLight3D", Icon::LIGHT),
@@ -57,6 +81,7 @@ const SIGNS: &[(&str, Icon)] = &[
     ("Tilemap2D", Icon::LAYOUT),
     ("CanvasLayer", Icon::LAYERS),
     ("AudioSource3D", Icon::SOUND),
+    ("AudioArea3D", Icon::SOUND),
     ("AudioSource2D", Icon::SOUND),
     ("AudioListener3D", Icon::SOUND),
     ("Footsteps3D", Icon::SOUND),
@@ -143,6 +168,11 @@ pub(super) enum Wish {
     },
     /// The list with what can be added.
     Add,
+    SelectionSets,
+    SaveSet,
+    RecallSet(usize),
+    ManageSet(usize),
+    ExitIsolate,
 }
 
 /// What the workspace knows that the tree shows.
@@ -154,6 +184,8 @@ pub(super) struct Now<'a> {
     /// Others that are chosen with it.
     pub also: &'a [usize],
     pub running: bool,
+    pub isolated_out: Option<&'a Rc<HashSet<usize>>>,
+    pub sets: &'a [SelectionSet],
 }
 
 #[derive(Clone)]
@@ -174,6 +206,7 @@ enum Of {
         differs: bool,
         is_seen: bool,
         is_locked: bool,
+        isolated_out: bool,
     },
     /// A run of numbered siblings, such as `RoadStrip0` to `RoadStrip95`.
     Group { key: u64, members: Rc<[usize]>, is_open: bool },
@@ -213,6 +246,25 @@ struct Lines {
     thumbs: Rc<ThumbCache>,
 }
 
+struct SetLines(Rc<[(String, usize)]>);
+
+impl LineSource for SetLines {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        let Some((name, count)) = self.0.get(at) else { return ListLine::default() };
+        ListLine {
+            name: name.clone(),
+            note: count.to_string(),
+            sign: Some(LineSign::Icon(Icon::LIST, Ink::Tone(Tone::Neutral))),
+            tools: vec![LineTool::new(Icon::MORE, "Manage selection set")],
+            ..ListLine::default()
+        }
+    }
+}
+
 impl LineSource for Lines {
     fn count(&self) -> usize {
         self.rows.len()
@@ -244,12 +296,19 @@ impl LineSource for Lines {
                 tone: (!is_open && members.iter().any(|id| self.chosen.contains(id))).then_some(Tone::Accent),
                 ..line
             },
-            Of::Entity { id, sign, picture, is_open, differs, is_seen, is_locked } => {
+            Of::Entity { id, sign, picture, is_open, differs, is_seen, is_locked, isolated_out } => {
                 let picture = picture.as_deref().and_then(|path| match self.thumbs.of(path) {
                     Thumb::Ready(shot) => Some(shot.over(SMALL_IMAGE).clone()),
                     _ => None,
                 });
-                let (eye, see) = if *is_seen { (Icon::EYE, "Hide") } else { (Icon::EYE_OFF, "Show") };
+                let (eye, see) = if *isolated_out {
+                    (Icon::EYE_OFF, "Exit Isolate")
+                } else if *is_seen {
+                    (Icon::EYE, "Hide")
+                } else {
+                    (Icon::EYE_OFF, "Show")
+                };
+                let visible = *is_seen && !isolated_out;
                 let lock = if *is_locked { "Unlock" } else { "Lock: not selectable in the viewport" };
                 ListLine {
                     sign: Some(LineSign::Icon(*sign, quiet)),
@@ -257,10 +316,10 @@ impl LineSource for Lines {
                     opens: *is_open,
                     mark: differs.then_some((Tone::Accent, "differs from its prefab")),
                     is_selected: self.chosen.contains(id),
-                    strength: if *is_seen { LineInk::Full } else { LineInk::Off },
+                    strength: if visible { LineInk::Full } else { LineInk::Off },
                     // Only where somebody looks, or where the state isn't the usual one.
                     tools: vec![
-                        LineTool::new(eye, see).on(!is_seen),
+                        LineTool::new(eye, see).on(!visible),
                         LineTool::new(Icon::LOCK, lock).on(*is_locked).faint(!is_locked),
                     ],
                     ..line
@@ -276,6 +335,7 @@ struct Listed {
     path: PathBuf,
     revision: u64,
     pictures: *const [Option<Rc<Path>>],
+    isolated: Option<Rc<HashSet<usize>>>,
 }
 
 const HEAD: &str = "head";
@@ -285,12 +345,17 @@ const NOTHING: &str = "nothing";
 /// The buttons in the head.
 const ADD: &str = "add";
 const FIND: &str = "find";
+const SETS: &str = "sets";
+const SET_HEAD: &str = "selection sets head";
+const SET_ROWS: &str = "selection sets";
 const REMOTE: &str = "remote";
 const LOCAL: &str = "local";
 
 /// The scene tree. What it does to the scene it leaves in [`Self::take_wishes`].
 pub(super) struct SceneTree {
     filter: String,
+    matches: Option<usize>,
+    sets: Rc<[(String, usize)]>,
     is_searching: bool,
     collapsed: HashSet<usize>,
     /// The groups that are open.
@@ -298,6 +363,7 @@ pub(super) struct SceneTree {
     /// Whether it shows the entities of the running game.
     is_remote: bool,
     is_running: bool,
+    is_3d: bool,
     remote_rows: Vec<(usize, String, bool)>,
     listed: Option<Listed>,
     rows: Rc<[Row]>,
@@ -324,11 +390,14 @@ impl SceneTree {
         let lines = Rc::new(Lines { rows: Rc::clone(&rows), chosen: Rc::clone(&chosen), thumbs: Rc::clone(&thumbs) });
         Self {
             filter: String::new(),
+            matches: None,
+            sets: Rc::from([]),
             is_searching: false,
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             is_remote: false,
             is_running: false,
+            is_3d: false,
             remote_rows: Vec::new(),
             listed: None,
             rows,
@@ -380,6 +449,7 @@ impl SceneTree {
             || self.listed != now.listed()
             || self.turn != self.thumbs.turn()
             || !self.has_chosen(now)
+            || !self.has_sets(now)
     }
 
     fn has_chosen(&self, now: &Now<'_>) -> bool {
@@ -387,9 +457,14 @@ impl SceneTree {
         all().count() == self.chosen.len() && all().all(|id| self.chosen.contains(id))
     }
 
+    fn has_sets(&self, now: &Now<'_>) -> bool {
+        self.sets.len() == now.sets.len() && self.sets.iter().zip(now.sets).all(|((name, count), set)| *name == set.name && *count == set.paths.len())
+    }
+
     /// Takes what the workspace knows by now.
     pub fn learn(&mut self, now: &Now<'_>) {
         self.is_running = now.running;
+        self.is_3d = now.doc.is_some_and(Document::is_3d);
         self.is_remote &= now.running;
         let is_other = self.listed != now.listed();
         if is_other {
@@ -399,12 +474,16 @@ impl SceneTree {
         if !self.has_chosen(now) {
             self.chosen = Rc::new(now.selected.into_iter().chain(now.also.iter().copied()).collect());
         }
+        if !self.has_sets(now) {
+            self.sets = now.sets.iter().map(|set| (set.name.clone(), set.paths.len())).collect();
+        }
         if self.selected != now.selected {
             self.selected = now.selected;
             self.at = now.selected.map(At::Entity);
         }
         if is_other {
-            self.rows = self.list(now).into();
+            let (rows, matches) = self.list(now);
+            (self.rows, self.matches) = (rows.into(), matches);
         }
         self.renew();
     }
@@ -527,28 +606,31 @@ impl SceneTree {
         self.rows.iter().position(|row| row.at() == Some(wanted))
     }
 
-    fn matching(&self, doc: &Document, id: usize) -> bool {
+    fn matching(doc: &Document, id: usize, words: &[String]) -> bool {
         let node = &doc.entities[id];
-        self.filter.split_whitespace().all(|word| {
-            let word = word.to_lowercase();
+        words.iter().all(|word| {
             if let Some(kind) = word.strip_prefix("t:") {
                 let mut kinds = node.components.iter().map(|part| &*part.kind).chain(node.base.as_deref());
                 kinds.any(|own| own.to_lowercase().contains(kind))
             } else if let Some(tag) = word.strip_prefix("tag:") {
                 tags::of(node, &doc.source).any(|one| one.to_lowercase() == tag)
+            } else if let Some(asset) = word.strip_prefix("uses:") {
+                uses(doc, node, &asset.trim_matches('"').replace('\\', "/"))
             } else {
-                node.name.to_lowercase().contains(&word)
+                node.name.to_lowercase().contains(word.trim_matches('"'))
             }
         })
     }
 
-    fn list(&self, now: &Now<'_>) -> Vec<Row> {
+    fn list(&self, now: &Now<'_>) -> (Vec<Row>, Option<usize>) {
         if self.is_remote {
             let filter = self.filter.trim().to_lowercase();
             let found = self.remote_rows.iter().filter(|(_, name, _)| name.to_lowercase().contains(&filter));
-            return found.map(|(depth, name, is_on)| Row { name: name.as_str().into(), depth: *depth, of: Of::Remote(*is_on) }).collect();
+            let rows: Vec<_> = found.map(|(depth, name, is_on)| Row { name: name.as_str().into(), depth: *depth, of: Of::Remote(*is_on) }).collect();
+            let matches = (!filter.is_empty()).then_some(rows.len());
+            return (rows, matches);
         }
-        let Some(doc) = now.doc else { return Vec::new() };
+        let Some(doc) = now.doc else { return (vec![], None) };
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); doc.entities.len()];
         let mut roots = Vec::new();
         for (id, entity) in doc.entities.iter().enumerate() {
@@ -557,12 +639,22 @@ impl SceneTree {
                 None => roots.push(id),
             }
         }
-        let listing = Listing { doc, pictures: now.pictures, children };
+        let listing = Listing { doc, pictures: now.pictures, children, isolated_out: now.isolated_out.map(Rc::as_ref) };
         // A search lists every match by itself, so that none hides in a group.
         if !self.filter.trim().is_empty() {
+            let mut quoted = false;
+            let words: Vec<_> = self.filter.split(|ch: char| {
+                if ch == '"' {
+                    quoted = !quoted;
+                }
+                ch.is_whitespace() && !quoted
+            }).filter(|word| !word.is_empty()).map(str::to_lowercase).collect();
             let mut shown = vec![false; doc.entities.len()];
+            let mut matches = 0;
             for id in (0..doc.entities.len()).rev() {
-                if shown[id] || self.matching(doc, id) {
+                let matched = Self::matching(doc, id, &words);
+                matches += usize::from(matched);
+                if shown[id] || matched {
                     shown[id] = true;
                     if let Some(parent) = doc.entities[id].parent {
                         shown[parent] = true;
@@ -570,11 +662,11 @@ impl SceneTree {
                 }
             }
             let found = (0..doc.entities.len()).filter(|id| shown[*id]);
-            return found.map(|id| listing.row(id, doc.depth(id), None)).collect();
+            return (found.map(|id| listing.row(id, doc.depth(id), None)).collect(), Some(matches));
         }
         let mut rows = Vec::new();
         self.list_siblings(&listing, None, &roots, 0, &mut rows);
-        rows
+        (rows, None)
     }
 
     fn list_siblings(&self, listing: &Listing<'_>, parent: Option<usize>, siblings: &[usize], depth: usize, rows: &mut Vec<Row>) {
@@ -702,6 +794,10 @@ impl SceneTree {
         if self.is_running { 3 } else { 1 }
     }
 
+    pub fn sets_button(&self) -> Option<(&'static str, usize)> {
+        (self.is_3d && !self.is_running).then_some((SET_HEAD, 0))
+    }
+
     fn head_tools(&self) -> Vec<Tool> {
         let icon = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
         let mut tools = Vec::new();
@@ -709,7 +805,7 @@ impl SceneTree {
             tools.push(Tool::choice(REMOTE, "Remote", self.is_remote).with_tip("Entities of the running game"));
             tools.push(Tool::choice(LOCAL, "Local", !self.is_remote).with_tip("Entities of the scene file"));
         }
-        tools.push(icon(FIND, Icon::SEARCH, "Search by name, t:Component or tag:value"));
+        tools.push(icon(FIND, Icon::SEARCH, "Search by name, t:Component, tag:value or uses:asset"));
         tools.push(icon(ADD, Icon::ADD, "Add an entity"));
         debug_assert_eq!(tools.iter().position(|tool| tool.id == ADD), Some(self.add_button()));
         tools
@@ -719,7 +815,7 @@ impl SceneTree {
 impl Now<'_> {
     fn listed(&self) -> Option<Listed> {
         let doc = self.doc?;
-        Some(Listed { path: doc.path.clone(), revision: doc.revision(), pictures: Rc::as_ptr(self.pictures) })
+        Some(Listed { path: doc.path.clone(), revision: doc.revision(), pictures: Rc::as_ptr(self.pictures), isolated: self.isolated_out.cloned() })
     }
 }
 
@@ -728,6 +824,7 @@ struct Listing<'a> {
     doc: &'a Document,
     pictures: &'a [Option<Rc<Path>>],
     children: Vec<Vec<usize>>,
+    isolated_out: Option<&'a HashSet<usize>>,
 }
 
 impl Listing<'_> {
@@ -742,6 +839,7 @@ impl Listing<'_> {
             differs: differs(node),
             is_seen: node.visible(&self.doc.source),
             is_locked: node.locked(&self.doc.source),
+            isolated_out: self.isolated_out.is_some_and(|hidden| hidden.contains(&id)),
         };
         Row { name: node.name.as_str().into(), depth, of }
     }
@@ -754,7 +852,11 @@ impl ViewModel for SceneTree {
     fn build(&self, parts: &mut Parts) {
         parts.head(HEAD, "Scene Tree", self.head_tools());
         if self.is_searching || !self.filter.is_empty() {
-            parts.field(SEARCH, Field { hint: "Name, t:Component or tag:value", is_search: true, ..Field::new(&self.filter) });
+            parts.field(SEARCH, Field { hint: "Name, t:Component, tag:value or uses:asset", is_search: true, ..Field::new(&self.filter) });
+            if let Some(matches) = self.matches.filter(|matches| *matches > 0) {
+                let message = if matches == 1 { "1 matching entity".to_owned() } else { format!("{matches} matching entities") };
+                parts.words("matches", message, Tone::Neutral);
+            }
         }
         let is_empty = self.rows.is_empty();
         if is_empty && self.filter.is_empty() && !self.is_remote && self.listed.is_some() {
@@ -765,16 +867,25 @@ impl ViewModel for SceneTree {
                     "Drag an asset into the viewport, or add an entity with +",
                 )
             };
-            return parts.own(NOTHING, None, says, |_| ());
+            parts.own(NOTHING, None, says, |_| ());
+        } else {
+            let lines: Rc<dyn LineSource> = Rc::<Lines>::clone(&self.lines);
+            let empty = match (self.is_remote, self.filter.is_empty()) {
+                (_, false) => "No matching entities",
+                (true, true) => "Waiting for the game",
+                (false, true) => "",
+            };
+            let at = self.at.and_then(|at| self.line_of(at));
+            parts.list(TREE, Rows::new(lines).chosen(at).several().landing(self.landing).empty(empty).wrong(self.wrong.clone()));
         }
-        let lines: Rc<dyn LineSource> = Rc::<Lines>::clone(&self.lines);
-        let empty = match (self.is_remote, self.filter.is_empty()) {
-            (_, false) => "No matching entities",
-            (true, true) => "Waiting for the game",
-            (false, true) => "",
-        };
-        let at = self.at.and_then(|at| self.line_of(at));
-        parts.list(TREE, Rows::new(lines).chosen(at).several().landing(self.landing).empty(empty).wrong(self.wrong.clone()));
+        if self.sets_button().is_some() {
+            let add = Tool::new(ADD, "").with_icon(Some(Icon::ADD)).with_tip("Save selected entities").off(self.selected.is_none());
+            let menu = Tool::new(SETS, "").with_icon(Some(Icon::MORE)).with_tip("Selection Sets").off(self.sets.is_empty());
+            parts.head(SET_HEAD, "Selection Sets", vec![add, menu]);
+            if !self.sets.is_empty() {
+                parts.list(SET_ROWS, Rows::new(Rc::new(SetLines(Rc::clone(&self.sets)))).at_most(4));
+            }
+        }
     }
 
     fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {
@@ -788,6 +899,10 @@ impl ViewModel for SceneTree {
                     self.forget();
                 }
             },
+            (SET_HEAD, Said::Pressed(id)) if id == ADD => self.wish(Wish::SaveSet),
+            (SET_HEAD, Said::Pressed(id)) if id == SETS => self.wish(Wish::SelectionSets),
+            (SET_ROWS, Said::Took(line, Taken::Pressed | Taken::Entered)) => self.wish(Wish::RecallSet(line)),
+            (SET_ROWS, Said::Tool(line, _)) => self.wish(Wish::ManageSet(line)),
             (SEARCH, Said::Typed(text)) => {
                 self.filter = text;
                 self.is_searching = true;
@@ -813,7 +928,12 @@ impl ViewModel for SceneTree {
             }
             (TREE, Said::Tool(line, which)) => {
                 if let Some(id) = self.entity_on(line) {
-                    self.wish(if which == 0 { Wish::Show(id) } else { Wish::Lock(id) });
+                    let isolated_out = matches!(self.rows.get(line).map(|row| &row.of), Some(Of::Entity { isolated_out: true, .. }));
+                    self.wish(match which {
+                        0 if isolated_out => Wish::ExitIsolate,
+                        0 => Wish::Show(id),
+                        _ => Wish::Lock(id),
+                    });
                 }
             }
             (TREE, Said::Writing(name)) => self.wrong = name.trim().is_empty().then(|| "Entity name required".to_owned()),

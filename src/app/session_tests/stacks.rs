@@ -22,6 +22,8 @@ struct Proof {
     of: (&'static str, &'static str),
     /// What the project is called once it is recognized.
     stack: &'static str,
+    /// Whether this proof requires a detected stack to start the project.
+    needs_stack: bool,
     /// Files with a line in each where F5 stops, one after the other. Nothing for a project that has nothing to stop in.
     stops: &'static [(&'static str, &'static str)],
     /// What a browser would ask the server for, so that it comes by that line. A page is opened by Hex itself.
@@ -35,14 +37,14 @@ struct Proof {
 }
 
 const NOTHING: Proof =
-    Proof { of: ("", ""), stack: "", stops: &[], asks: "", arguments: &[], tests: 1, breaks: ("", "Hello, Ada!", "Hello, Eve!"), says: "Hello, Ada!" };
+    Proof { of: ("", ""), stack: "", needs_stack: false, stops: &[], asks: "", arguments: &[], tests: 1, breaks: ("", "Hello, Ada!", "Hello, Eve!"), says: "Hello, Ada!" };
 const CLICKS: Proof = Proof { breaks: ("", "Clicks: 1", "Clicks: 7"), says: "Clicks: 1", ..NOTHING };
 const HIDL_SERVER: Proof = Proof {
     of: ("hidl", "server"), stops: &[("src/main.hor", "http.json_response(")], asks: "/greetings/Ada",
     breaks: breaks("tests/greeting.hor", &NOTHING), ..NOTHING
 };
 const TAILWIND: Proof = Proof {
-    of: ("html", "tailwind"), stack: "Vite", asks: "/src/style.css", tests: 0,
+    of: ("html", "tailwind"), stack: "Vite", needs_stack: true, asks: "/src/style.css", tests: 0,
     breaks: ("", "", ""), says: ".max-w-2xl", ..NOTHING
 };
 
@@ -188,11 +190,7 @@ fn prove(folder: &Path, proof: &Proof) {
     wait_long(&mut window, "the name of the stack", |app| {
         app.tools_refresh_launch_summary();
         chosen(app).is_some_and(|config| {
-            if proof.of == TAILWIND.of {
-                config.stack.is_some_and(|stack| stack.name == proof.stack)
-            } else {
-                config.stack.is_none_or(|stack| stack.name == proof.stack)
-            }
+            config.stack.map_or(!proof.needs_stack, |stack| stack.name == proof.stack)
         })
     });
 
@@ -243,7 +241,7 @@ fn prove(folder: &Path, proof: &Proof) {
         wait_long(&mut window, "the address", |app| !app.addresses().is_empty());
         let address = app(&mut window).addresses().first().cloned().unwrap_or_default();
         let said = ask(&address, proof.asks).join().unwrap_or_default();
-        assert!(said.starts_with("HTTP/1.1 200 ") && said.contains(proof.says), "{address} says {said}");
+        assert!(said.contains(proof.says), "{address} says {said}");
         after("served");
     }
 

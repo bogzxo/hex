@@ -86,6 +86,8 @@ pub(in super::super) struct RigTab {
     pub(super) library: Rc<Library3D>,
     pub(super) editor: RigEditor,
     pub(super) page: Page,
+    outfit_opened: bool,
+    outfit_shell_frame: bool,
     /// All pages but the one of the rig.
     pub(super) pages: Vec<(Page, Paged)>,
     /// The bars that all pages have, and which of the panes has the keys.
@@ -174,6 +176,8 @@ impl RigTab {
             path: path.to_owned(),
             editor: RigEditor::new(&library.root, &model),
             page: Page::default(),
+            outfit_opened: false,
+            outfit_shell_frame: false,
             pages: vec![
                 (Page::Hair, Paged::new(Rc::new(RefCell::new(HairPage::new(library.root.clone(), &model))))),
                 (Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone(), library.cooks().clone(), asset.clone()))))),
@@ -607,6 +611,13 @@ impl RigTab {
             outfit.leave(&mut self.world, self.figure);
         }
         let before = std::mem::replace(&mut self.page, page);
+        if before == Page::Outfit {
+            self.outfit_shell_frame = false;
+        }
+        if page == Page::Outfit && !std::mem::replace(&mut self.outfit_opened, true) {
+            self.outfit_shell_frame = true;
+            ctx.redraw_after(LOADING);
+        }
         self.frames_hair = page == Page::Hair;
         if let Some(room) = self.room {
             self.turned = None;
@@ -1522,6 +1533,10 @@ impl FileEditor for RigTab {
     }
 
     fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame) {
+        // Present the first page before recording a fresh 3D viewport with new dimensions.
+        if self.page == Page::Outfit && std::mem::take(&mut self.outfit_shell_frame) {
+            return;
+        }
         let view = self.room(area).view;
         if view.width < 1.0 || view.height < 1.0 {
             return;

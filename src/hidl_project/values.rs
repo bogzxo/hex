@@ -82,6 +82,7 @@ pub enum Kind {
     Seconds { least: u32, most: u32 },
     Megabytes { least: u32, most: u32 },
     Number,
+    Share,
     /// A text in quotes.
     Text,
     /// What a project is called, a text in quotes too.
@@ -162,6 +163,7 @@ impl Kind {
                 }
             }
             Self::Megabytes { .. } | Self::Number => text.parse().ok().map(number),
+            Self::Share => text.parse::<f64>().ok().filter(|value| (0.0..=1.0).contains(value)).map(Value::Number),
             Self::Text | Self::Name | Self::File(_) => literal(text, |value| if let data::Value::Text(text) = value { Some(word(text)) } else { None }),
             Self::Version => is_version(text).then(|| word(text)),
             Self::Function => (text.contains('.') && text.split('.').all(is_name)).then(|| word(text)),
@@ -217,6 +219,7 @@ impl Kind {
             (Self::Function, _) if self.read(text).is_none() => {
                 Some("Enter the full name of a function, such as Yard.main".to_owned())
             }
+            (Self::Share, Value::Number(value)) if !(0.0..=1.0).contains(value) => Some("Enter a percentage from 0 to 100".to_owned()),
             (Self::Packages, Value::Object(packages)) => packages.iter().find_map(|(name, version)| {
                 if !is_name(name) {
                     return Some(format!("{name:?} isn't a valid package name"));
@@ -233,6 +236,7 @@ impl Kind {
         match self {
             Self::Switch => matches!(value, Value::Bool(_)),
             Self::Seconds { .. } | Self::Megabytes { .. } | Self::Number => matches!(value, Value::Number(_)),
+            Self::Share => matches!(value, Value::Number(value) if (0.0..=1.0).contains(value)),
             Self::Texts => matches!(value, Value::Array(_)),
             Self::Abilities => matches!(value, Value::Array(_) | Value::Null),
             Self::Packages => matches!(value, Value::Object(_)),
@@ -245,7 +249,7 @@ impl Kind {
     fn nothing(&self) -> Value {
         match self {
             Self::Switch => Value::Bool(false),
-            Self::Seconds { .. } | Self::Megabytes { .. } | Self::Number => Value::Number(0.0),
+            Self::Seconds { .. } | Self::Megabytes { .. } | Self::Number | Self::Share => Value::Number(0.0),
             Self::Texts => Value::Array(vec![]),
             // Without a word about it a program may do everything.
             Self::Abilities => Value::Null,
@@ -335,6 +339,7 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
                 "typing" => Some(Value::String("checked".to_owned())),
                 "loading_screen" => Some(Value::Bool(true)),
                 "simulate_ahead" | "fullscreen" => Some(Value::Bool(false)),
+                "fixed_update_budget_share" => Some(Value::Number(0.5)),
                 _ => None,
             };
         }
@@ -386,6 +391,15 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
             "Simulates the next frame while the last one is rendered. Raises the frame rate of CPU-bound games, adds up to one frame of input delay.",
         )
         .only_if(is_game),
+        Row::new(
+            Place::Project,
+            "fixed_update_budget_share",
+            "Fixed Update Budget",
+            Kind::Share,
+            "Time for fixed updates as a percentage of the frame interval. Set to 0% to disable the limit.",
+        )
+        .only_if(is_game)
+        .more(),
         Row::new(Place::Project, "fullscreen", "Full Screen", Kind::Switch, "Starts the game in full screen. Ignored while Hex debugs it.").only_if(is_game),
         Row::new(
             Place::Project,
@@ -645,7 +659,7 @@ mod tests {
     fn only_a_game_is_asked_about_what_only_a_game_has() {
         let shown = |makes| rows(makes).iter().filter(|row| row.is_shown()).map(Row::key).collect::<Vec<_>>();
         let (game, program, code) = (shown(Makes::Game), shown(Makes::Program), shown(Makes::Code));
-        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.simulate_ahead", "project.fullscreen", "project.keep"] {
+        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.simulate_ahead", "project.fixed_update_budget_share", "project.fullscreen", "project.keep"] {
             assert!(game.iter().any(|one| one == key), "{key}");
             assert!(!program.iter().chain(&code).any(|one| one == key), "{key}");
         }
@@ -657,6 +671,17 @@ mod tests {
         for row in rows(Makes::Program).iter().chain(&rows(Makes::Code)).filter(|row| row.is_shown()) {
             assert!(!row.what.contains("game") && !row.what.contains("player") && !row.label.contains("Game"), "{}: {}", row.label, row.what);
         }
+    }
+
+    #[test]
+    fn fixed_update_budget_round_trips_as_a_share() {
+        let rows = rows(Makes::Game);
+        let row = rows.iter().find(|row| row.key() == "project.fixed_update_budget_share").unwrap();
+        assert_eq!(row.usual, Some(Value::Number(0.5)));
+        assert_eq!(row.kind.read("0.35"), Some(Value::Number(0.35)));
+        assert_eq!(row.kind.read("1.01"), None);
+        assert_eq!(row.changed_to(&Value::Number(0.0)).text.as_deref(), Some("0"));
+        assert_eq!(row.changed_to(&Value::Number(0.5)).text, None);
     }
 
     #[test]

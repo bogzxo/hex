@@ -16,6 +16,12 @@ Changes in Hex, by version.
 - **Inspector:** the fields of `Material3D` are in groups: textures, displacement, emission, coat, glass, detail, layer, fabric, sheer, skin, brushed metal and weather.
 - **Separate textures** for occlusion, roughness, metallic and height. Export packs them into one.
 
+### Paths
+
+- **Road materials** draw road surfaces and their junctions. Pick a surface, a junction material and a terrain layer in the Path panel.
+- **Along Path** lays several models on the same path. Repeat places instances, Bend bends the model around turns, and control point models can place poles.
+- **Cables, ropes and pipes** follow a path with editable radius, sag, spacing and material.
+
 ### Clothes
 
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
@@ -23,15 +29,40 @@ Changes in Hex, by version.
 
 - **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
 
+### 3D scene editing
+
+- **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.
+- **Ruler** measures one segment or a chain in metres. The camera menu saves up to nine views per scene. **Selection Sets** recall groups of entities, and `uses:asset` searches the scene tree for authored references.
+- The viewport shows editable light and spatial sound ranges and can preview the navigation mesh or test a route. **Audio Area 3D** plays a sound within a box or ellipsoid with a configurable fade and reverb.
+
 ### Databases
 
 - **SQLite files** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) open as a list of tables and views with their rows. Hex only reads them here.
 - **PostgreSQL:** `Database: Connect...` lists the servers named in `.env`, `appsettings.json`, `application.properties`, `application.yml` and `compose.yaml`, and takes any other address. Hex connects only after **Connect**. Encryption with a verified certificate is the default for servers on other computers.
-- **Passwords** are asked for when they are needed. If you save one, it is stored in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, never in a file.
+- **Passwords** are typed beside the server if the project doesn't name one. If you save one, it is stored in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, never in a file.
 - **SQL:** Ctrl+Enter in a `.sql` file runs the statement at the cursor, or the selected ones. The rows appear below the editor, 500 at a time. Errors are marked at their place in the file.
 - **Completion** in `.sql` files offers the tables and columns of the connected database.
 - **Allow Changes** is off for each new connection. SQLite files are then opened for reading only, and PostgreSQL runs each statement in a read-only transaction. With it on, Hex asks before `DELETE` or `UPDATE` without `WHERE` and before `TRUNCATE` and `DROP`.
 - **Agents** can read a database after you allow it. For a server on another computer Hex asks for each query. They can't change a database.
+
+## HexRS 5.1.1
+
+### Projects
+
+- **New Project** offers HIDL Web Server and HTML with Tailwind. Creating a project with the skills for agents takes a few seconds instead of up to a minute on a busy disk.
+
+### Engine workspace
+
+- **Films** wait until light probes and shader pipelines are ready, however long that takes, as long as they make progress.
+- **Strands of hair** are there from the first frame of a film or game. Figures that enter a film later load their hair before the next frame. Before, a game could wait 10 seconds longer on the loading screen and then show hair cards.
+
+### Extensions
+
+- **Snippets:** the command of the extension is now called Insert Extension Snippet in the Command Palette.
+
+### Updates
+
+- **macOS and Linux:** Hex can open the installer for a newer version when the signed list of updates names one.
 
 ## HexRS 5.1
 
