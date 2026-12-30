@@ -15,7 +15,7 @@ use horizon::components3d::{GarmentFile, Hair3D};
 use horizon::graphics::{Filter, Image};
 use horizon::hair3d::{HairEdit, HairHint, HairHintMark, HairRegionRoot, HairTool};
 use horizon::render3d::StrandAt;
-use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, HeadField, LONGEST, MOST_PARTINGS};
+use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairRing, HairStyle, HeadField, LONGEST, MOST_PARTINGS, MOST_RINGS};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
@@ -98,16 +98,26 @@ struct Over {
 enum ControlTool {
     Guide,
     Parting,
+    Tie,
 }
 
-const CONTROLS: [(ControlTool, &str, &str); 2] = [
+const CONTROLS: [(ControlTool, &str, &str); 3] = [
     (ControlTool::Guide, "Handles", "H"),
     (ControlTool::Parting, "Parting Line", "P"),
+    (ControlTool::Tie, "Hair Tie", "T"),
 ];
 
 enum PartingDrag {
     Draw { line: usize, path: Vec<Vec3> },
     Move { line: usize, point: usize },
+}
+
+struct TieDrag {
+    index: usize,
+    strand: StrandAt,
+    pose: Affine3A,
+    ring: HairRing,
+    offset: Vec3,
 }
 
 struct HandleDrag {
@@ -190,6 +200,8 @@ pub(super) struct HairPage {
     control: Option<ControlTool>,
     parting_drag: Option<PartingDrag>,
     selected_parting: Option<usize>,
+    tie_drag: Option<TieDrag>,
+    selected_tie: Option<usize>,
     handle_strand: Option<u32>,
     handle_index: Option<usize>,
     handle_drag: Option<HandleDrag>,
@@ -269,6 +281,8 @@ impl HairPage {
         self.handle_drag = None;
         self.parting_drag = None;
         self.selected_parting = None;
+        self.tie_drag = None;
+        self.selected_tie = None;
         self.handle_strand = None;
         self.handle_index = None;
         self.check_again = false;
@@ -388,7 +402,7 @@ impl HairPage {
             }
         }
         if self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some()
-            || self.region_number.is_some() || self.parting_drag.is_some()
+            || self.region_number.is_some() || self.parting_drag.is_some() || self.tie_drag.is_some()
         {
             return;
         }
@@ -580,6 +594,58 @@ impl HairPage {
             }
         };
         self.revision += u64::from(open.edit.set_parting(line, controls, reach));
+    }
+
+    fn tie_number(&self) -> Option<usize> {
+        let open = self.open.as_ref()?;
+        self.selected_tie.or_else(|| open.edit.style().rings.len().checked_sub(1))
+    }
+
+    fn grab_tie(&mut self, look: &Look) -> bool {
+        let Some(open) = &mut self.open else { return false };
+        let (index, strand, pose, ring, is_new) = if let Some((handle, pose)) = look.handle
+            && let HandleKind::Tie(index) = handle.kind
+        {
+            let Some(&ring) = open.edit.style().rings.get(index) else { return false };
+            (index, handle.strand, pose, ring, false)
+        } else {
+            let Some(hit) = look.strand else { return false };
+            let index = open.edit.style().rings.len();
+            if index >= MOST_RINGS {
+                self.say("Drag an existing hair tie to tighten it", false);
+                return false;
+            }
+            let Some(ring) = open.edit.ring_at_strand(hit.at) else { return false };
+            (index, hit.at, hit.pose, ring, true)
+        };
+        let center = pose.transform_point3(ring.middle);
+        let Some(at) = plane_meets(look.ray, center, look.ahead) else { return false };
+        let offset = pose.inverse().transform_vector3(at - center);
+        open.edit.begin_named_stroke("Hair Tie");
+        if is_new && !open.edit.set_ring(index, ring) {
+            open.edit.cancel_stroke();
+            self.say("Choose a section of hair with room for the tie", false);
+            return false;
+        }
+        self.selected_tie = Some(index);
+        let strand = open.edit.ring_strand(index).unwrap_or(strand);
+        self.tie_drag = Some(TieDrag { index, strand, pose, ring, offset });
+        self.over = None;
+        self.said = None;
+        self.revision += 1;
+        true
+    }
+
+    fn drag_tie(&mut self, look: &Look) {
+        let Some((open, drag)) = self.open.as_mut().zip(self.tie_drag.as_ref()) else { return };
+        let pose = look.held_pose.unwrap_or(drag.pose);
+        let center = pose.transform_point3(drag.ring.middle);
+        let Some(at) = plane_meets(look.ray, center, look.ahead) else { return };
+        let shift = at - center - pose.transform_vector3(drag.offset);
+        let right = look.ahead.cross(Vec3::Y).normalize_or(Vec3::X);
+        let radius = (drag.ring.radius + 0.75 * shift.dot(right)).clamp(0.008, 0.055);
+        let ring = HairRing { radius, ..drag.ring };
+        self.revision += u64::from(open.edit.set_ring(drag.index, ring));
     }
 
     // ---- Strokes
@@ -885,6 +951,9 @@ impl PageModel for HairPage {
         if line == TOOLS.len() + 1 {
             return Some("Draw a line along the scalp. Drag any of its five points to move it.".into());
         }
+        if line == TOOLS.len() + 2 {
+            return Some("Click a section of hair to place a tie. Drag left to tighten it.".into());
+        }
         TOOLS.get(line).map(|(_, _, tip, _)| (*tip).to_owned())
     }
 
@@ -998,6 +1067,7 @@ impl PageModel for HairPage {
             let text = match control {
                 ControlTool::Guide => "Click the hair to choose a guide. Drag a handle to move it.",
                 ControlTool::Parting => "Draw a line along the scalp. Drag a point to move the parting.",
+                ControlTool::Tie => "Click a section of hair to place a tie. Drag its center left to tighten it.",
             };
             return (text.into(), false);
         }
@@ -1165,6 +1235,7 @@ impl PageModel for HairPage {
             return match control {
                 ControlTool::Guide => self.grab_handle(look),
                 ControlTool::Parting => self.grab_parting(look),
+                ControlTool::Tie => self.grab_tie(look),
             };
         }
         let tool = if held.shift { HairTool::Smooth } else { self.tool };
@@ -1183,6 +1254,9 @@ impl PageModel for HairPage {
     }
 
     fn drag(&mut self, look: &Look) {
+        if self.tie_drag.is_some() {
+            return self.drag_tie(look);
+        }
         if self.parting_drag.is_some() {
             return self.drag_parting(look);
         }
@@ -1231,7 +1305,7 @@ impl PageModel for HairPage {
     /// The stroke is one step of Undo.
     fn let_go(&mut self, keeps: bool) {
         let was_held = self.held.take().is_some() | self.region_drag.take().is_some() | self.handle_drag.take().is_some()
-            | self.region_number.take().is_some() | self.parting_drag.take().is_some();
+            | self.region_number.take().is_some() | self.parting_drag.take().is_some() | self.tie_drag.take().is_some();
         let Some(open) = self.open.as_mut().filter(|_| was_held) else { return };
         if keeps {
             open.edit.end_stroke();
@@ -1253,7 +1327,7 @@ impl PageModel for HairPage {
 
     fn key(&mut self, key: Key, held: Modifiers) -> bool {
         if is_plain(held) {
-            if let Some(index) = [Key::H, Key::P].into_iter().position(|own| own == key) {
+            if let Some(index) = [Key::H, Key::P, Key::T].into_iter().position(|own| own == key) {
                 return self.choose_tool(TOOLS.len() + index);
             }
             let keys = [Key::Number1, Key::Number2, Key::Number3, Key::Number4, Key::Number5, Key::Number6, Key::Number7, Key::Number8];
@@ -1309,6 +1383,9 @@ impl PageModel for HairPage {
         match self.control.filter(|_| !self.shows_saved) {
             Some(ControlTool::Guide) => self.handle_strand.map_or_else(Vec::new, |strand| self.handle_options(strand)),
             Some(ControlTool::Parting) => self.parting_handles(),
+            Some(ControlTool::Tie) => self.hair_tie().zip(self.tie_number()).into_iter().map(|((strand, ring), index)| GuideHandle {
+                kind: HandleKind::Tie(index), index: 0, strand, place: ring.middle, selected: self.tie_drag.is_some(),
+            }).collect(),
             None => vec![],
         }
     }
@@ -1321,8 +1398,17 @@ impl PageModel for HairPage {
         }
     }
 
+    fn hair_tie(&self) -> Option<(StrandAt, HairRing)> {
+        if self.control != Some(ControlTool::Tie) || self.shows_saved {
+            return None;
+        }
+        let open = self.open.as_ref()?;
+        let index = self.tie_number()?;
+        Some((open.edit.ring_strand(index)?, *open.edit.style().rings.get(index)?))
+    }
+
     fn held_strand(&self) -> Option<StrandAt> {
-        self.handle_drag.as_ref().map(|drag| drag.chosen.strand)
+        self.handle_drag.as_ref().map(|drag| drag.chosen.strand).or_else(|| self.tie_drag.as_ref().map(|drag| drag.strand))
     }
 
     fn region_roots(&self) -> Vec<HairRegionRoot> {

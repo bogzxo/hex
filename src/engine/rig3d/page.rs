@@ -93,6 +93,7 @@ pub(super) struct StrandLook {
 pub(super) enum HandleKind {
     Guide(u32),
     Parting(usize),
+    Tie(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -233,6 +234,7 @@ pub(super) trait PageModel {
     fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
     fn guide_handles(&self) -> Vec<GuideHandle> { vec![] }
     fn parting_path(&self) -> Vec<GuideHandle> { vec![] }
+    fn hair_tie(&self) -> Option<(horizon::render3d::StrandAt, horizon::render3d::hair::HairRing)> { None }
     fn held_strand(&self) -> Option<horizon::render3d::StrandAt> { None }
     fn hair_view_stats(&mut self, _now: Instant, _strands: u32, _gpu_ms: Option<f32>) -> bool { false }
     fn panel_revision(&self) -> u64 { 0 }
