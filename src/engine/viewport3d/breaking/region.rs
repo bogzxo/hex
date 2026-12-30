@@ -1087,7 +1087,18 @@ entity Wall {
         let mut shown = Shown::new(source);
         shown.look();
         shown.view_mut().begin_region();
-        shown.look();
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            shown.look();
+            let ready = shown.view().view3d.borrow().as_ref()
+                .and_then(|view| view.breaking.as_ref())
+                .is_some_and(|open| bake_state(open) == Some(BakeState::Missing));
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < until, "cut bake state never settled");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         shown.view_mut().press_region(Part::Row(SAVED_FIRST, 0));
         shown.view_mut().type_cut_number(SIZE_X, "1.2").unwrap();
         assert!(shown.view_mut().type_cut_name("Cut 2").is_err());
@@ -1141,7 +1152,18 @@ entity Wall {
         let mut shown = Shown::new(source);
         shown.look();
         shown.view_mut().begin_region();
-        shown.look();
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            shown.look();
+            let ready = shown.view().view3d.borrow().as_ref()
+                .and_then(|view| view.breaking.as_ref())
+                .is_some_and(|open| bake_state(open) == Some(BakeState::Missing));
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < until, "cut bake state never settled");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let row = |at| move |hit: &Hit| *hit == Hit::View3D(Chip::Tool(Part::Row(SAVED_FIRST, at)));
         let first = shown.area(row(0)).center();
         shown.click(first);
@@ -1203,7 +1225,18 @@ entity Wall {
         let mut shown = Shown::new(source);
         shown.look();
         shown.view_mut().begin_region();
-        shown.look();
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            shown.look();
+            let ready = shown.view().view3d.borrow().as_ref()
+                .and_then(|view| view.breaking.as_ref())
+                .is_some_and(|open| bake_state(open) == Some(BakeState::Missing));
+            if ready {
+                break;
+            }
+            assert!(Instant::now() < until, "cut bake state never settled");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let more = shown.area(|hit| *hit == Hit::View3D(Chip::Tool(Part::RowMenu(SAVED_FIRST, 1))));
         let view = shown.view();
         let menu = Widget::context_menu_at(view, Shown::BOUNDS, more.center());
