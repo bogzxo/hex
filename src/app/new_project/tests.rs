@@ -376,16 +376,13 @@ fn an_empty_project_is_made_for_another_language() {
 #[test]
 fn it_opens_at_once() {
     let mut desk = Desk::new("quickly");
-    // The first frames of a window put much together that has nothing to do with this one.
-    for _ in 0..10 {
-        desk.window.frame();
-    }
-    let begin = Instant::now();
+    // Keep tool discovery pending through the first frame of the form.
+    let (report, news) = channel();
+    desk.app().new_project_state.news = Some(news);
     desk.open();
-    let took = begin.elapsed();
     assert!(desk.is_open());
-    let most = if cfg!(debug_assertions) { 250 } else { 50 };
-    assert!(took.as_millis() < most, "{took:?}");
+    assert!(desk.app().new_project_state.news.is_some());
+    drop(report);
 }
 
 /// Its folder is the one that Hex starts extensions from, and F5 starts it there with its files as they are now.

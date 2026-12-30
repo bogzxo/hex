@@ -578,9 +578,14 @@ mod tests {
         window.types("x");
         let typed = text(app(&mut window));
         let held = server.hold_back();
-        let start = Instant::now();
-        saves(&mut window);
-        assert!(start.elapsed() < ACTION_WAIT + FORMAT_WAIT, "one wait and not one for each step");
+        let hex = app(&mut window);
+        hex.dispatch(AppAction::SaveActive);
+        let save = hex.whole_file.save.as_mut().expect("the pending code action");
+        assert_eq!(save.files[0].step, Step::Actions(FIX_ALL));
+        save.files[0].deadline = Instant::now();
+        hex.whole_file_tick();
+        assert!(hex.whole_file.save.is_none(), "the first timeout skips the remaining steps");
+        hex.editor.finish_saves();
         assert_eq!(fs::read_to_string(&file).expect("the file"), typed);
 
         // What was typed while the server thought is saved, and its answer is not for this text.
