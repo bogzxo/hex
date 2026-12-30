@@ -257,9 +257,8 @@ impl EngineWorkspaceView {
         if let (Some(open), Some(index)) = (&view.breaking, self.selected())
             && let Some(place) = view.scene.id_of(index).and_then(|id| view.scene.world.world_matrix(id))
         {
-            if open.places_region() {
-                over.plates.push(Plate::new(PlateCorner::BottomLeft)
-                    .line("Drag the region onto a corner, an edge or a wall. Everything outside stays as it is."));
+            if let Some(hint) = open.region_hint() {
+                over.plates.push(Plate::new(PlateCorner::BottomLeft).line(hint));
             }
             for shape in open.shapes(place.into(), theme) {
                 over.shapes.push(shape);

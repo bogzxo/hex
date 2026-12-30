@@ -1792,10 +1792,12 @@ impl EngineWorkspaceView {
             ctx.open_context_menu(point);
             return;
         }
+        let placing_cut = self.view3d.get_mut().as_ref().and_then(|view| view.breaking.as_ref())
+            .is_some_and(breaking::Breaking::places_region);
         match found {
             Some(id) if also => self.choose_also(id),
-            // Beside everything with Shift held is a miss, and the selection stays.
-            None if also => {}
+            // Empty space keeps the selection while extending it or placing a cut.
+            None if also || placing_cut => {}
             found => self.select(found),
         }
         if let Some(id) = found {

@@ -75,6 +75,7 @@ pub(super) struct Regions {
     pub(super) writing: bool,
     error: Option<String>,
     bake: Option<BakeState>,
+    not_applied: bool,
     checking: Option<Receiver<BakeState>>,
     changed: Option<Instant>,
 }
@@ -87,7 +88,6 @@ impl Regions {
     pub(super) fn read(&mut self, document: &Document, index: usize, scene: &DocumentWorld3D) {
         self.mesh = None;
         self.triangles.clear();
-        self.bake = None;
         self.checking = None;
         self.changed = Some(Instant::now());
         let components = scene.components_of(document, index);
@@ -100,6 +100,10 @@ impl Regions {
             .zip(components)
             .filter_map(|(part, id)| Some((part.name.clone(), scene.world.component::<Cut3D>(id?)?.clone())))
             .collect();
+        if self.saved.is_empty() {
+            self.bake = None;
+            self.not_applied = false;
+        }
         self.page = self.page.min(self.saved.len().saturating_sub(1) / SAVED_ROWS);
         if let Some(name) = &self.selected {
             match self.saved.iter().find(|(known, _)| name == known) {
@@ -124,15 +128,18 @@ impl Regions {
             self.checking = None;
             return Some(0.0);
         }
-        if self.saved.is_empty() || self.writing || self.bake.is_some() {
+        if self.saved.is_empty() || self.writing {
             return None;
         }
-        if self.changed.is_some_and(|since| since.elapsed() < super::REST) {
+        let since = self.changed?;
+        if since.elapsed() < super::REST {
             return Some(LOADING);
         }
+        self.changed = None;
         let entity = scene.world.entity(id)?;
         let mesh = entity.enabled_components::<Mesh3D>().next().map(|mesh| &mesh.asset);
         let cut = entity.enabled_components::<Cut3D>().next();
+        self.not_applied = cut.is_some_and(|cut| cut.baked.is_empty());
         let Some(cut) = cut else {
             let still_baked = mesh.is_some_and(|mesh| self.saved.iter().any(|(_, cut)| cut.baked == *mesh));
             self.bake = Some(if still_baked { BakeState::Outdated } else { BakeState::UpToDate });
@@ -159,6 +166,17 @@ impl Regions {
         self.active && self.picking && !self.writing
     }
 
+    pub(super) fn placement_hint(&self) -> Option<&'static str> {
+        if !self.wants_placement() {
+            return None;
+        }
+        Some(if self.draft.shape == RegionShape::Stroke {
+            "Drag across the model to mark the cut."
+        } else {
+            "Drag the region onto a corner, an edge or a wall. Everything outside stays as it is."
+        })
+    }
+
     fn fresh(&mut self) {
         self.selected = None;
         self.placed = false;
@@ -182,7 +200,7 @@ impl Regions {
     }
 
     pub(super) fn lines(&self) -> Vec<Line> {
-        let mut lines = vec![Line::Title("Break"), Line::Pick(super::TAB, &super::TABS, 0, "Step"), area(true)];
+        let mut lines = vec![Line::Title("Break"), area(true)];
         if let Some(why) = &self.error {
             lines.push(Line::Note(why.clone()));
         }
@@ -251,7 +269,7 @@ impl Regions {
                 "Approximate number of rubble pieces",
             ));
         }
-        lines.push(Line::Said(SEED, format!("Seed  {}", cut.seed), "Choose a new fracture seed"));
+        lines.push(Line::Buttons(vec![(SEED, format!("New Seed  ({})", cut.seed), "Choose a new fracture seed")]));
         for (row, (name, cut)) in self.saved.iter().skip(self.page * SAVED_ROWS).take(SAVED_ROWS).enumerate() {
             let mark = if self.selected.as_ref() == Some(name) { "●" } else { "○" };
             let result = if cut.removed == CutRemoved3D::Rubble {
@@ -273,24 +291,22 @@ impl Regions {
         }
         let mut buttons = Vec::new();
         if self.selected.is_some() {
-            buttons.push((REMOVE, "Remove".to_owned(), "Remove this region and apply the remaining cuts"));
+            buttons.push((REMOVE, "Remove Cut".to_owned(), "Remove this cut and apply the others"));
             buttons.push((NEW, "New".to_owned(), "Start another region"));
         }
         if self.placed {
             let label = if self.selected.is_some() { "Apply" } else { "Add Cut" };
-            buttons.push((ADD, label.to_owned(), "Bake the regions into a model"));
+            buttons.push((ADD, label.to_owned(), "Bake the cuts into a model"));
         }
         if !buttons.is_empty() {
             lines.push(Line::Buttons(buttons));
         }
-        let status = match self.bake {
-            Some(BakeState::UpToDate) => Some("Up to date"),
-            Some(BakeState::Outdated) => Some("Outdated. The model or the cuts have changed."),
-            Some(BakeState::Missing) => Some("The file is missing or can't be read."),
-            None => None,
-        };
-        if let Some(status) = status {
-            lines.push(Line::Note(status.to_owned()));
+        match self.bake {
+            Some(BakeState::UpToDate) => lines.push(Line::Said(STATUS, "Up to date".into(), "")),
+            Some(BakeState::Outdated) => lines.push(Line::Note("Outdated. The model or the cuts have changed.".into())),
+            Some(BakeState::Missing) if self.not_applied => lines.push(Line::Note("Not applied yet.".into())),
+            Some(BakeState::Missing) => lines.push(Line::Note("The file is missing or can't be read.".into())),
+            None => {}
         }
         if matches!(self.bake, Some(BakeState::Outdated | BakeState::Missing)) {
             lines.push(Line::Buttons(vec![(APPLY_ALL, "Apply Cuts".to_owned(), "Bake all enabled cuts")]));
@@ -487,7 +503,7 @@ impl EngineWorkspaceView {
         } else {
             state.triangles.iter().filter_map(|triangle| meets(from, along, triangle)).min_by(f32::total_cmp)
         };
-        let Some(away) = away else { return true };
+        let Some(away) = away else { return false };
         let at = local_from + local_along * away;
         if state.draft.shape == RegionShape::Stroke {
             if !state.stroke_started {
@@ -638,6 +654,17 @@ pub(super) fn test_imported_cut(open: &mut Breaking) {
     test_cut(open);
     open.region.draft.center = Vec3::new(0.85, 0.85, 0.5);
     open.region.draft.removed = CutRemoved3D::Vanish;
+}
+
+#[cfg(test)]
+pub(super) fn test_stroke(open: &mut Breaking) {
+    open.region.draft.shape = RegionShape::Stroke;
+    open.region.picking = true;
+}
+
+#[cfg(test)]
+pub(super) fn points(open: &Breaking) -> &[Vec3] {
+    &open.region.draft.points
 }
 
 #[cfg(test)]

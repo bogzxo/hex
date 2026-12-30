@@ -315,7 +315,6 @@ impl Breaking {
         }
     }
 
-    /// What is anchored, the center of the cuts and where it is hit, for an entity that stands at `place`.
     pub(super) fn region_is_writing(&self) -> bool {
         self.region.active && self.region.writing
     }
@@ -324,6 +323,11 @@ impl Breaking {
         self.region.wants_placement()
     }
 
+    pub(super) fn region_hint(&self) -> Option<&'static str> {
+        self.region.placement_hint()
+    }
+
+    /// What is anchored, the center of the cuts and where it is hit, for an entity that stands at `place`.
     pub fn shapes(&self, place: Affine3A, theme: &Theme) -> Vec<Shape> {
         if self.region.active {
             return self.region.shapes(place, theme);
@@ -856,6 +860,35 @@ mod tests {
         assert_eq!(shown.source(), before);
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), cut);
+    }
+
+    #[test]
+    fn a_pointer_stroke_survives_a_press_beside_the_wall() {
+        let (_folder, mut shown) = shown(WALL);
+        let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+        view.stage.camera = horizon::scene_view::ViewCamera::towards(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let area = Shown::BOUNDS;
+        let at = |point: Vec3| area.min() + view.stage.camera.on_screen(point, area.size()).unwrap();
+        let (start, end, beside) = (
+            at(Vec3::new(-0.5, 0.5, 0.15)),
+            at(Vec3::new(0.5, 0.5, 0.15)),
+            at(Vec3::new(0.0, 2.0, 0.15)),
+        );
+
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_stroke(open(&mut shown));
+        shown.view_mut().begin_region_drag();
+        assert!(shown.view_mut().pick_region(start, area));
+        assert!(shown.view_mut().pick_region(end, area));
+        let points = region::points(open(&mut shown)).to_vec();
+        assert_eq!(points.len(), 2);
+        shown.view_mut().end_region_drag();
+
+        region::test_stroke(open(&mut shown));
+        shown.view_mut().begin_region_drag();
+        assert!(!shown.view_mut().pick_region(beside, area));
+        assert_eq!(region::points(open(&mut shown)), points.as_slice());
     }
 
     #[test]

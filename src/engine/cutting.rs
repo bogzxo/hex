@@ -219,9 +219,18 @@ pub(super) fn apply(
     let file = document.path.file_name().and_then(|file| file.to_str()).unwrap_or_default();
     let name = format!("{}_{}", file_name(stem_of(file)), file_name(&document.entities[index].name));
     let baked = write_model(root, &name, &bake.bytes)?;
-    let mut note = format!("Applied {} regions to {baked}, with {} rubble pieces.", recipe.cuts.len(), bake.chunks);
-    if model.unchecked_support() > 0 {
-        note.push_str(&format!(" Couldn't check all support on {} shells.", model.unchecked_support()));
+    let count = recipe.cuts.len();
+    let cuts = if count == 1 { "cut" } else { "cuts" };
+    let mut note = format!("Applied {count} {cuts} to {baked}");
+    if bake.chunks > 0 {
+        let pieces = if bake.chunks == 1 { "piece" } else { "pieces" };
+        note.push_str(&format!(", with {} rubble {pieces}", bake.chunks));
+    }
+    note.push('.');
+    let unchecked = model.unchecked_support();
+    if unchecked > 0 {
+        let parts = if unchecked == 1 { "part" } else { "parts" };
+        note.push_str(&format!(" Support couldn't be checked on {unchecked} {parts} of the model."));
     }
     let applied = Applied {
         path: Some(root.join(&baked)),

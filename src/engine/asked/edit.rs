@@ -417,7 +417,8 @@ impl Scene {
                 let count = self.kit(step)?;
                 (format!("placed {count} kit pieces"), vec![])
             }
-            Do::Break | Do::CutRegion => return Err("A break is a step of its own.".to_owned()),
+            Do::Break => return Err("A break is a step of its own.".to_owned()),
+            Do::CutRegion => return Err("A cut is a step of its own.".to_owned()),
             Do::Environment => {
                 self.environment(step)?;
                 let path = environment3d::entity(&self.document).map(|id| self.path_of(id)).unwrap_or_default();
