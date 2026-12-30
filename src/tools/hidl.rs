@@ -222,8 +222,10 @@ pub fn resolve_hidl_binary_from(configured: Option<&str>, exe: Option<&Path>) ->
     {
         return Some(sibling);
     }
-    locate_on_path(HIDL_COMMAND)
-        .filter(|found| exe.is_none_or(|self_exe| !is_embedded_hidl_for(found, self_exe)))
+    if crate::profile::in_test_run() {
+        return None;
+    }
+    locate_on_path(HIDL_COMMAND).filter(|found| exe.is_none_or(|self_exe| !is_embedded_hidl_for(found, self_exe)))
 }
 
 /// What to say when there is no `hidl` to run: where [`resolve_hidl_binary`] looked, and what to
