@@ -1,11 +1,13 @@
 use std::path::Path;
 
 use horizon::components3d::{AssetPath, MAX_TERRAIN_EDIT_LAYERS};
+use horizon::terrain::Heights;
 
 use crate::engine::EngineWorkspaceView;
 
-use super::super::document::{Document, field_value, quoted, unquote};
+use super::super::document::{Document, block_text, field_value, next_revision, quoted, unquote};
 use super::super::ground3d::{GROUND, Kept, free_path};
+use super::super::lands::read_over;
 
 pub(super) const KIND: &str = "TerrainEditLayer3D";
 
@@ -26,8 +28,17 @@ pub(in crate::engine) enum Press {
     Choose(usize),
     Lock(usize),
     Show(usize),
-    Strength(usize, bool),
+    Menu(usize),
+    Duplicate(usize),
     Remove(usize),
+}
+
+pub(in crate::engine) struct StrengthDrag {
+    index: usize,
+    pub component: usize,
+    state: u64,
+    original: f32,
+    pub value: f32,
 }
 
 pub(in crate::engine) fn rows(document: &Document, index: usize) -> Option<Vec<Row>> {
@@ -60,7 +71,9 @@ pub(in crate::engine) fn rows(document: &Document, index: usize) -> Option<Vec<R
         let strength = field(component, "strength")
             .and_then(|value| value.parse::<f32>().ok())
             .unwrap_or(1.0);
-        let name = if part.name.is_empty() {
+        let name = if let Some(number) = part.name.strip_prefix("layer_").filter(|value| value.parse::<usize>().is_ok()) {
+            format!("Layer {number}")
+        } else if part.name.is_empty() {
             format!("Edit Layer {}", rows.len())
         } else {
             part.name.clone()
@@ -71,7 +84,7 @@ pub(in crate::engine) fn rows(document: &Document, index: usize) -> Option<Vec<R
             strength: strength.clamp(0.0, 1.0),
             asset: (!path.is_empty()).then(|| AssetPath::new(&path)),
             locked: field(component, "locked") == Some("true"),
-            visible: field(component, "visible") != Some("false"),
+            visible: field(component, "enabled") != Some("false"),
             is_base: false,
         });
     }
@@ -79,13 +92,28 @@ pub(in crate::engine) fn rows(document: &Document, index: usize) -> Option<Vec<R
 }
 
 pub(super) fn add(document: &mut Document, index: usize, root: &Path) -> Result<AssetPath, String> {
+    insert(document, index, root, None)
+}
+
+fn insert(document: &mut Document, index: usize, root: &Path, duplicate: Option<(&Row, Heights)>) -> Result<AssetPath, String> {
     let rows = rows(document, index).ok_or("Select a sculpted terrain first.")?;
     if rows.len() > MAX_TERRAIN_EDIT_LAYERS {
         return Err("A terrain can have up to eight edit layers.".into());
     }
     let stem = format!("{} Edit Layer", document.entities[index].name);
     let path = free_path(document, Kept::Land, &stem, root);
-    document.add_component_with_fields(index, KIND, &[("heights", &quoted(&path))])?;
+    let name = (1..).map(|number| format!("layer_{number}")).find(|name| !document.part_name_taken(index, name)).unwrap();
+    let mut fields = vec![format!("heights: {}", quoted(&path))];
+    if let Some((row, _)) = &duplicate {
+        fields.extend([format!("strength: {}", row.strength), format!("locked: {}", row.locked), format!("enabled: {}", row.visible)]);
+    }
+    let before = document.source.clone();
+    document.preview_parts(index, &[block_text(&format!("{KIND} {name}"), &fields)])?;
+    if let Some((_, heights)) = duplicate {
+        let on_disk = Heights::new(heights.cell());
+        document.lands.open(&path, root.join(&path), on_disk, Some(heights), next_revision());
+    }
+    document.finish_edit(before);
     Ok(AssetPath::new(&path))
 }
 
@@ -115,8 +143,14 @@ impl EngineWorkspaceView {
         }
         if press == Press::Toggle {
             view.brush.shows_edit_layers = !view.brush.shows_edit_layers;
+            view.brush.layer_menu = None;
             return;
         }
+        if let Press::Menu(part) = press {
+            view.brush.layer_menu = (view.brush.layer_menu != Some(part)).then_some(part);
+            return;
+        }
+        view.brush.layer_menu = None;
         let Some(rows) = rows(document, index) else {
             return;
         };
@@ -137,16 +171,22 @@ impl EngineWorkspaceView {
             Press::Show(part) => picked(part)
                 .filter(|row| !row.is_base)
                 .map_or(Ok(()), |row| {
-                    field(document, index, part, "visible", (!row.visible).to_string())
+                    field(document, index, part, "enabled", (!row.visible).to_string())
                 }),
-            Press::Strength(part, up) => {
-                picked(part)
-                    .filter(|row| !row.is_base)
-                    .map_or(Ok(()), |row| {
-                        let value = (row.strength + if up { 0.1 } else { -0.1 }).clamp(0.0, 1.0);
-                        field(document, index, part, "strength", format!("{value:.2}"))
-                    })
-            }
+            Press::Duplicate(part) => picked(part).filter(|row| !row.is_base).map_or(Ok(()), |row| {
+                let asset = row.asset.as_ref().ok_or("The edit layer needs a height folder.")?;
+                let own = Path::new(asset.as_str());
+                if !own.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+                    return Err("Choose a height folder inside the project.".into());
+                }
+                let mut grid = Heights::default();
+                if let Some(land) = document.lands.get(asset.as_str()).filter(|land| !land.is_outdated()) {
+                    grid = land.heights.clone();
+                } else {
+                    read_over(&mut grid, &view.library.root.join(own))?;
+                }
+                insert(document, index, &view.library.root, Some((row, grid))).map(|path| view.brush.edit_layer = Some(path))
+            }),
             Press::Remove(part) => picked(part)
                 .filter(|row| !row.is_base)
                 .map_or(Ok(()), |row| {
@@ -156,8 +196,28 @@ impl EngineWorkspaceView {
                     }
                     Ok(())
                 }),
-            Press::Toggle => Ok(()),
+            Press::Toggle | Press::Menu(_) => Ok(()),
         };
+        self.result(result);
+    }
+
+    pub(in crate::engine) fn begin_layer_strength(&mut self, component: usize, value: f32) -> bool {
+        let Some(index) = self.chosen_to_paint() else { return false };
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
+        let Some(row) = rows(document, index).and_then(|rows| rows.into_iter().find(|row| row.component == component && !row.is_base)) else { return false };
+        let Some(asset) = row.asset else { return false };
+        view.brush.edit_layer = Some(asset);
+        view.brush.layer_menu = None;
+        view.brush.layer_strength = Some(StrengthDrag { index, component, state: document.state(), original: row.strength, value });
+        true
+    }
+
+    pub(in crate::engine) fn finish_layer_strength(&mut self, keep: bool) {
+        let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.brush.layer_strength.take()) else { return };
+        let Some(document) = self.document.as_mut().filter(|document| keep && document.state() == drag.state) else { return };
+        let value = (drag.value * 100.0).round() / 100.0;
+        if (drag.original - value).abs() < 1e-6 { return; }
+        let result = field(document, drag.index, drag.component, "strength", format!("{value:.2}"));
         self.result(result);
     }
 }

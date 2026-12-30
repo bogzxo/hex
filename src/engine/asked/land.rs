@@ -213,7 +213,9 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     let done = (|| {
         if let Some(choice) = &asked.layer {
             let rows = sculpt3d::layers::rows(land.document, land.index).ok_or("This terrain has no edit layers.")?;
-            let part = rows.into_iter().find(|row| row.name.eq_ignore_ascii_case(choice) || row.asset.as_ref().is_some_and(|path| path.as_str() == choice))
+            let part = rows.into_iter().find(|row| row.name.eq_ignore_ascii_case(choice)
+                || land.document.entities[land.index].components[row.component].name == *choice
+                || row.asset.as_ref().is_some_and(|path| path.as_str() == choice))
                 .ok_or_else(|| format!("{} has no edit layer named {choice}.", land.name))?;
             if !part.is_base && part.asset.is_none() { return Err(format!("The edit layer {choice} needs a heights folder.")); }
             land.lies = land.lies.clone().edit_layer(part.asset);

@@ -115,7 +115,7 @@ impl Lies {
     fn editable(&self, world: &World) -> Result<(&AssetPath, f32, bool), String> {
         let entity = world.entity(self.id).ok_or("The terrain is no longer in the scene.")?;
         let terrain = entity.enabled_components::<Terrain3D>().next().ok_or("The terrain is disabled.")?;
-        let visible = |layer: &TerrainEditLayer3D| layer.visible && layer.strength.is_finite() && layer.strength > 0.0 && !layer.heights.is_empty();
+        let visible = |layer: &TerrainEditLayer3D| layer.strength.is_finite() && layer.strength > 0.0 && !layer.heights.is_empty();
         let layers = || entity.enabled_components::<TerrainEditLayer3D>().take(MAX_TERRAIN_EDIT_LAYERS);
         let Some(chosen) = &self.edit_layer else {
             if terrain.base_locked { return Err("The base is locked. Select an unlocked edit layer to sculpt.".into()); }
@@ -123,7 +123,7 @@ impl Lies {
         };
         let layer = layers().find(|layer| &layer.heights == chosen).ok_or("The selected edit layer is disabled or missing.")?;
         if layer.locked { return Err("The selected edit layer is locked.".into()); }
-        if !visible(layer) { return Err("Show the edit layer and set its strength above zero to sculpt it.".into()); }
+        if !visible(layer) { return Err("Give the edit layer a height folder and set its strength above zero to sculpt it.".into()); }
         if chosen == &self.path { return Err("Choose a different height folder for the edit layer and the base.".into()); }
         let strength = layers().filter(|layer| layer.heights == *chosen && visible(layer)).map(|layer| layer.strength.min(1.0)).sum();
         Ok((chosen, strength, true))

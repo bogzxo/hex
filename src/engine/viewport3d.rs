@@ -165,6 +165,7 @@ pub(super) enum Chip {
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
     EditLayer(EditLayerPress),
+    LayerStrength(usize, Rect),
     Paints(Paints),
     SaveLandscapeOwner,
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
@@ -475,37 +476,54 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
 
 fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_layers::Row], hits: &mut Vec<Region>) {
     use EditLayerPress::*;
+    use horizon_ui::look::Icon;
     let chosen = rows.iter().find(|row| !row.is_base && row.asset.is_some() && row.asset == brush.edit_layer).unwrap_or(&rows[0]);
-    let commands = if chosen.is_base { 1.0 } else { 2.0 };
-    let panel = Rect::new(at.x, at.y, PANEL.x, (rows.len() as f32 + commands) * 28.0 + 8.0);
+    let menu = brush.layer_menu.and_then(|part| rows.iter().find(|row| row.component == part && !row.is_base));
+    let panel = Rect::new(at.x, at.y, PANEL.x, (rows.len() as f32 + 1.0) * 28.0 + 8.0);
     paint_panel(ctx, panel, hits);
-    let mut button = |ctx: &mut Paint<'_>, x, y, width, name: &str, press, selected, hint: &str| {
+    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, width, name: &str, press, selected, hint: &str| {
         let rect = Rect::new(panel.x + x, panel.y + y, width, 24.0);
         paint_choice(ctx, rect, name, selected);
         hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint));
     };
+    let icon = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, symbol: Icon, lit: bool, press, hint: &str| {
+        let rect = Rect::new(panel.x + x, panel.y + y, 24.0, 24.0);
+        let color = if lit { ctx.theme.text } else { ctx.theme.quiet() };
+        parts::sign(ctx.canvas, rect, symbol, 15.0, color);
+        hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint));
+    };
     for (number, row) in rows.iter().enumerate() {
         let y = 4.0 + number as f32 * 28.0;
-        let name = if row.is_base { row.name.clone() } else { format!("{} · {:.0}%", row.name, row.strength * 100.0) };
         let id = row.component;
-        button(ctx, 4.0, y, 126.0, &name, Choose(id), chosen.component == id, "Sculpt this layer");
-        if !row.is_base {
-            let label = if row.visible { "Hide" } else { "Show" };
-            button(ctx, 134.0, y, 44.0, label, Show(id), false, "Toggle the height difference");
+        if row.is_base {
+            button(ctx, hits, 4.0, y, 144.0, &row.name, Choose(id), chosen.component == id, "Sculpt the base");
+        } else {
+            let eye = if row.visible { Icon::EYE } else { Icon::EYE_OFF };
+            icon(ctx, hits, 4.0, y, eye, row.visible, Show(id), if row.visible { "Hide this layer" } else { "Show this layer" });
+            button(ctx, hits, 32.0, y, 84.0, &row.name, Choose(id), chosen.component == id, &row.name);
+            let track = Rect::new(panel.x + 124.0, panel.y + y + 15.0, 48.0, 4.0);
+            let share = brush.layer_strength.as_ref().filter(|drag| drag.component == id).map_or(row.strength, |drag| drag.value);
+            let value = format!("{:.0}%", share * 100.0);
+            parts::word(ctx.canvas, ctx.font, Rect::new(track.x, track.y - 16.0, track.width, 14.0), &value, text::SMALL, ctx.theme.quiet());
+            let filled = Rect::new(track.x, track.y, track.width * share, track.height);
+            ctx.canvas.rounded_rect(track, 2.0, ctx.theme.filled());
+            ctx.canvas.rounded_rect(filled, 2.0, ctx.theme.accent);
+            ctx.canvas.circle(Vec2::new(filled.right(), track.center().y), 4.0, ctx.theme.accent);
+            hits.push(Region::new(Rect::new(track.x - 3.0, panel.y + y, track.width + 6.0, 24.0), Hit::View3D(Chip::LayerStrength(id, track)), "Drag to adjust layer strength"));
+            icon(ctx, hits, 208.0, y, Icon::MORE, menu.is_some_and(|row| row.component == id), Menu(id), "Layer actions");
         }
-        let label = if row.locked { "Unlock" } else { "Lock" };
-        button(ctx, 182.0, y, 50.0, label, Lock(id), false, "Change whether this layer can be sculpted");
+        icon(ctx, hits, 180.0, y, Icon::LOCK, row.locked, Lock(id), if row.locked { "Unlock for sculpting" } else { "Lock against sculpting" });
     }
-    let mut y = 4.0 + rows.len() as f32 * 28.0;
-    if !chosen.is_base {
-        let id = chosen.component;
-        button(ctx, 4.0, y, 42.0, "−10%", Strength(id, false), false, "Decrease layer strength by ten percentage points");
-        button(ctx, 50.0, y, 42.0, "+10%", Strength(id, true), false, "Increase layer strength by ten percentage points");
-        button(ctx, 168.0, y, 64.0, "Remove", Remove(id), false, "Remove this layer from the terrain");
-        y += 28.0;
+    let y = 4.0 + rows.len() as f32 * 28.0;
+    let has_room = rows.len() <= horizon::components3d::MAX_TERRAIN_EDIT_LAYERS;
+    if let Some(row) = menu {
+        if has_room && row.asset.is_some() {
+            button(ctx, hits, 82.0, y, 72.0, "Duplicate", Duplicate(row.component), false, "Copy this layer and its height differences");
+        }
+        button(ctx, hits, 160.0, y, 72.0, "Remove", Remove(row.component), false, "Remove this layer from the terrain");
     }
-    if rows.len() <= horizon::components3d::MAX_TERRAIN_EDIT_LAYERS {
-        button(ctx, 4.0, y, 228.0, "Add Layer", Add, false, "Add an empty height difference to this terrain");
+    if has_room {
+        button(ctx, hits, 4.0, y, if menu.is_some() { 72.0 } else { 228.0 }, "Add Layer", Add, false, "Add an empty height difference to this terrain");
     }
 }
 
@@ -573,6 +591,7 @@ enum Hold {
     Slide(usize),
     /// Moves a slider of the brush, for what it paints.
     SlideBrush(usize, Paints),
+    LayerStrength(Rect),
     /// Moves a slider of the panel for copies.
     SlideTool(u8),
     /// Places a regional cut on the selected model.
@@ -1785,7 +1804,7 @@ impl Viewport3D {
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
         self.dragged.is_some() || self.bend.is_some() || self.range_drag.is_some()
-            || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit | Hold::Kit | Hold::ResizeCut, _)))
+            || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit | Hold::Kit | Hold::ResizeCut | Hold::LayerStrength(_), _)))
     }
 
     fn field_preview(&self, document: &Document) -> Option<FieldPreview> {
@@ -2064,7 +2083,7 @@ impl EngineWorkspaceView {
             Chip::WholeLand => self.work_everywhere(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
-            Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
+            Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::LayerStrength(..) | Chip::Panel | Chip::SaveLandscapeOwner => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
@@ -3113,6 +3132,7 @@ impl EngineWorkspaceView {
     /// Lets go of a handle. The whole drag is one step of undo, or nothing if it is not kept.
     pub(super) fn release_3d(&mut self, keep: bool) {
         self.end_region_size(keep);
+        self.finish_layer_strength(keep);
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
         self.end_plan(keep);
@@ -3222,6 +3242,15 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
                 let free = self.view3d.get_mut().as_ref().is_some_and(|view| !view.stage.is_held());
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::LayerStrength(part, track)))) = (free, open, p.button, &hit)
+                    && self.begin_layer_strength(*part, ((p.position.x - track.x) / track.width).clamp(0.0, 1.0))
+                {
+                    if let Some(view) = self.view3d.get_mut() { view.take_hold(Hold::LayerStrength(*track), p.position); }
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.redraw();
+                    return true;
+                }
                 if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Slide(which))))) = (free, open, p.button, &hit) {
                     self.slide_tool(*which, p.position.x);
                     if let Some(view) = self.view3d.get_mut() {
@@ -3425,6 +3454,11 @@ impl EngineWorkspaceView {
                 match hold {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
+                    Hold::LayerStrength(track) => {
+                        if let Some(drag) = &mut view.brush.layer_strength {
+                            drag.value = ((p.position.x - track.x) / track.width).clamp(0.0, 1.0);
+                        }
+                    }
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
                     Hold::CutRegion => { self.pick_region(p.position, area); }
                     Hold::ResizeCut => self.drag_region_size(p.position),

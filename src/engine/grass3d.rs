@@ -157,6 +157,8 @@ pub(super) struct Brush {
     map: Option<(String, Arc<HeightMap>)>,
     pub edit_layer: Option<AssetPath>,
     pub shows_edit_layers: bool,
+    pub layer_menu: Option<usize>,
+    pub layer_strength: Option<sculpt3d::layers::StrengthDrag>,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
     /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
@@ -187,6 +189,8 @@ impl Default for Brush {
             map: None,
             edit_layer: None,
             shows_edit_layers: false,
+            layer_menu: None,
+            layer_strength: None,
             stroke: None,
             canvas: Canvas3D::default(),
             lacks: vec![],
