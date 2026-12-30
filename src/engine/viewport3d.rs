@@ -173,6 +173,7 @@ pub(super) enum Chip {
     Kinds(Option<usize>),
     /// Does what the brush is set to on the whole terrain.
     WholeLand,
+    CancelErosion,
     /// Asks for a height map to stamp, or writes the terrain into one.
     HeightMap(MapAsked),
     /// Copies the models of the forest sample for the biomes.
@@ -324,6 +325,19 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
 fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, layers: Option<&[edit_layers::Row]>, hits: &mut Vec<Region>) {
+    if let Some(job) = &brush.erosion {
+        let panel = Rect::new(below.x + plates::AWAY, below.y, PANEL.x, 100.0);
+        paint_panel(ctx, panel, hits);
+        let share = job.progress();
+        label(ctx.canvas, ctx.font, &format!("Eroding terrain · {:.0}%", share * 100.0), panel.x + NOTE, panel.y + 8.0, ctx.theme.text);
+        let track = Rect::new(panel.x + NOTE, panel.y + 37.0, panel.width - NOTE * 2.0, 5.0);
+        ctx.canvas.rounded_rect(track, 2.0, ctx.theme.filled());
+        ctx.canvas.rounded_rect(Rect::new(track.x, track.y, track.width * share, track.height), 2.0, ctx.theme.accent);
+        let cancel = Rect::new(panel.right() - 82.0, panel.bottom() - 36.0, 70.0, 26.0);
+        paint_choice(ctx, cancel, "Cancel", false);
+        hits.push(Region::new(cancel, Hit::View3D(Chip::CancelErosion), "Cancel without changing the terrain"));
+        return;
+    }
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
     if let Some(owner) = owner && matches!(active, Some(Paints::Streamed(_))) {
@@ -400,7 +414,11 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     }
     let sliders = Rect::new(panel.x, panel.y + top, panel.width, PANEL.y);
     // As long as no biome is chosen they are those for all of them.
+    let slider_hits = hits.len();
     paint_sliders(ctx, sliders, &brush.sliders(active.unwrap_or(Paints::Biome(0))), hits, Chip::Brush);
+    if active == Some(Paints::Land(horizon::terrain::Tool::Thermal)) {
+        hits[slider_hits + 2].hint = "Slopes steeper than this slide down.".into();
+    }
     let mut y = sliders.bottom();
     let place = |tabs: usize, number: usize, y: f32, height: f32| {
         let width = (panel.width - 12.0) / tabs as f32;
@@ -2080,6 +2098,7 @@ impl EngineWorkspaceView {
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
             Chip::WholeLand => self.work_everywhere(),
+            Chip::CancelErosion => self.cancel_erosion(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
             Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::LayerStrength(..) | Chip::Panel | Chip::SaveLandscapeOwner => {}
@@ -2267,6 +2286,7 @@ impl EngineWorkspaceView {
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.tick_marks(ctx);
         self.tick_cells(ctx);
+        self.tick_erosion(ctx);
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);

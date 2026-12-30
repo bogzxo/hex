@@ -15,6 +15,7 @@ use super::ground3d::{GROUND, GROUND_FIELD, Kept, free_path};
 use super::lands::Sculpted;
 
 pub(super) mod layers;
+pub(super) mod weather;
 
 /// A press that is over before the next frame does as much as one of this long, in seconds.
 const TAP: f32 = 1.0 / 60.0;
@@ -36,8 +37,8 @@ pub(super) fn tabs() -> Vec<Vec<Tab>> {
             tab(Tool::Terrace, "Terrace", "Shape slopes into level steps. The third slider sets their height."),
         ],
         vec![
-            tab(Tool::Erode, "Erode", "Wash out valleys as rain does. Edit layers store the difference to the terrain you see now."),
-            tab(Tool::Thermal, "Thermal Erosion", "Move scree down slopes steeper than the talus angle. Edit layers store the difference to the terrain you see now."),
+            tab(Tool::Erode, "Hydraulic Erosion", "Wash out valleys as rain does. Edit layers store the difference to the terrain you see now."),
+            tab(Tool::Thermal, "Thermal Erosion", "Slopes steeper than the talus angle slide down."),
         ],
         vec![
             Tab { paints: Paints::Ramp, name: "Ramp".into(), says: "Drag from the start to the end of an even slope".into() },
@@ -286,9 +287,7 @@ impl Work<'_> {
                 heights.shape(own(shape), &line, Reach { full: reach.full / scale, fade: reach.fade / scale }, lies.area)
             }
             Self::Everywhere(shape) => {
-                let middle = (lies.area.min + lies.area.max - 1).as_vec2() * 0.5 * lies.cell;
-                let far = lies.area.size().as_vec2().length() * lies.cell;
-                heights.shape(own(shape), &[Vec3::new(middle.x, 0.0, middle.y)], Reach { full: far, fade: 0.0 }, lies.area)
+                whole_shape(heights, lies, own(shape), &mut |_| true)
             }
             Self::Stamp(map, stamp) => {
                 let at = back.transform_point3(Vec3::new(stamp.at.x, 0.0, stamp.at.y));
@@ -299,6 +298,12 @@ impl Work<'_> {
             Self::Map(map, range) => heights.take_map(map, range.map(|height| height / up), lies.area),
         }
     }
+}
+
+fn whole_shape(heights: &mut Heights, lies: &Lies, shape: Shape, progress: &mut dyn FnMut(f32) -> bool) -> Option<Patch> {
+    let middle = (lies.area.min + lies.area.max - 1).as_vec2() * 0.5 * lies.cell;
+    let far = lies.area.size().as_vec2().length() * lies.cell;
+    heights.shape_with_progress(shape, &[Vec3::new(middle.x, 0.0, middle.y)], Reach { full: far, fade: 0.0 }, lies.area, progress)
 }
 
 /// Does it as one step of undo, which begins at the text `before`. Whether anything is another height now.
