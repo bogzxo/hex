@@ -244,7 +244,7 @@ impl EngineWorkspaceView {
             .then(|| Rc::clone(&plan.room_items))
     }
 
-    pub(super) fn follow_plan(&mut self) {
+    pub(in crate::engine) fn follow_plan(&mut self) {
         let selected = self
             .selected()
             .filter(|_| !self.running && self.chosen().len() == 1);

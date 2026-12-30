@@ -182,6 +182,11 @@ pub(super) fn apply(
         return Err("Stopped.".to_owned());
     }
     let recipe = cuts_of(&scene.world, id).ok_or("No active regions or no original model to cut.")?;
+    let original = match &recipe.of {
+        Whole::Model(model) => model.as_str(),
+        Whole::Block(_) => "",
+        Whole::Made(_) => return Err("Choose an imported model or a prototype block to cut.".to_owned()),
+    };
     let place = scene.world.world_matrix(id).ok_or("The cut needs a 3D transform.")?;
     let mut model = CutModel::new(root, &recipe).map_err(|error| error.to_string())?;
     if let Some(missed) = model.taken().iter().position(|volume| *volume <= 0.0) {
@@ -212,10 +217,6 @@ pub(super) fn apply(
     if !goes_on() {
         return Err("Stopped.".to_owned());
     }
-    let original = match &recipe.of {
-        Whole::Model(model) => model.as_str(),
-        Whole::Block(_) => "",
-    };
     let file = document.path.file_name().and_then(|file| file.to_str()).unwrap_or_default();
     let name = format!("{}_{}", file_name(stem_of(file)), file_name(&document.entities[index].name));
     let baked = write_model(root, &name, &bake.bytes)?;
