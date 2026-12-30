@@ -379,6 +379,53 @@ fn a_late_password_refusal_leaves_the_other_servers_password_field_alone() {
     done(folder, window);
 }
 
+/// Draws the checked state with the in-memory test credential store.
+#[test]
+#[ignore = "requires an offscreen GPU and HEX_TEST_DATABASE_FRAME"]
+fn capture_a_password_row_with_save_checked() {
+    use horizon::Capture;
+    use horizon::graphics::{GraphicsDevice, RenderTarget};
+    use horizon::pipeline2d::{FrameInput2D, Pipeline2D};
+
+    let path = PathBuf::from(std::env::var_os("HEX_TEST_DATABASE_FRAME").expect("the frame path"));
+    let (mut window, folder) = with_a_file("database-frame");
+    let (width, height) = (1600, 900);
+    window.0.resize([width, height], 1.0);
+    std::fs::write(folder.join("project/.env"), "DATABASE_URL=postgres://reviewer@db.example.invalid/demo\n").expect("settings");
+    command(&mut window, browse::OPEN);
+    until(&mut window, "the list", |hex| hex.databases_are_open());
+    goes_to(&mut window, "demo");
+    window.key(Key::Tab, None);
+    window.types("example password");
+    window.key(Key::Tab, None);
+    window.key(Key::Space, None);
+    window.types(" ");
+    let list = app(&mut window);
+    let widget = list.databases_widget().expect("the list");
+    let list = list.ui.get::<CommandPalette>(widget).expect("the list");
+    assert!(list.keeps_secret());
+    assert!(list.secret().is_some_and(|(_, text)| text == "example password"));
+
+    let instance = GraphicsDevice::instance_3d();
+    let (gpu, _) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).expect("an offscreen GPU");
+    let target = gpu.target(width, height).expect("a target");
+    let mut pipeline = Pipeline2D::new(&gpu, RenderTarget::FORMAT);
+    for _ in 0..2 {
+        window.frame();
+        let frame = window.0.frame();
+        let input = FrameInput2D::new(&frame.canvas)
+            .with_clear(Some(frame.clear_color))
+            .with_timing(frame.dt, frame.time)
+            .with_ui(&frame.ui_canvas);
+        pipeline.apply_presentation(&frame.presentation);
+        pipeline.render_target(&target, frame.scale_factor, input).expect("a frame");
+    }
+    let mut rgba = pollster::block_on(target.read_rgba_region(&gpu, 0, 0, width, height)).expect("the frame");
+    rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+    Capture { width, height, rgba }.save_png(&path).expect("the review frame");
+    done(folder, window);
+}
+
 /// With `HEX_TEST_POSTGRES` as in the tests of the server itself.
 #[test]
 fn a_refused_password_is_typed_again_beside_the_server() {
