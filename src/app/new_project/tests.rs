@@ -79,7 +79,13 @@ impl Desk {
 
     /// Until the project is there or it was refused.
     fn is_made(&mut self) -> Option<String> {
-        self.wait("the end of it", |app| app.new_project_state.making.is_none());
+        let app = self.app();
+        if let Some(making) = &app.new_project_state.making {
+            let result = making.result.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|error| {
+                panic!("waiting for project creation in {}: {error}", making.wanted.folder)
+            });
+            app.new_project_finish(result);
+        }
         for _ in 0..5 {
             self.window.frame();
         }
