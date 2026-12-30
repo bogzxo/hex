@@ -542,7 +542,7 @@ mod tests {
         write(build, name);
         let credits = serde_json::json!({
             "about": "Sample release test",
-            "works": [{ "name": "Project", "files": ["project.hor"], "by": "Hex", "license": "CC0-1.0", "ours": true }],
+            "works": [{ "name": "Project", "files": ["project.hor"], "by": "Hex", "license": "MIT", "text": "LICENSE", "ours": true }],
         });
         fs::write(build.join(name), serde_json::to_vec(&credits).unwrap()).unwrap();
     }
