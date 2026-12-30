@@ -151,6 +151,7 @@ impl ProjectFile {
             Kind::Words(_) | Kind::File(_) => SettingKind::Choice,
             Kind::Switch => SettingKind::Flag,
             Kind::Seconds { .. } | Kind::Megabytes { .. } | Kind::Number => SettingKind::Whole,
+            Kind::Share => SettingKind::Number,
             Kind::Text | Kind::Name | Kind::Version | Kind::Function | Kind::Other => SettingKind::Text,
             Kind::Texts => SettingKind::List,
             Kind::Abilities if self.makes == Makes::Game => SettingKind::Flag,
@@ -181,6 +182,7 @@ impl ProjectFile {
             }
             Kind::Seconds { least, most } => setting = setting.range(*least as f32, *most as f32).step(10.0).unit("s"),
             Kind::Megabytes { least, most } => setting = setting.range(*least as f32, *most as f32).step(64.0).unit("MB"),
+            Kind::Share => setting = setting.range(0.0, 1.0).step(0.01).shown(100.0, "%"),
             Kind::Version => setting = setting.placeholder("0.1.0"),
             Kind::Abilities if self.makes == Makes::Game => {}
             Kind::Abilities => {
