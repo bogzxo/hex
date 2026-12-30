@@ -98,7 +98,7 @@ impl Shots {
     pub fn affected_by(files: &[PathBuf]) -> bool {
         files.is_empty() || files.iter().any(|file| {
             let end = file.extension().and_then(|end| end.to_str()).unwrap_or_default().to_ascii_lowercase();
-            matches!(&*end, "glb" | "gltf" | "bin" | "obj" | "png" | "jpg" | "jpeg")
+            matches!(&*end, "glb" | "gltf" | "bin" | "obj" | "mtl" | "png" | "jpg" | "jpeg")
         })
     }
 

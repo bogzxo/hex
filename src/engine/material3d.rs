@@ -127,7 +127,7 @@ fn images_in(root: &Path) -> Vec<String> {
 
 fn is_image(path: &Path) -> bool {
     let end = path.extension().and_then(|end| end.to_str()).unwrap_or_default();
-    ["png", "jpg", "jpeg", "tga", "webp"].iter().any(|own| end.eq_ignore_ascii_case(own))
+    ["png", "jpg", "jpeg"].iter().any(|own| end.eq_ignore_ascii_case(own))
 }
 
 impl Bench {
