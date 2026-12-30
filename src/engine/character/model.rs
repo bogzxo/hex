@@ -123,9 +123,8 @@ pub(super) fn motion(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
         used.insert(value.as_u64().ok_or(BAD)? as usize);
         Ok(())
     };
-    let clips = doc["animations"].as_array_mut().ok_or(BAD)?;
     let mut names = Vec::new();
-    for clip in clips.iter_mut() {
+    for clip in doc["animations"].as_array_mut().ok_or(BAD)? {
         names.push(clip["name"].as_str().ok_or(BAD)?.to_owned());
         for sampler in clip["samplers"].as_array_mut().ok_or(BAD)? {
             use_accessor(&sampler["input"], &mut used)?;
@@ -169,7 +168,7 @@ pub(super) fn motion(bytes: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
         *value = (*seen_accessors.get(&index).ok_or(BAD)?).into();
         Ok::<(), String>(())
     };
-    for clip in clips {
+    for clip in doc["animations"].as_array_mut().ok_or(BAD)? {
         for sampler in clip["samplers"].as_array_mut().ok_or(BAD)? {
             rewrite(&mut sampler["input"])?;
             rewrite(&mut sampler["output"])?;
