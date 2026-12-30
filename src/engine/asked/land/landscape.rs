@@ -290,11 +290,11 @@ mod tests {
             "accessors":[{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3","min":[-0.5,0,-0.5],"max":[0.5,2,0.5]}]}"#).unwrap();
         fs::write(root.join("Trees.prefab.hor"), r#"prefab 3d
 entity Biome {
-    Terrain3D ground {}
+    Terrain3D ground {},
     entity Stand {
-        TreeStand3D group { habitat: mixed }
-        entity Tree { position: (25, 0, 0), Mesh3D mesh { asset: "tree.gltf", wind: tree } }
-    }
+        TreeStand3D group { habitat: mixed },
+        entity Tree { position: (25, 0, 0), Mesh3D mesh { asset: "tree.gltf", wind: tree } },
+    },
 }
 "#).unwrap();
         open_scene(root, r#"scene 3d

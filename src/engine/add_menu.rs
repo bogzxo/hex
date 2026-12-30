@@ -315,7 +315,7 @@ mod tests {
         let selected = view.selected().expect("select the new player");
         let document = view.document.as_ref().unwrap();
         assert_ne!(document.entities[selected].name, "Existing");
-        assert!(document.source.contains("prefabs/player.prefab.hor"), "{}", document.source);
+        assert!(document.source.contains(": prefabs.player {"), "{}", document.source);
 
         let prefab = std::fs::read_to_string(root.join("prefabs/player.prefab.hor")).unwrap();
         for entry in ["entity Woman", "PlayerController", "Hair3D hair", "Garment3D one_piece", "Material3D skin"] {
@@ -370,7 +370,7 @@ mod tests {
                     assert!(!root.join("prefabs").exists());
                 } else {
                     assert!(view.is_3d());
-                    assert!(view.document.as_ref().unwrap().source.contains("prefabs/player.prefab.hor"));
+                    assert!(view.document.as_ref().unwrap().source.contains(": prefabs.player {"));
                 }
             }
         }

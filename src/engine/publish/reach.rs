@@ -1006,7 +1006,7 @@ mod tests {
             ("landscape/Valley/-3_12.tile", ""),
             ("landscape/Hills/0_0.tile", ""),
             ("landscape/Hills/.landscape.lock", ""),
-            ("landscape/Hills/.landscape-saving", ""),
+            ("landscape/Hills/.landscape-saving", "[]"),
             ("landscape/Hills/.0_0.tile-before-save", ""),
             ("landscape/Valley/.0_0.tile-before-save", ""),
             ("landscape/Valley2/0_0.tile", ""),

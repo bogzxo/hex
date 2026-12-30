@@ -666,7 +666,7 @@ mod tests {
 
         let before = view.document.as_ref().unwrap().source.clone();
         let original_material = std::fs::read(&material).unwrap();
-        view.open_growth();
+        // The tool stays open through Undo and Redo.
         view.draw_3d(None, &mut horizon::Frame::default());
         view.type_tool_number(AMOUNT, "65").unwrap();
         view.press_growth(Part::Press(GROW));
