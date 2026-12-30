@@ -19,6 +19,7 @@ use horizon::ui::dialogs::{Dialog, DialogChoice, DialogOutcome};
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::look::Icon;
+use horizon::ui::panels::ScrollPanel;
 use horizon::ui::platform::PlatformDialogs;
 use horizon::ui::skin::{AssetResolver, FLAT, SkinPack};
 use horizon::ui::{Action, Button, Theme, Ui, WidgetId};
@@ -747,10 +748,16 @@ impl Setup {
     fn put_page(&mut self) {
         self.is_new = false;
         let focus = self.ui.focused().and_then(|id| self.shown.act(id)).cloned();
+        let offset = self.shown.slot(Slot::ModuleList).and_then(|id| self.ui.get::<ScrollPanel>(id)).map(ScrollPanel::offset);
         let is_same = focus.as_ref().is_some_and(|act| Some(act) != self.pressed_by_enter.as_ref());
         let page = self.page();
         let first = page.first.clone();
         page.show(&mut self.ui, &mut self.shown);
+        if let Some(offset) = offset && let Some(id) = self.shown.slot(Slot::ModuleList)
+            && let Some(scroll) = self.ui.get_mut::<ScrollPanel>(id)
+        {
+            scroll.set_offset(offset);
+        }
         // The keyboard stays on what somebody just changed.
         if let Some(id) = focus.filter(|_| is_same).and_then(|act| self.shown.control(&act)) {
             self.ui.set_focus(Some(id));
@@ -761,6 +768,23 @@ impl Setup {
             (side.title, side.version) = (title.into(), version);
             side.lines = [Some(FOOT), matches!(self.view, View::Manage(_)).then_some(UNDER_TABS)].into_iter().flatten().collect();
         }
+    }
+
+    fn scroll_modules(&mut self, c: &mut SceneContext<'_>) {
+        let Some(id) = self.shown.slot(Slot::ModuleList).filter(|_| self.dialog.is_none()) else { return };
+        let Some(key) = [Key::PageUp, Key::PageDown, Key::Home, Key::End].into_iter().find(|key| c.input.pressed(*key)) else { return };
+        let Some(bounds) = self.ui.bounds(id) else { return };
+        let Some(scroll) = self.ui.get_mut::<ScrollPanel>(id) else { return };
+        let page = (bounds.height - scroll.wheel_step).max(scroll.wheel_step);
+        let offset = match key {
+            Key::PageUp => scroll.offset() - page,
+            Key::PageDown => scroll.offset() + page,
+            Key::Home => 0.0,
+            Key::End => scroll.max_offset(),
+            _ => return,
+        };
+        scroll.set_offset(offset);
+        c.commands.request_redraw();
     }
 
     fn title(&self) -> &'static str {
@@ -874,6 +898,7 @@ impl Scene for Setup {
             side.goal = sun;
         }
         c.update_ui(&mut self.ui, dt);
+        self.scroll_modules(c);
         if self.shown.show_ring(&mut self.ui) {
             c.commands.request_redraw();
         }

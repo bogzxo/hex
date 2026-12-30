@@ -3,18 +3,17 @@
 use hexrs_setup::fault::size;
 use hexrs_setup::install::Done;
 use hexrs_setup::order::What;
-use hexrs_setup::overview::Installed;
+use hexrs_setup::overview::{Installed, download_shares};
 use hexrs_setup::state::Kind as Folder;
 use horizon::ui::controls::{ProgressBar, TextBox};
 use horizon::core::{Color, Rect};
 use horizon::ui::Button;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::look::{height, tabs::WORDS};
-use horizon::ui::terminal_widget::TerminalPalette;
 use horizon::ui::theme::Tone;
 
 use crate::act::{Act, Kit, Tab};
-use crate::page::{Page, Slot, WIDE};
+use crate::page::{FOOT, Page, Slot, WIDE};
 use crate::row::{Kind, Mark, Row, Shares};
 use crate::texts::{HERE, Switch, commands_need_path};
 use crate::window::{Setup, View};
@@ -26,6 +25,26 @@ const TABS: f32 = 40.0;
 pub const UNDER_TABS: f32 = TOP - 6.0 + TABS;
 
 const LOOK: Switch = ("look", "Check for updates at every third start", "Requests one small file from github.com. No usage data is sent.");
+
+const MODULE_COLORS: [(u8, u8, u8); 10] = [
+    (112, 172, 239), (185, 139, 242), (124, 214, 175), (239, 181, 102), (247, 123, 119),
+    (92, 205, 217), (145, 198, 102), (239, 132, 182), (215, 204, 103), (217, 145, 100),
+];
+
+fn module_color(at: usize) -> Color {
+    let (r, g, b) = MODULE_COLORS[at % MODULE_COLORS.len()];
+    Color::rgb8(r, g, b)
+}
+
+/// Download sizes use tenths of a megabyte. Round the running total so the displayed pieces add up too.
+fn download_units(bytes: u64) -> u64 {
+    bytes / 100_000 + u64::from(bytes % 100_000 >= 50_000)
+}
+
+fn download_size(tenths: u64) -> String {
+    let (whole, part) = (tenths / 10, tenths % 10);
+    if part == 0 { format!("{whole} MB") } else { format!("{whole}.{part} MB") }
+}
 
 impl Setup {
     pub fn page(&self) -> Page {
@@ -45,7 +64,7 @@ impl Setup {
     fn sizes_of(&self, modules: &[String]) -> [String; 2] {
         let [load, disk] = self.sizes(modules);
         let disk = format!("{} on disk", size(disk));
-        if self.offline { [disk, "Included".into()] } else { [size(load), disk] }
+        if self.offline { [disk, "Included".into()] } else { [download_size(download_units(load)), disk] }
     }
 
     fn switch(&self, page: &mut Page, (option, label, note): (&'static str, &str, &str)) {
@@ -79,7 +98,7 @@ impl Setup {
         // Without the button there is no gap either.
         let wide = if HERE.chooses_folder { button.width(&horizon::graphics::Font::ui()).ceil() } else { -10.0 };
         let area = Rect::new(312.0, page.y, WIDE, height::BUTTON);
-        let mut path = TextBox::new(shown(&self.root()).to_string_lossy());
+        let mut path = TextBox::new(path_text(&shown(&self.root())));
         path.set_read_only(true);
         page.put(path, Rect::new(area.x, area.y, area.width - wide - 10.0, area.height));
         if HERE.chooses_folder {
@@ -133,23 +152,33 @@ impl Setup {
     pub(super) fn bundle_note(&self) -> Option<String> {
         match self.not_included.as_slice() {
             [] => None,
-            [name] => Some(format!("{name} isn't included. Add it in Help > Modules and Updates.")),
-            [names @ .., last] => Some(format!("{} and {last} aren't included. Add them in Help > Modules and Updates.", names.join(", "))),
+            [name] => Some(format!("{name} isn't included. After installation, add it in Hex under Help > Modules and Updates.")),
+            [names @ .., last] => Some(format!("{} and {last} aren't included. After installation, add them in Hex under Help > Modules and Updates.", names.join(", "))),
         }
     }
 
     /// All modules with their sizes. `there` are those that are installed.
-    fn modules(&self, page: &mut Page, there: Option<&Installed>, colors: &[Color]) {
-        page.put(Header, Rect::new(312.0, page.y, WIDE, 22.0));
+    fn modules(&self, page: &mut Page, there: Option<&Installed>, downloads: &[(&str, u64)], show_bar: bool) {
+        let show_download = there.is_some() || !self.offline;
+        page.put(Header { show_download }, Rect::new(312.0, page.y, WIDE, 22.0));
         page.y += 24.0;
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut total = 0;
         for (at, module) in self.rows.iter().enumerate() {
             let is_on = self.chosen.contains(&module.id);
             let is_there = there.is_some_and(|there| there.modules.contains(&module.id));
             let mark = if module.always { Mark::Fixed } else { Mark::Check(is_on) };
             let changes = there.is_some() && is_on != is_there;
-            let load = if is_there { "Installed".to_owned() } else if there.is_none() && self.offline { "Included".to_owned() } else { size(module.load) };
-            let mut row = Row::new(Kind::Module, mark, &module.name).right([load, size(module.disk)]).live(!module.always).lit(changes);
-            row.share_color = colors.get(at).copied();
+            let mut row = Row::new(Kind::Module, mark, &module.name).live(!module.always).lit(changes);
+            row = if show_download {
+                let load = if is_there { "Installed".to_owned() } else if let Some((_, bytes)) = downloads.iter().find(|(id, _)| *id == module.id) {
+                    let before = download_units(total);
+                    total += bytes;
+                    download_size(download_units(total) - before)
+                } else { download_size(download_units(module.load)) };
+                row.right([load, size(module.disk)])
+            } else { row.right([size(module.disk)]) };
+            row.share_color = show_bar.then(|| module_color(at));
             if module.always {
                 row = row.tag("Required");
             }
@@ -163,8 +192,9 @@ impl Setup {
                     None => row.note(&module.about),
                 },
             };
-            page.row(row, (!module.always).then(|| Act::Module(module.id.clone())));
+            rows.push((row, (!module.always).then(|| Act::Module(module.id.clone()))));
         }
+        page.module_rows(rows, FOOT - if there.is_some() { 12.0 } else { 52.0 });
     }
 
     /// What isn't chosen and has to come along with this module.
@@ -178,32 +208,22 @@ impl Setup {
         let mut page = Page::new(TOP);
         page.head("Choose Modules", "");
         page.space(4.0);
-        let mut colors = Vec::new();
-        if !self.offline {
-            let palette = TerminalPalette::from_theme(&self.ui.theme);
-            for index in [4, 5, 2, 3, 1, 6, 7, 13, 14, 11, 9, 12, 10, 8, 15].into_iter().chain(16..=255) {
-                if colors.len() == self.rows.len() {
-                    break;
-                }
-                let color = palette.indexed(index);
-                if !colors.contains(&color) {
-                    colors.push(color);
-                }
-            }
-        }
-        self.modules(&mut page, None, &colors);
+        let wanted = self.wanted();
+        let downloads = self.list.as_ref().map_or_else(Vec::new, |list| download_shares(list, &wanted));
+        self.modules(&mut page, None, &downloads, !self.offline);
         page.space(6.0);
         if let Some(note) = self.bundle_note() {
             page.quiet(&note);
         }
-        let wanted = self.wanted();
         if !self.offline {
-            let shares = self.rows.iter().zip(colors).filter(|(row, _)| wanted.contains(&row.id));
-            let shares = shares.map(|(row, color)| (row.name.clone(), row.load, color)).collect();
+            let shares = self.rows.iter().enumerate().filter_map(|(at, row)| {
+                let (_, bytes) = downloads.iter().find(|(id, _)| *id == row.id)?;
+                (*bytes > 0).then(|| (row.name.clone(), *bytes, module_color(at)))
+            }).collect();
             page.block(Shares(shares), Shares::HEIGHT).slot(Slot::Shares);
         }
         let [load, disk] = self.sizes(&wanted);
-        let total = if self.offline { format!("{} on disk", size(disk)) } else { format!("{} download, {} on disk", size(load), size(disk)) };
+        let total = if self.offline { format!("{} on disk", size(disk)) } else { format!("{} download, {} on disk", download_size(download_units(load)), size(disk)) };
         page.foot(&total, Tone::Neutral);
         page.main("Install", Act::Install, true);
         page.also("Back", Act::Back);
@@ -314,22 +334,23 @@ impl Setup {
         let Some(installed) = self.overview.as_ref().and_then(|overview| overview.installed.as_ref()) else { return page };
         match tab {
             Tab::Modules => {
-                self.modules(&mut page, Some(installed), &[]);
                 let [add, remove] = self.changes();
-                let [load, _] = self.sizes(&add);
+                let downloads = self.list.as_ref().map_or_else(Vec::new, |list| download_shares(list, &add));
+                self.modules(&mut page, Some(installed), &downloads, false);
+                let [load, disk] = self.sizes(&add);
                 let is_changed = !add.is_empty() || !remove.is_empty();
                 let restarts = self.overview.as_ref().is_some_and(|overview| overview.runs) && installed.list.modules.iter().any(|module| module.restart && add.contains(&module.id));
                 page.foot(
-                    &match (is_changed, load, restarts) {
-                        (false, ..) => String::new(),
-                        (_, 0, _) => "No download".into(),
-                        (_, load, false) => format!("{} download", size(load)),
-                        (_, load, true) => format!("{} download, Hex has to be restarted", size(load)),
+                    &if !is_changed { String::new() } else if add.is_empty() {
+                        format!("Frees {} on disk", size(self.sizes(&remove)[1]))
+                    } else {
+                        let restart = if restarts { ". Restart Hex to apply." } else { "" };
+                        format!("{} download, {} on disk{restart}", download_size(download_units(load)), size(disk))
                     },
                     Tone::Neutral,
                 );
                 page.main("Apply", Act::Apply, is_changed);
-                page.also("Close", Act::Close);
+                page.also(if is_changed { "Cancel" } else { "Close" }, Act::Close);
             }
             Tab::Update => self.update_page(&mut page, installed),
             Tab::Shortcuts => {
@@ -438,7 +459,7 @@ impl Setup {
         }
         if let Some(folder) = self.left.settings.clone().or_else(|| self.left.files.first().map(|_| self.root())) {
             page.space(12.0);
-            page.code(&shown(&folder).to_string_lossy());
+            page.code(&path_text(&shown(&folder)));
             page.aside("Open Folder", Act::OpenFolder(folder));
         }
         page.main("Close", Act::Close, true);
@@ -525,7 +546,7 @@ impl Setup {
 }
 
 /// The words over the sizes.
-struct Header;
+struct Header { show_download: bool }
 
 impl horizon::ui::Widget for Header {
     fn measure(&self, _font: &horizon::graphics::Font, available: horizon::glam::Vec2) -> horizon::glam::Vec2 {
@@ -539,7 +560,7 @@ impl horizon::ui::Widget for Header {
     fn paint(&self, ctx: &mut horizon::ui::Paint<'_>) {
         use horizon::ui::look::{parts, text};
         let area = ctx.bounds;
-        for (at, said) in ["On Disk", "Download"].into_iter().enumerate() {
+        for (at, said) in ["On Disk", "Download"].into_iter().take(1 + usize::from(self.show_download)).enumerate() {
             let column = Rect::new(area.right() - 78.0 - at as f32 * 90.0, area.y, 78.0, area.height);
             parts::word_at_end(ctx.canvas, ctx.font, column, said, text::SIDE, ctx.theme.quiet());
         }
@@ -565,7 +586,20 @@ fn day(date: &str) -> String {
 fn short(folder: &std::path::Path) -> String {
     let (home, folder) = (std::env::home_dir(), shown(folder));
     let rest = home.as_ref().and_then(|home| folder.strip_prefix(home).ok());
-    rest.unwrap_or(&folder).to_string_lossy().into_owned()
+    path_text(rest.unwrap_or(&folder))
+}
+
+fn path_text(folder: &std::path::Path) -> String {
+    let text = folder.to_string_lossy();
+    if cfg!(windows) { text.replace('/', "\\") } else { text.into_owned() }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn displayed_windows_folders_use_backslashes() {
+    use std::path::Path;
+
+    assert_eq!(path_text(Path::new("C:/Users/Casey\\Hex")), r"C:\Users\Casey\Hex");
 }
 
 /// A folder as the page shows it. A film shows the profile of its test as that of somebody.
