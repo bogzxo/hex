@@ -675,8 +675,12 @@ impl EngineWorkspaceView {
             }
             return !open.steps.is_empty();
         }
-        if open.draws.is_some() || open.is_due {
+        if open.draws.is_some() || open.is_due && open.before.is_some() && open.steps.is_empty() {
             return false;
+        }
+        // A panel edit that still waits came after the waiting strokes and is a step of its own.
+        if std::mem::take(&mut open.is_due) {
+            open.steps.push_back(open.recipe.clone());
         }
         let Some(recipe) = open.take_step() else { return false };
         let undone = view.undone_scatter.get_or_insert_with(|| Undone { of: open.of.clone(), revision: open.seen, recipes: vec![] });
@@ -958,7 +962,7 @@ impl EngineWorkspaceView {
             InputEvent::Key { key, down: true, .. } if self.popup.is_none() && self.edit.is_none() => {
                 let primary = event.modifiers.primary();
                 match key {
-                    Key::Escape => self.end_scatter(false),
+                    Key::Escape => self.scatter_history(false) || self.end_scatter(false),
                     Key::Enter | Key::KeypadEnter => self.end_scatter(true),
                     Key::Z if primary => return false,
                     Key::Delete | Key::F2 => {
@@ -1318,6 +1322,27 @@ mod tests {
         shown.view_mut().history(false);
         shown.frame();
         assert_eq!(shown.source(), model);
+    }
+
+    #[test]
+    fn a_waiting_count_change_after_a_stroke_is_undone_alone() {
+        let (_folder, mut shown) = bank(None);
+        take(&mut shown);
+        prepare_waiting_stroke(&mut shown, Vec2::ZERO);
+        let now = |shown: &Shown| open(shown, |open| (open.recipe.area.clone(), open.recipe.count, open.steps.len(), open.is_due));
+        let stroke = now(&shown);
+        let count = {
+            let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+            let open = view.scattering.as_mut().unwrap();
+            assert!(open.slide(AMOUNT, 0.15));
+            open.recipe.count
+        };
+        shown.view_mut().strew_again();
+
+        shown.view_mut().history(false);
+        assert_eq!(now(&shown), stroke, "only the count is taken back");
+        shown.view_mut().history(true);
+        assert_eq!(now(&shown), (stroke.0, count, 2, false));
     }
 
     #[test]
