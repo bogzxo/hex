@@ -24,6 +24,10 @@ const LIFT: Vec3 = Vec3::new(0.0, 0.03, 0.0);
 /// A 25,429-triangle preview is sent to the renderer across seven frames.
 const TRIANGLES_PER_UPLOAD: usize = 4096;
 
+fn preview_ink(ink: Color) -> (Color, Color) {
+    (ink.with_alpha(ink.a * 0.24), ink.lerp(Color::WHITE, 0.24).with_alpha(1.0))
+}
+
 type Request = (u64, Option<EntityId>);
 
 struct Preview {
@@ -68,8 +72,7 @@ impl Bake {
             let mut triangles = 0;
             let mut edges = HashSet::new();
             let mut tiles = BTreeSet::<Tile>::new();
-            let fill = ink.with_alpha(ink.a * 0.5);
-            let edge = Color { r: ink.r * 0.65, g: ink.g * 0.65, b: ink.b * 0.65, a: ink.a };
+            let (fill, edge) = preview_ink(ink);
             ground.surface(|tile, triangle| {
                 if !goes_on() {
                     return;
@@ -379,6 +382,15 @@ mod tests {
             assert!(Instant::now() < deadline, "the navigation mesh did not reach the rendering world");
             std::thread::sleep(Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn navigation_edges_stand_out_from_a_translucent_fill() {
+        let ink = Theme::default().info();
+        let (fill, edge) = preview_ink(ink);
+        assert!(fill.a < 0.3, "the original surface stays visible");
+        let dark = Color::rgb8(28, 36, 46).lerp(fill.with_alpha(1.0), fill.a);
+        assert!(edge.luminance() > dark.luminance() * 3.0, "the edges still stand out on dark ground");
     }
 
     #[test]
