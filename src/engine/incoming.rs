@@ -366,6 +366,11 @@ impl EngineWorkspaceView {
         let Some(root) = self.root.clone() else {
             return self.push_console("Open a project before dropping files".into(), true);
         };
+        if let [file] = files.as_slice()
+            && self.editors.drop_file(file, at)
+        {
+            return;
+        }
         // What a model brings along itself, when the whole folder was dropped.
         let brought: BTreeSet<PathBuf> = files
             .iter()

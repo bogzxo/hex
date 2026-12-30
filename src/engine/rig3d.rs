@@ -27,8 +27,6 @@ pub(super) use wearer::{Swap, Wearer};
 mod bones;
 mod colliders;
 mod desk;
-// Nothing paints the page yet.
-#[allow(dead_code)]
 mod hair;
 mod humanoid;
 mod material_tab;

@@ -27,6 +27,8 @@ Changes in Hex, by version.
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
 - **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, detect which parts of the body they cover, and apply the outfit to the selected entity.
 
+- **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
+
 ### 3D scene editing
 
 - **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.
