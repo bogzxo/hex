@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use horizon::ui::editor_services::apply_lsp_edits;
-use horizon_agent::{Changed, NewText};
+use horizon_agent::{Changed, Folders, NewText};
 use horizon_text::TextDocument;
 use horizon_tooling::{EditRequest, FileChange as OnDisk, LspPosition, LspRange, PositionEncodingKind, TextEdit, WorkspaceEdit};
 
@@ -269,6 +269,30 @@ impl HexApp {
         Ok(Planned { path, place, before: now.unwrap_or_default(), after: text })
     }
 
+    /// Gives files new texts for the person, all of them or none. What comes back gives them their old ones.
+    pub(in crate::app) fn write_all(&mut self, texts: Vec<NewText>) -> Result<Vec<NewText>, String> {
+        self.documents_follow_typing();
+        let folders = Folders::new(self.workspace_folders());
+        let mut plan = Vec::with_capacity(texts.len());
+        for new in texts {
+            let planned = self.agent_plan(new, |path| folders.show(path));
+            self.mount_active_editor();
+            plan.push(planned?);
+        }
+        for at in 0..plan.len() {
+            if let Err(why) = self.agent_make(&plan[at], false) {
+                for done in plan[..at].iter().rev() {
+                    let _ = self.agent_make(done, true);
+                }
+                self.mount_active_editor();
+                return Err(format!("{}: {why} Nothing was changed.", folders.show(&plan[at].path)));
+            }
+        }
+        self.tabs_dirty = true;
+        self.mount_active_editor();
+        Ok(plan.into_iter().map(|it| NewText { path: it.path, before: Some(it.after), text: it.before }).collect())
+    }
+
     /// Gives one file its new text, or its old one `back`.
     fn agent_make(&mut self, it: &Planned, back: bool) -> Result<(), String> {
         let (from, to) = if back { (&it.after, &it.before) } else { (&it.before, &it.after) };
@@ -355,11 +379,16 @@ impl HexApp {
 
     /// The texts that a language server wants files to have.
     pub(super) fn agent_texts_of(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind) -> Result<Vec<NewText>, String> {
+        let folders = self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default();
+        self.texts_with(edit, encoding, &folders)
+    }
+
+    /// The same for files in `folders`.
+    pub(in crate::app) fn texts_with(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind, folders: &Folders) -> Result<Vec<NewText>, String> {
         if edit.invalid {
             return Err("The language server sent a malformed edit. Nothing was changed.".to_owned());
         }
         self.tools_edit_is_current(edit).map_err(|refusal| format!("{refusal} Nothing was changed."))?;
-        let folders = self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default();
         let mut texts = Vec::with_capacity(edit.edits.len());
         for (path, edits) in &edit.edits {
             // It may reach into a library, whose files belong to somebody else.

@@ -115,6 +115,7 @@ mod vcs;
 mod vscode_import;
 mod waits;
 mod whole_file;
+pub(crate) mod convert_all;
 mod window_commands;
 mod windows;
 #[cfg(test)]
@@ -284,6 +285,7 @@ pub struct HexApp {
     shell_state: shell::ShellState,
     documents_state: documents::DocumentsState,
     whole_file: whole_file::WholeFileState,
+    convert_all: convert_all::ConvertAll,
     navigation_state: navigation::NavigationState,
     typed_ahead: typed_ahead::TypedAhead,
     file_drop: dropped::FileDrop,
@@ -505,6 +507,7 @@ impl HexApp {
             shell_state: shell::ShellState::default(),
             documents_state: documents::DocumentsState::default(),
             whole_file: whole_file::WholeFileState::default(),
+            convert_all: convert_all::ConvertAll::default(),
             navigation_state: navigation::NavigationState::default(),
             typed_ahead: typed_ahead::TypedAhead::default(),
             file_drop: dropped::FileDrop::default(),

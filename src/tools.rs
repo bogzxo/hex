@@ -2172,6 +2172,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
             "Language",
             "",
         ),
+        cmd("hidl.convert_all", "HIDL: Convert All in Project", "Language", ""),
         cmd(
             "lsp.document_colors",
             "Show Document Colors",

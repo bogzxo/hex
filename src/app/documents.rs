@@ -687,6 +687,7 @@ impl super::HexApp {
         self.documents_poll_diff_actions();
         self.compare_show_tools();
         self.whole_file_tick();
+        self.convert_all_tick();
         let caret = self.documents_live_caret();
         self.editor.note_place(caret);
     }

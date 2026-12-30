@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use horizon_tooling::{LanguageServer, RunInTerminal};
 
+use crate::app::convert_all::{CONVERT_ALL, CONVERT_ALL_SAYS, is_old_field};
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::terminal::ProgramRun;
 use crate::bridge::{AppAction, BottomTab, DiagnosticItem};
@@ -142,12 +143,15 @@ pub(in crate::app) struct DebuggersState {
 /// a game starts with a mistake in one of them.
 fn script_errors(problems: Vec<DiagnosticItem>, root: &Path) -> Vec<DiagnosticItem> {
     let root = normalize_path_key(root);
-    let is_script = |path: &Path| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        name.strip_suffix(".hor").is_some_and(|stem| !stem.contains('.'))
-            && normalize_path_key(path).strip_prefix(&root).is_some_and(|rest| rest.starts_with(['/', '\\']))
-    };
-    problems.into_iter().filter(|problem| problem.is_error() && is_script(&problem.path)).collect()
+    let is_inside = |path: &Path| normalize_path_key(path).strip_prefix(&root).is_some_and(|rest| rest.starts_with(['/', '\\']));
+    // The player reads scenes itself and says what is wrong in them, but one with old fields can be converted before.
+    let stops = |problem: &DiagnosticItem| problem.is_error() && (is_script(&problem.path) || is_old_field(problem));
+    problems.into_iter().filter(|problem| stops(problem) && is_inside(&problem.path)).collect()
+}
+
+fn is_script(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.strip_suffix(".hor").is_some_and(|stem| !stem.contains('.'))
 }
 
 fn offer_of(download: &DebuggerDownload) -> String {
@@ -354,6 +358,7 @@ impl crate::app::HexApp {
             return false;
         }
         let errors = script_errors(self.tools.all_diagnostics(), root);
+        let can_convert = errors.iter().any(is_old_field);
         let Some(first) = errors.first() else {
             return false;
         };
@@ -364,15 +369,19 @@ impl crate::app::HexApp {
             more => format!(" {more} more errors."),
         };
         let text = format!(
-            "Can't start the game, script error in {name}, line {}: {}.{more}",
+            "Can't start the game, {} in {name}, line {}: {}.{more}",
+            if is_script(&first.path) { "script error" } else { "error" },
             first.line + 1,
             first.message.trim_end_matches('.')
         );
         let again = if debugged { PLAY_ANYWAY } else { RUN_ANYWAY };
-        let actions = vec![
+        let mut actions = vec![
             NoticeAction::new("Show Problems", AppAction::RevealBottomTab(BottomTab::Problems)),
             NoticeAction::new("Play Anyway", AppAction::RunCommand(again.to_owned())),
         ];
+        if can_convert {
+            actions.insert(0, NoticeAction::new(CONVERT_ALL_SAYS, AppAction::RunCommand(CONVERT_ALL.to_owned())));
+        }
         let (path, line, column) = (first.path.clone(), first.line, first.column);
         self.tools_say_refused(NoticeSeverity::Error, text, actions);
         self.queue.push(AppAction::OpenFileAt { path, line, column });
