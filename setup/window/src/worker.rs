@@ -51,6 +51,7 @@ pub enum Say {
     Checked(Checked),
     Loaded { done: u64, all: u64 },
     Waits { seconds: u64, why: String },
+    BundleDownload(Vec<String>),
     InPlace(String),
     Gone,
     Done(Result<Outcome, Trouble>),
@@ -194,6 +195,7 @@ impl Talk for Line {
                 Say::Loaded { done, all }
             }
             Event::Waits { seconds, why } => Say::Waits { seconds, why: why.into() },
+            Event::BundleDownload(names) => Say::BundleDownload(names.iter().copied().map(str::to_owned).collect()),
             Event::InPlace(id) => Say::InPlace(id.into()),
             Event::Gone(_) => Say::Gone,
             Event::Note(_) => return,

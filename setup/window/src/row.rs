@@ -91,6 +91,8 @@ pub struct Row {
     pub tone: Tone,
     /// The sizes of a module, or the state of a step.
     pub right: Vec<String>,
+    /// The color of this module in the download chart, if there is one.
+    pub share_color: Option<Color>,
     /// What stands below the size of a choice.
     pub under: String,
     /// It is chosen or will change.
@@ -296,6 +298,9 @@ impl Widget for Row {
         let end = area.right() - self.kind.reach() - self.right_side();
         let mut line = Rect::new(x, area.center().y - (NAME + notes.len() as f32 * NOTE) * 0.5, (end - x).max(0.0), NAME);
         self.paint_right(ctx, line.y);
+        if let Some(color) = self.share_color {
+            ctx.canvas.rounded_rect(Rect::new(x - 8.0, line.center().y - 3.0, 6.0, 6.0), 1.0, color);
+        }
         let waits = self.kind == Kind::Step && self.mark == Mark::Nothing;
         let ink = if waits { t.quiet() } else { t.ink() };
         let (font, px) = match self.kind {
@@ -357,11 +362,26 @@ impl Widget for Row {
     }
 }
 
-/// What makes the download large, in the colors of the modules, with their names below.
+/// What makes the download large. The matching color sits next to each module in the list.
 pub struct Shares(pub Vec<(String, u64, Color)>);
 
 impl Shares {
-    pub const HEIGHT: f32 = 38.0;
+    pub const HEIGHT: f32 = 12.0;
+
+    pub fn segments(&self, area: Rect) -> impl Iterator<Item = (Rect, Color)> + '_ {
+        let count = self.0.len() as f32;
+        let gap = 2.0_f32.min(area.width / (count * 3.0).max(1.0));
+        let least = 4.0_f32.min(area.width / (count * 3.0).max(1.0));
+        let room = area.width - (count - 1.0).max(0.0) * gap - count * least;
+        let all = self.0.iter().map(|(_, size, _)| size).sum::<u64>().max(1) as f64;
+        let mut x = area.x;
+        self.0.iter().map(move |(_, size, color)| {
+            let wide = least + room * (*size as f64 / all) as f32;
+            let rect = Rect::new(x, area.y, wide.min((area.right() - x).max(0.0)), area.height);
+            x += wide + gap;
+            (rect, *color)
+        })
+    }
 }
 
 impl Widget for Shares {
@@ -379,20 +399,8 @@ impl Widget for Shares {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        const GAP: f32 = 2.0;
-        const LEAST: f32 = 4.0;
-        let area = ctx.bounds;
-        let all: u64 = self.0.iter().map(|(_, size, _)| size).sum();
-        let room = area.width - (GAP + LEAST) * self.0.len() as f32;
-        let (mut x, mut below) = (area.x, area.x);
-        for (name, size, color) in &self.0 {
-            let wide = LEAST + room * (*size as f64 / all.max(1) as f64) as f32;
-            ctx.canvas.rounded_rect(Rect::new(x, area.y, wide, 12.0), 2.0, *color);
-            x += wide + GAP;
-            let line = Rect::new(below, area.y + 20.0, (area.right() - below).max(0.0), NOTE);
-            ctx.canvas.rounded_rect(Rect::new(line.x, line.center().y - 4.0, 8.0, 8.0), 2.0, *color);
-            let word = Rect::new(line.x + 14.0, line.y, (line.width - 14.0).max(0.0), NOTE);
-            below = parts::word(ctx.canvas, ctx.font, word, name, text::SIDE, ctx.theme.quiet()) + 14.0;
+        for (rect, color) in self.segments(ctx.bounds) {
+            ctx.canvas.rounded_rect(rect, 2.0, color);
         }
     }
 }

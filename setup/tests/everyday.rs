@@ -63,9 +63,11 @@ fn online_bistro_is_opt_in_and_stays_selected_for_updates() {
     world.release("5.0.1");
     everything.setup("--update").well();
     everything.starts("5.0.1");
+    everything.is_exactly(&world, "5.0.1", "5.0.1", &modules);
     fs::remove_file(everything.current().join("samples/bistro/project.hor")).unwrap();
     everything.setup("--repair").well();
-    everything.is_exactly(&world, "5.0.1", "5.0.1", &modules);
+    everything.starts("5.0.1");
+    everything.is_exactly(&world, "5.0.1-2", "5.0.1", &modules);
 }
 
 #[test]

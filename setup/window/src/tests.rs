@@ -13,10 +13,11 @@ use hexrs_setup::state::{Kind as Folder, Options};
 use horizon::core::Rect;
 use horizon::input::{InputEvent, Key, MouseButton};
 use horizon::prelude::GameEngine;
+use horizon::ui::controls::Label;
 
 use crate::act::{Act, Kit, Tab};
 use crate::page::{FOOT, Slot};
-use crate::row::{Mark, Row};
+use crate::row::{Mark, Row, Shares};
 use crate::window::{Bell, Setup, View};
 use crate::worker::{Help, Job, Say, Trouble, Worker};
 
@@ -236,6 +237,20 @@ fn bistro_is_an_unchecked_download_in_online_setup() {
     assert_eq!((row.mark, row.right[0].as_str()), (Mark::Check(false), "288 MB"));
     window.press("Bistro Sample");
     assert!(window.setup().wanted().contains(&"bistro".into()));
+    window.is_sound();
+    let setup = window.setup();
+    let chart = setup.shown.slot(Slot::Shares).unwrap();
+    let bounds = setup.ui.bounds(chart).unwrap();
+    let shares = setup.ui.get::<Shares>(chart).unwrap();
+    let rows: Vec<_> = setup.shown.all().iter().filter_map(|id| setup.ui.get::<Row>(*id)).collect();
+    let mut colors = Vec::new();
+    for ((name, _, _), (area, color)) in shares.0.iter().zip(shares.segments(bounds)) {
+        assert!(area.x >= bounds.x && area.right() <= bounds.right() && area.width > 0.0);
+        assert!(!colors.contains(&color), "{name} uses another module's color");
+        assert_eq!(rows.iter().find(|row| &row.name == name).unwrap().share_color, Some(color));
+        colors.push(color);
+    }
+    assert_eq!(colors.len(), 8);
 }
 
 #[test]
@@ -251,9 +266,12 @@ fn offline_setup_leaves_bistro_for_modules_and_updates() {
     window.press("Custom...");
     window.is_sound();
     assert!(window.setup().shown.named("Bistro Sample").is_none());
-    assert!(window.setup().shown.slot(Slot::Note).is_some());
+    assert!(window.setup().shown.slot(Slot::Shares).is_none());
+    let setup = window.setup();
+    let label = setup.ui.get::<Label>(setup.shown.slot(Slot::Note).unwrap()).unwrap();
+    assert_eq!(label.text(), note);
 
-    let mut overview = overview(&["hexrs", "hidl", "engine"]);
+    let mut overview = overview(&["hexrs", "hidl", "engine", "grounds"]);
     overview.is_offline = true;
     overview.installed.as_mut().unwrap().list = list;
     let mut window = Window::new(&[], Some(Tab::Modules));
@@ -263,6 +281,25 @@ fn offline_setup_leaves_bistro_for_modules_and_updates() {
     let row = setup.shown.control(&Act::Module("bistro".into())).unwrap();
     let row = setup.ui.get::<Row>(row).unwrap();
     assert_eq!((row.mark, row.right[0].as_str()), (Mark::Check(false), "288 MB"));
+    window.press("Bistro Sample");
+    window.press("Terrain Textures");
+    window.is_sound();
+    assert_eq!(window.setup().changes(), [vec!["bistro".to_owned()], vec!["grounds".to_owned()]]);
+}
+
+#[test]
+fn an_offline_update_names_the_module_it_needs_to_download() {
+    let mut window = Window::managed(Tab::Update);
+    window.say(Say::Checked(Ok(Some((Box::new(list("5.0.1")), Offer { version: "5.0.1".into(), load: 3 * MEGA, skipped: false, ready: false })))));
+    window.press("Update");
+    window.say(Say::BundleDownload(vec!["Bistro Sample".into()]));
+    window.say(Say::Waits { seconds: 20, why: "timed out".into() });
+    let note = "This offline installer needs to download Bistro Sample before it can continue.";
+    assert_eq!(window.setup().run.as_ref().unwrap().below(), note);
+    window.say(Say::Done(Err(trouble(Help::Connection))));
+    let setup = window.setup();
+    let below = setup.ui.get::<Label>(setup.shown.slot(Slot::Below).unwrap()).unwrap();
+    assert_eq!(below.text(), note);
 }
 
 #[test]

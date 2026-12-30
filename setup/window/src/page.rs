@@ -29,6 +29,7 @@ pub enum Slot {
     Head,
     Below,
     Bar,
+    Shares,
     Step(usize),
     Note,
 }
