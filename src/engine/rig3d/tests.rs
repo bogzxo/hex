@@ -441,6 +441,23 @@ fn the_rig_saves_the_latest_queued_version_and_keeps_later_edits() {
 }
 
 #[test]
+fn a_queued_rig_copy_is_written_when_the_original_conflicts() {
+    let folder = Folder::new("rig-copy-clash");
+    let mut editor = changed_editor(&folder, &person(&[("LeftForeArm", "Lever")]));
+    std::fs::write(folder.file(), THEIRS).unwrap();
+    let copy = folder.0.join("models/Copy.rig.hor");
+    let disk = EngineWorkspaceView::hold_project_writer();
+    editor.save_in_background(false).unwrap();
+    editor.save_copy_in_background(&copy).unwrap();
+    drop(disk);
+    assert_eq!(editor.finished_saves(None), [Ok(vec![]), Ok(vec![copy.clone()])]);
+    assert!(editor.asks() && !editor.asks());
+    assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), THEIRS);
+    assert_eq!(RigFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap().bones.len(), 1);
+    assert!(editor.is_changed());
+}
+
+#[test]
 fn closing_a_rig_tab_waits_for_a_save_queued_after_undo() {
     let folder = Folder::new("close-queued");
     let mut view = EngineWorkspaceView::new();

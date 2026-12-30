@@ -304,9 +304,9 @@ impl PageModel for MaterialPage {
                     }
                     done
                 }
-                Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                Ok(TextSaveResult::Copy { source, target, text, keep_source, result }) => {
                     let done = result.and_then(|()| {
-                        if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
+                        if !keep_source && self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
                             self.take_other(&source)?;
                         }
                         Ok(target)
@@ -318,8 +318,7 @@ impl PageModel for MaterialPage {
             let succeeded = complete && done.iter().all(Result::is_ok);
             results.extend(done);
             if !succeeded {
-                self.writes.discard_waiting();
-                break;
+                self.writes.keep_copies();
             }
             if let Err(why) = self.writes.resume(self.root.clone(), |path| {
                 self.bench.saved_bytes(path)
@@ -803,6 +802,31 @@ mod tests {
         assert_eq!(page.asks(), [file]);
         assert!(page.asks().is_empty() && page.is_changed());
         assert_eq!(&*page.now[&material], original);
+    }
+
+    #[test]
+    fn a_queued_copy_is_written_after_a_material_conflict() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let copy = root.path().join("copy.material.hor");
+        let original = "material Brick { roughness: 0.8 }";
+        let mine = "material Brick { roughness: 0.4 }";
+        let other = "material Brick { roughness: 0.2 }";
+        std::fs::write(&file, other).unwrap();
+        let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+        page.bench.learn(Texts::from([(material.clone(), original.into())]), &mut page.now);
+        page.now.insert(material, mine.into());
+
+        let disk = EngineWorkspaceView::hold_project_writer();
+        page.save().unwrap();
+        page.save_as(&file, &copy).unwrap();
+        drop(disk);
+        assert_eq!(page.finished_saves(None), [Ok(copy.clone())]);
+        assert_eq!(page.asks(), [file.clone()]);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), other);
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), mine);
+        assert!(page.is_changed());
     }
 
     #[test]

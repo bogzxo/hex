@@ -969,9 +969,9 @@ impl PageModel for Outfit {
                     }
                     done
                 }
-                Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                Ok(TextSaveResult::Copy { source, target, text, keep_source, result }) => {
                     let done = result.and_then(|()| {
-                        if self.copy_text(&source).is_ok_and(|current| current == text) {
+                        if !keep_source && self.copy_text(&source).is_ok_and(|current| current == text) {
                             self.take_other(&source)?;
                         }
                         Ok(target)
@@ -983,8 +983,7 @@ impl PageModel for Outfit {
             let succeeded = complete && done.iter().all(Result::is_ok);
             results.extend(done);
             if !succeeded {
-                self.writes.discard_waiting();
-                break;
+                self.writes.keep_copies();
             }
             if let Err(why) = self.writes.resume(self.root.clone(), |path| {
                 if path.to_string_lossy().ends_with(MATERIALS) {
@@ -1155,6 +1154,34 @@ mod tests {
         own.history(false);
         assert_eq!(own.now.files[&coat].support.arms, 0.6);
         assert!(!own.is_changed());
+    }
+
+    #[test]
+    fn a_queued_copy_is_written_after_a_garment_conflict() {
+        use crate::engine::EngineWorkspaceView;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let file = own.root.join(garment.as_str());
+        let copy = file.with_file_name("copy.garment.hor");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let other = r#"let garment = { slot: "outer", model: "other.glb" };"#;
+        std::fs::write(&file, other).unwrap();
+        own.saved_texts.insert(garment.clone(), own.saved[&garment].write().unwrap().into());
+        own.change(&garment, "support arms", |garment| garment.support.arms = 0.5);
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save().unwrap();
+        own.save_as(&file, &copy).unwrap();
+        assert!(!copy.exists());
+        drop(disk);
+        assert_eq!(own.finished_saves(None), [Ok(copy.clone())]);
+        assert_eq!(own.asks(), [file.clone()]);
+        assert!(own.is_changed());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), other);
+        let saved = GarmentFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap();
+        assert_eq!(saved.support.arms, 0.5);
     }
 
     #[test]
