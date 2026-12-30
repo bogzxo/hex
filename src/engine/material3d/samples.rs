@@ -19,8 +19,9 @@ pub(in super::super) enum PreviewOn {
     Garment,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Sample {
+    #[default]
     Dry,
     Rain,
     Worn,
@@ -33,12 +34,12 @@ impl Sample {
         match self {
             Self::Dry => "Dry",
             Self::Rain => "Rain",
-            Self::Worn => "Worn",
+            Self::Worn => "Worn 60 %",
         }
     }
 
-    fn wear(self) -> f32 {
-        if self == Self::Worn { WORN_AMOUNT } else { 0.0 }
+    fn wear(self) -> Option<f32> {
+        (self == Self::Worn).then_some(WORN_AMOUNT)
     }
 }
 
@@ -57,8 +58,8 @@ impl CardSource for Samples {
     fn card(&self, at: usize, pixels: f32) -> Card {
         let Some(sample) = Sample::ALL.get(at).copied() else { return Card::new("") };
         let mut material = self.material.clone();
-        if material.wear.amount != sample.wear() {
-            Arc::make_mut(&mut material).wear.amount = sample.wear();
+        if let Some(amount) = sample.wear().filter(|amount| *amount != material.wear.amount) {
+            Arc::make_mut(&mut material).wear.amount = amount;
         }
         let name = format!("{}#{}", self.path, sample.name());
         let shown = self.shots.ball_in(&name, &material, &self.materials, sample == Sample::Rain);
@@ -81,7 +82,7 @@ impl Bench {
             materials: self.read.clone(),
             shots: shots.clone(),
         };
-        let chosen = Sample::ALL.iter().position(|sample| Some(*sample) == self.sample);
+        let chosen = Sample::ALL.iter().position(|sample| *sample == self.sample);
         parts.head("material samples title", "Side by Side", vec![]);
         parts.cards(SAMPLES, Cards::new(Rc::new(samples)).chosen(chosen).sized(0.065));
     }
@@ -94,27 +95,27 @@ impl Bench {
         self.preview_on = on;
     }
 
-    pub fn take_preview_rain(&mut self) -> Option<usize> {
+    pub fn take_preview_rain(&mut self) -> Option<bool> {
         self.preview_rain.take()
     }
 
     pub fn sampled_material(&self, saved: bool) -> Option<Material3D> {
         let mut material = (**self.materials(saved).get(self.chosen.as_ref()?)?).clone();
-        if let Some(sample) = self.sample {
-            material.wear.amount = sample.wear();
+        if let Some(amount) = self.sample.wear() {
+            material.wear.amount = amount;
         }
         Some(material)
     }
 
     pub fn sampled_materials(&self, saved: bool) -> Materials3D {
         let mut materials = Materials3D::clone(self.materials(saved));
-        if let Some((sample, path)) = self.sample.zip(self.chosen.as_ref()) {
-            materials.set_preview_wear(path, sample.wear());
+        if let Some((amount, path)) = self.sample.wear().zip(self.chosen.as_ref()) {
+            materials.set_preview_wear(path, amount);
         }
         materials
     }
 
-    pub fn shows_sample(&self) -> bool {
-        self.sample.is_some()
+    pub fn shows_worn_sample(&self) -> bool {
+        self.sample == Sample::Worn
     }
 }

@@ -1,10 +1,10 @@
 //! Saved outfits and the files that bring a new garment into the wardrobe.
 
 use horizon::components3d::OutfitFile;
-use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, import};
+use horizon::render3d::nanite::mesh3d::import::{FolderFiles, import};
 use horizon_ui::file_browser::{FileDialogRequest, FileFilter};
 
-use super::super::super::file_editor::{copy_relative, remove_project_file, save_confirmed_project_copy, save_project_file};
+use super::super::super::file_editor::{copy_relative, save_confirmed_project_copy};
 use super::super::super::incoming;
 use super::*;
 
@@ -42,11 +42,28 @@ mod tests {
         assert_eq!(std::fs::read(project.path().join("clothes/coat/coat.mtl")).unwrap(), material.as_slice());
         assert_eq!(std::fs::read(source).unwrap(), mesh.as_slice());
     }
+
+    #[test]
+    fn an_import_reuses_its_model_and_reports_the_missing_texture() {
+        let project = tempfile::tempdir().unwrap();
+        let origin = tempfile::tempdir().unwrap();
+        let source = origin.path().join("coat.obj");
+        std::fs::write(&source, "mtllib coat.mtl\nusemtl cloth\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        std::fs::write(origin.path().join("coat.mtl"), "newmtl cloth\nmap_Kd missing.png\n").unwrap();
+        let import = || import_garment(project.path(), ImportDraft { source: source.clone(), slot: GarmentSlot::Outer }).unwrap();
+        let WardrobeWritten::Garment { added, file, warnings, .. } = import() else { panic!("expected an imported garment") };
+        assert_eq!(added.len(), 2);
+        assert!(warnings.iter().any(|warning| warning.contains("missing.png")), "{warnings:?}");
+        let WardrobeWritten::Garment { path, added, file: again, .. } = import() else { panic!("expected another descriptor") };
+        assert!(added.is_empty());
+        assert_eq!(again.model, file.model);
+        assert_eq!(path, Path::new("clothes/coat/coat_2.garment.hor"));
+    }
 }
 
 pub(super) enum WardrobeWritten {
     Outfit { path: PathBuf, outfit: OutfitFile },
-    Garment { path: PathBuf, added: Vec<PathBuf>, file: GarmentFile, text: String },
+    Garment { path: PathBuf, added: Vec<PathBuf>, file: GarmentFile, text: String, warnings: Vec<String> },
 }
 
 pub(super) struct ImportDraft {
@@ -56,30 +73,6 @@ pub(super) struct ImportDraft {
 
 fn asset(path: &Path) -> AssetPath {
     AssetPath::new(&path.to_string_lossy().replace('\\', "/"))
-}
-
-fn create(root: &Path, relative: &Path, bytes: &[u8]) -> Result<(), String> {
-    match save_project_file(root, relative, bytes, |disk| disk.is_none())? {
-        ProjectSave::Written => Ok(()),
-        ProjectSave::Changed(_) => Err(format!("{} is already in this project.", relative.display())),
-    }
-}
-
-/// The files that the model importer actually used, kept at the versions it read.
-struct ModelFiles {
-    folder: FolderFiles,
-    used: RefCell<BTreeMap<PathBuf, Vec<u8>>>,
-}
-
-impl ImportFiles for ModelFiles {
-    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
-        if let Some(bytes) = self.used.borrow().get(Path::new(path)) {
-            return Ok(bytes.clone());
-        }
-        let bytes = self.folder.read(path)?;
-        self.used.borrow_mut().insert(path.into(), bytes.clone());
-        Ok(bytes)
-    }
 }
 
 fn save_outfit(root: &Path, target: &Path, outfit: OutfitFile) -> Result<WardrobeWritten, String> {
@@ -93,7 +86,7 @@ fn save_outfit(root: &Path, target: &Path, outfit: OutfitFile) -> Result<Wardrob
     if confirmed {
         save_confirmed_project_copy(root, &path, text.as_bytes())?;
     } else {
-        create(root, &path, text.as_bytes())?;
+        incoming::create_file(root, &path, text.as_bytes())?;
     }
     Ok(WardrobeWritten::Outfit { path, outfit })
 }
@@ -102,71 +95,43 @@ fn import_garment(root: &Path, draft: ImportDraft) -> Result<WardrobeWritten, St
     let root = root.canonicalize().map_err(|why| format!("Can't open the project: {why}"))?;
     let source = draft.source.canonicalize().map_err(|why| format!("Can't open {}: {why}", draft.source.display()))?;
     let name = source.file_name().and_then(|file| file.to_str()).ok_or("The selected model must have a file name.")?;
-    let stem = source.file_stem().and_then(|file| file.to_str()).ok_or("The selected model must have a file name.")?;
     if !incoming::is_model(&source) {
         return Err("Choose a GLB, glTF or OBJ model.".into());
     }
     let in_project = source.strip_prefix(&root).ok();
     let folder = source.parent().ok_or("The model has no folder.")?;
-    let files = FolderFiles::new(folder).map_err(|why| format!("Can't open the model's folder: {why}"))?;
-    let bytes = files.read(name).map_err(|why| format!("Can't read {name}: {why}"))?;
-    let mut dependencies = BTreeMap::new();
-    let model = if let Some(relative) = in_project {
-        let relative = asset(relative);
-        let linked = FolderFiles::in_project(&root, relative.as_str()).map_err(|why| format!("Can't open {name}: {why}"))?;
-        import(relative.as_str(), &bytes, &linked)
-    } else {
-        let captured = ModelFiles { folder: files, used: RefCell::default() };
-        let model = import(name, &bytes, &captured);
-        dependencies = captured.used.into_inner();
-        model
-    }.map_err(|why| format!("Can't import {name}: {why}"))?;
+    let address = in_project.map_or_else(|| name.to_owned(), |relative| asset(relative).as_str().to_owned());
+    let files = match in_project {
+        Some(_) => FolderFiles::in_project(&root, &address),
+        None => FolderFiles::new(folder),
+    }.map_err(|why| format!("Can't open the model's folder: {why}"))?;
+    let bytes = std::fs::read(&source).map_err(|why| format!("Can't read {name}: {why}"))?;
+    let mut model = import(&address, &bytes, &files).map_err(|why| format!("Can't import {name}: {why}"))?;
     if !model.meshes.iter().any(|part| !part.mesh.indices.is_empty()) {
         return Err(format!("{name} has no surface to wear."));
     }
-    drop(model);
-    let external = in_project.is_none();
-    let wardrobe = Path::new("clothes");
-    let parent = in_project.and_then(Path::parent).unwrap_or(wardrobe);
-    let ending = source.extension().unwrap_or_default();
-    let (model, path, destination) = (1..).find_map(|at| {
-        let label = if at == 1 { stem.to_owned() } else { format!("{stem}-{at}") };
-        let nested = external && !dependencies.is_empty();
-        let destination = if nested { parent.join(&label) } else { parent.to_owned() };
-        let garment = destination.join(format!("{label}{GARMENTS}"));
-        let model = in_project.map(Path::to_owned).unwrap_or_else(|| {
-            if nested { destination.join(name) } else { destination.join(&label).with_added_extension(ending) }
-        });
-        if nested && root.join(&destination).exists() {
-            return None;
-        }
-        (!root.join(&garment).exists() && (!external || !root.join(&model).exists())).then_some((model, garment, destination))
-    }).ok_or("Choose another name for this garment.")?;
-    let file = GarmentFile::read(&format!("let garment = {{ slot: \"{}\", model: {} }};",
-        draft.slot.name(), horizon::hidl::write_value(&horizon::hidl::Value::String(asset(&model).as_str().to_owned())),
-    ))?;
-    let text = file.write()?;
-    let copies = dependencies.into_iter().map(|(file, bytes)| (destination.join(file), bytes))
-        .chain(external.then_some((model, bytes)));
-    let mut written = vec![];
-    let result = (|| {
-        for (file, bytes) in copies {
-            create(&root, &file, &bytes)?;
-            written.push((file, bytes));
-        }
-        create(&root, &path, text.as_bytes())
-    })();
-    if let Err(mut why) = result {
-        for (file, bytes) in written.into_iter().rev() {
-            match remove_project_file(&root, &file, |disk| disk == Some(bytes.as_slice())) {
-                Ok(ProjectSave::Written) => {}
-                Ok(ProjectSave::Changed(_)) => why.push_str(&format!(" {} has since changed.", file.display())),
-                Err(cleanup) => why.push_str(&format!(" {cleanup}")),
-            }
-        }
-        return Err(why);
+    let warnings = std::mem::take(&mut model.warnings);
+    drop((model, bytes));
+    let finish = |model: &Path, added| {
+        let model = copy_relative(&root, model)?;
+        let stem = model.file_stem().and_then(|name| name.to_str()).ok_or("The model needs a file name.")?;
+        let path = (1..).find_map(|at| {
+            let name = if at == 1 { format!("{stem}{GARMENTS}") } else { format!("{stem}_{at}{GARMENTS}") };
+            let path = model.with_file_name(name);
+            (!root.join(&path).exists()).then_some(path)
+        }).ok_or("Choose another name for this garment.")?;
+        let file = GarmentFile::read(&format!("let garment = {{ slot: \"{}\", model: {} }};",
+            draft.slot.name(), horizon::hidl::write_value(&horizon::hidl::Value::String(asset(&model).as_str().to_owned())),
+        ))?;
+        let text = file.write()?;
+        incoming::create_file(&root, &path, text.as_bytes())?;
+        Ok(WardrobeWritten::Garment { path, added, file, text, warnings })
+    };
+    if in_project.is_some() {
+        finish(&source, vec![])
+    } else {
+        incoming::take_in_with(&root, &root.join("clothes"), &source, finish)
     }
-    Ok(WardrobeWritten::Garment { path, added: written.into_iter().map(|(file, _)| file).collect(), file, text })
 }
 
 impl Outfit {
@@ -180,7 +145,13 @@ impl Outfit {
         }).collect();
         let chosen = self.outfits.values().position(|outfit| outfit.as_ref().is_ok_and(|outfit| outfit.garments == self.now.worn));
         parts.list(OUTFITS, Rows::new(Rc::new(lines) as Rc<dyn LineSource>).chosen(chosen).empty("No saved outfits."));
-        let why = if self.wardrobe_task.is_pending() { "Wait for the file to be written" } else { "" };
+        let why = if self.wardrobe_task.is_pending() {
+            "Wait for the file to be written"
+        } else if self.now.worn.is_empty() {
+            "Wear a garment first"
+        } else {
+            ""
+        };
         parts.actions(SAVE_OUTFIT, vec![Tool::new(SAVE_OUTFIT, "Save as Outfit…").with_variant(Variant::Secondary).off_because(why)]);
     }
 
@@ -239,7 +210,7 @@ impl Outfit {
         match (part, said) {
             (OUTFITS, Said::Took(at, Taken::Pressed | Taken::Twice | Taken::Entered)) => self.put_on_outfit(*at),
             (OUTFITS, _) => {}
-            (SAVE_OUTFIT, Said::Pressed(_)) if !self.wardrobe_task.is_pending() => {
+            (SAVE_OUTFIT, Said::Pressed(_)) if !self.wardrobe_task.is_pending() && !self.now.worn.is_empty() => {
                 self.wardrobe_dialog = Some(WardrobeDialog::Save(OutfitFile { garments: self.now.worn.clone() }));
             }
             (IMPORT, Said::Pressed(_)) if !self.wardrobe_task.is_pending() => self.wardrobe_dialog = Some(WardrobeDialog::Import),
@@ -299,16 +270,22 @@ impl Outfit {
                 self.outfits.insert(name, Ok(outfit));
                 vec![Ok(self.root.join(path))]
             }
-            Ok(WardrobeWritten::Garment { path, added, file, text }) => {
+            Ok(WardrobeWritten::Garment { path, added, file, text, warnings }) => {
                 let name = asset(&path);
                 let file = Rc::new(file);
                 self.import = None;
                 self.slot = None;
                 self.search.clear();
-                self.now.files.insert(name.clone(), file.clone());
+                for state in std::iter::once(&mut self.now).chain(&mut self.back).chain(&mut self.forth) {
+                    state.files.insert(name.clone(), file.clone());
+                }
                 self.saved.insert(name.clone(), file);
                 self.saved_texts.insert(name.clone(), text.into());
-                self.said = Some((format!("Imported {}", spoken(&name)), false));
+                let mut says = format!("Imported {}", spoken(&name));
+                if !warnings.is_empty() {
+                    says.push_str(&format!(". {}", warnings.join(" ")));
+                }
+                self.said = Some((says, !warnings.is_empty()));
                 self.chosen = Some(name);
                 added.into_iter().chain([path]).map(|path| Ok(self.root.join(path))).collect()
             }

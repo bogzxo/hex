@@ -32,7 +32,7 @@ use super::super::EngineWorkspaceView;
 use super::super::project_names::Index;
 use super::desk::{BarNow, Desk, Facing, MotionNow, RigTools, Room, ViewNow, Want, is_plain};
 use super::material_tab::block;
-use super::motion::{Light, Motion};
+use super::motion::{HEAVY_RAIN, Light, Motion};
 use super::outfit::Outfit;
 use super::page::{Look, Page, PageModel, Paged};
 use super::panel::{Layout, Needs, layout, paint_lines};
@@ -533,7 +533,7 @@ impl RigTab {
     fn go_on(&mut self, dt: f32) -> bool {
         let rain = self.seen_page().and_then(|paged| paged.page.borrow_mut().take_preview_rain());
         if let Some(rain) = rain {
-            self.motion.rain = rain;
+            self.motion.rain = if rain { HEAVY_RAIN } else { 0 };
         }
         if self.room.is_none() {
             return false;

@@ -2694,9 +2694,8 @@ impl super::HexApp {
         }
         if let Some(dialog) = editor_dialog {
             let picked = dialog.picked;
-            self.pick(&dialog.request, move |app, path| {
+            self.pick(&dialog.request, move |_, path| {
                 picked(Path::new(&path));
-                engine_ui!(app).request_redraw();
             });
         }
         for (path, location) in open {

@@ -242,15 +242,15 @@ impl Bench {
         } else {
             None
         };
-        let name = match name {
-            "Roughness" => "Rough.",
+        let caption = match name {
+            "Roughness" => "Rough",
             "Metallic" => "Metal",
             "Occlusion" => "Occl.",
             name => name,
         };
         let says = if path.is_empty() { format!("Choose {name} map") } else { format!("{path}\nChoose another {name} map") };
         let picture = PagePicture { image, name: name.to_owned(), says, ..PagePicture::default() };
-        Some(PictureChoice { id: format!("{MAP_CHOICE}{}", of.name), picture, names, chosen })
+        Some(PictureChoice { id: format!("{MAP_CHOICE}{}", of.name), picture, caption: caption.to_owned(), names, chosen })
     }
 
     fn row(&self, now: &Texts, of: &MaterialField3D, name: &str) -> Option<PageRow> {

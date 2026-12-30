@@ -50,15 +50,19 @@ fn worn_and_rain_change_the_preview_without_editing_a_material() {
     assert_eq!(bench.sampled_material(false).unwrap().wear.amount, wear);
 
     bench.heard(&mut now, SAMPLES, Said::Took(2, Taken::Pressed));
-    assert_eq!(bench.take_preview_rain(), Some(0));
+    assert_eq!(bench.take_preview_rain(), Some(false));
     assert_eq!(bench.sampled_material(false).unwrap().wear.amount, 0.6);
     assert_eq!(bench.sampled_materials(false).get(&path).unwrap().wear.amount, 0.6);
     assert_eq!(bench.materials(false).get(&path).unwrap().wear.amount, wear);
 
     bench.heard(&mut now, SAMPLES, Said::Took(1, Taken::Pressed));
-    assert_eq!(bench.take_preview_rain(), Some(3));
-    assert_eq!(bench.sampled_material(false).unwrap().wear.amount, 0.0);
+    assert_eq!(bench.take_preview_rain(), Some(true));
+    assert_eq!(bench.sampled_material(false).unwrap().wear.amount, wear);
     assert_eq!(now, before);
+
+    bench.heard(&mut now, SAMPLES, Said::Took(0, Taken::Pressed));
+    bench.edit(&mut now, "wear.amount", "wear.amount", Some("0.42"));
+    assert_eq!(bench.sampled_material(false).unwrap().wear.amount, 0.42);
 }
 
 #[test]

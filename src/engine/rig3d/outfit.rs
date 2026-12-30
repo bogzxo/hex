@@ -752,7 +752,7 @@ impl PageModel for Outfit {
         (on == PreviewOn::Object).then(|| self.bench.sampled_material(self.shows_saved)).flatten()
     }
 
-    fn take_preview_rain(&mut self) -> Option<usize> {
+    fn take_preview_rain(&mut self) -> Option<bool> {
         self.bench.take_preview_rain()
     }
 
@@ -916,7 +916,7 @@ impl PageModel for Outfit {
                 worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
             }
             if let Some((garment, _)) = editing
-                && self.bench.shows_sample()
+                && self.bench.shows_worn_sample()
                 && let Some(own) = worn.iter_mut().find(|own| own.garment == *garment)
             {
                 own.wear = 1.0;
@@ -1195,8 +1195,9 @@ mod tests {
     #[test]
     fn importing_a_project_model_creates_its_garment_beside_it() {
         let root = tempfile::tempdir().unwrap();
-        let mut own = outfit(&[]);
+        let mut own = outfit(&[("shirt", "top")]);
         own.root = root.path().to_owned();
+        own.toggle(&path("shirt"));
         let folder = root.path().join("models");
         std::fs::create_dir(&folder).unwrap();
         let model = folder.join("coat.obj");
@@ -1208,12 +1209,19 @@ mod tests {
         own.picked_wardrobe_path(import, &model);
         own.heard(Side::Cards, presets::IMPORT_SLOT, Said::Pressed("outer".into()));
         own.heard(Side::Cards, presets::MAKE, Said::Pressed(presets::MAKE.into()));
-        let path = folder.join("coat.garment.hor");
-        assert_eq!(own.finished_saves(None), [Ok(path.clone())]);
+        let descriptor = folder.join("coat.garment.hor");
+        assert_eq!(own.finished_saves(None), [Ok(descriptor.clone())]);
         assert_eq!(std::fs::read(model).unwrap(), bytes.as_slice());
-        let file = GarmentFile::read(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let file = GarmentFile::read(&std::fs::read_to_string(descriptor).unwrap()).unwrap();
         assert_eq!((file.model.as_str(), file.slot), ("models/coat.obj", GarmentSlot::Outer));
         assert_eq!(own.title(), "coat.garment.hor");
+        let imported = AssetPath::new("models/coat.garment.hor");
+        own.history(false);
+        assert!(!own.is_worn(&path("shirt")));
+        assert!(own.now.files.contains_key(&imported));
+        own.history(true);
+        assert!(own.is_worn(&path("shirt")));
+        assert!(own.now.files.contains_key(&imported));
     }
 
     #[test]

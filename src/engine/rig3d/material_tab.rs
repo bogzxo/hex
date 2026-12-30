@@ -32,7 +32,7 @@ use super::super::material3d::{Bench, Done, PreviewOn, User};
 use super::super::project_names::{Index, Looks, MaterialScenes};
 use super::super::thumbs::kept;
 use super::desk::{BarNow, Desk, MotionNow, Room, ViewNow, Want, is_plain};
-use super::motion::{Motion, RAINS};
+use super::motion::{HEAVY_RAIN, Motion, RAINS};
 use super::outfit::{GARMENTS, spoken};
 use super::page::{PageModel, Paged, Side};
 use super::panel::{Layout, Needs, layout, paint_lines};
@@ -246,7 +246,7 @@ impl PageModel for MaterialPage {
         if on == PreviewOn::Garment { Some(self.garment()?.model.clone()) } else { None }
     }
 
-    fn take_preview_rain(&mut self) -> Option<usize> {
+    fn take_preview_rain(&mut self) -> Option<bool> {
         self.bench.take_preview_rain()
     }
 
@@ -600,7 +600,7 @@ impl MaterialTab {
     /// The light and the rain that the bar has, and the turn. Whether something moves.
     fn go_on(&mut self, dt: f32) -> bool {
         if let Some(rain) = self.page.page.borrow_mut().take_preview_rain() {
-            self.motion.rain = rain;
+            self.motion.rain = if rain { HEAVY_RAIN } else { 0 };
         }
         let lit = (self.motion.light, self.motion.rain);
         if self.lit.replace(lit) != Some(lit) {

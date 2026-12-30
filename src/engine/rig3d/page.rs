@@ -132,7 +132,7 @@ pub(super) trait PageModel {
         None
     }
 
-    fn take_preview_rain(&mut self) -> Option<usize> {
+    fn take_preview_rain(&mut self) -> Option<bool> {
         None
     }
     /// Another number whenever something is different, for the panels and for the model.

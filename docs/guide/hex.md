@@ -264,13 +264,17 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Roads and paths:** select a `Path3D` and open **Road** to choose a material. In **Along Path**, add models for each curb, wall or row of posts and choose **Repeat** or **Bend**. Use **Cable** to add a cable, rope or pipe. Moving a control point updates the attached geometry.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
+## Saved outfits
+
+An `.outfit.hor` file stores the worn garments with their tint, denier and wear. In the Character Editor, choose **Outfit > Save as Outfit…** to save the current combination. Choose a saved outfit in the list to wear it again.
+
 ## Material Editor
 
 Double-click a `*.material.hor` file in Assets or its reference in the Inspector. In the Character Editor, use **Outfit > Fabric > Edit Material** to edit the selected garment's material.
 
 - **Variants** lists related materials. **Create Variant** makes a new material that inherits the selected material.
 - **Wear** controls the wear amount and the order, placement, and settings of effects such as scratches or dust. **Add Wear** adds an effect to the material.
-- **Used By** lists garments that use the selected material. Double-click a garment in the standalone Material Editor to open its source.
+- **Used By** lists garments and scenes that use the selected material. Double-click a row in the standalone Material Editor to open its source.
 - If a material fails to load, select **Open as Text** to edit its source.
 
 ## Saving and Recovery

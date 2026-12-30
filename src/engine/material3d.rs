@@ -116,8 +116,8 @@ pub(super) struct Bench {
     effect: Option<usize>,
     lifts: Option<usize>,
     preview_on: PreviewOn,
-    sample: Option<Sample>,
-    preview_rain: Option<usize>,
+    sample: Sample,
+    preview_rain: Option<bool>,
 }
 
 /// The images below a folder, by their places in the project.
@@ -165,6 +165,10 @@ impl Bench {
     pub fn choose(&mut self, material: AssetPath) {
         if self.chosen.as_ref() != Some(&material) {
             (self.effect, self.naming) = (None, None);
+            if self.sample == Sample::Rain {
+                self.preview_rain = Some(false);
+            }
+            self.sample = Sample::Dry;
         }
         self.chosen = Some(material);
         if self.images.is_none() {
@@ -468,8 +472,8 @@ impl Bench {
         match (part, said) {
             (SAMPLES, Said::Chose(Some(at)) | Said::Took(at, Taken::Pressed | Taken::Twice | Taken::Entered)) => {
                 if let Some(sample) = Sample::ALL.get(at).copied() {
-                    self.sample = Some(sample);
-                    self.preview_rain = Some(if sample == Sample::Rain { 3 } else { 0 });
+                    self.sample = sample;
+                    self.preview_rain = Some(sample == Sample::Rain);
                 }
             }
             (VARIANTS, Said::Chose(Some(line)) | Said::Took(line, _)) => {
