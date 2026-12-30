@@ -499,19 +499,22 @@ impl EngineWorkspaceView {
         }
         let walls =
             floor_plan::walls(&panel.plan.outline).chain(panel.plan.inner_walls.iter().copied());
-        let found = walls
+        let hits: Vec<_> = walls
             .enumerate()
             .filter_map(|(index, [a, b])| {
                 let a = sight.on_screen(place.transform_point3(Vec3::new(a.x, elevation, a.y)))?;
                 let b = sight.on_screen(place.transform_point3(Vec3::new(b.x, elevation, b.y)))?;
                 let t = ((point - a).dot(b - a) / a.distance_squared(b).max(1e-5)).clamp(0.0, 1.0);
-                let distance = point.distance_squared(a.lerp(b, t));
-                (distance < 14.0 * 14.0).then_some((index as u32, distance))
+                let distance = point.distance(a.lerp(b, t));
+                (distance < 14.0).then_some((index as u32, distance))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        let Some((wall, _)) = found else {
+            .collect();
+        let Some(nearest) = hits.iter().map(|&(_, distance)| distance).reduce(f32::min) else {
             return false;
         };
+        // Near a junction keep the selected wall when both projections are equally close.
+        let wall = hits.into_iter().filter(|&(_, distance)| distance <= nearest + 0.25)
+            .map(|(wall, _)| wall).min_by_key(|&wall| (panel.wall != Some(wall), wall)).unwrap();
         panel.wall = Some(wall);
         if panel.tab == 0 {
             panel.drag = Some(Drag {
@@ -833,6 +836,39 @@ entity House {
         let stage = view.view3d.get_mut().as_ref().unwrap();
         assert!(!stage.ruler.active);
         assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 0));
+    }
+
+    #[test]
+    fn the_selected_wall_wins_an_almost_equal_hit_at_a_junction() {
+        for turn in [0.0_f32, 37.0] {
+            let root = tempfile::tempdir().unwrap();
+            let text = HOUSE.replace("entity House {", &format!("entity House {{\n rotation: (0, {turn}, 0),"));
+            let mut shown = Shown::new(&text);
+            shown.view_mut().project = Some(root.path().to_path_buf());
+            shown.look();
+            let view = shown.view_mut();
+            view.choose(vec![0]);
+            view.follow_plan();
+            let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+            let camera = ViewCamera::towards(Vec3::new(-8.0, 11.0, -12.0), Vec3::ZERO);
+            view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+            let sight = camera.sight(area);
+            let place: Affine3 = view.document.as_ref().unwrap().world3(0).into();
+            let at = |x, z| sight.on_screen(place.transform_point3(Vec3::new(x, 3.0, z))).unwrap();
+            let joint = at(0.0, -3.0);
+            let outside = (at(4.0, -3.0) - joint).normalize();
+            let inside = (at(0.0, 3.0) - joint).normalize();
+            let near = joint + 6.0 * (outside + inside).normalize();
+            for (selected, wanted) in [(None, 0), (Some(0), 0), (Some(4), 4)] {
+                for point in [joint, near] {
+                    view.view3d.get_mut().as_mut().unwrap().plan.as_mut().unwrap().wall = selected;
+                    assert!(view.begin_plan(point, area, false));
+                    let plan = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
+                    assert_eq!(plan.wall, Some(wanted), "plan turned {turn} degrees, selected {selected:?}");
+                    view.end_plan(false);
+                }
+            }
+        }
     }
 
     #[test]
