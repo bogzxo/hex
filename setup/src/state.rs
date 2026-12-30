@@ -236,7 +236,14 @@ impl Home {
                 _ => false,
             }
         };
-        Ok(if entries(&self.0).iter().all(|path| empty(path)) { Kind::Free } else { Kind::Foreign })
+        let others: Vec<_> = entries(&self.0).into_iter().filter(|path| !empty(path)).collect();
+        if others.is_empty() {
+            return Ok(Kind::Free);
+        }
+        // Files of somebody's own beside those of an archive stay there, so they are no hindrance.
+        let is_taken = |name: &str| ["setup", "versions", "bin", "HexRS", "HexRS-Setup"].contains(&name);
+        let is_archive = !others.iter().filter_map(|path| path.file_name()?.to_str()).any(is_taken) && crate::earlier::archive_in(&self.0).is_some_and(|names| !names.iter().any(|name| is_taken(name)));
+        Ok(if is_archive { Kind::Free } else { Kind::Foreign })
     }
 
     /// The state as it was written, or as the folders of the versions show it if that file is lost.

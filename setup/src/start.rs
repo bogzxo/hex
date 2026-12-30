@@ -151,7 +151,23 @@ pub fn returned(home: &Home, trust: &Trust) -> Result<Option<Returned>> {
 
 /// The folder of an installation, seen from a program in it, `versions/5.0.0/hex-ide.exe` or `bin/hex.exe`.
 pub fn root_of(program: &Path) -> Option<&Path> {
-    program.ancestors().skip(1).find(|folder| folder.join("setup").join("state").is_file() || folder.join("versions").is_dir())
+    program.ancestors().skip(1).find(|folder| {
+        let setup = folder.join("setup");
+        setup.join("state").is_file() || (setup.is_dir() && folder.join("versions").is_dir())
+    })
+}
+
+/// The folder of the installation that a starter belongs to. On macOS the one in the app lies among the other apps, and there the usual folder
+/// is the only one.
+fn root_of_starter(own: &Path) -> Option<PathBuf> {
+    let find = |program: &Path| {
+        root_of(program).map(Path::to_path_buf).or_else(|| {
+            let is_app = cfg!(target_os = "macos") && program.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS"));
+            if is_app { system::usual_root() } else { None }
+        })
+    };
+    // macOS can report the link under ~/.local/bin as the executable's path.
+    find(own).or_else(|| find(&own.canonicalize().ok()?))
 }
 
 /// All that a starter does. It gives back the exit code of the program.
@@ -160,8 +176,14 @@ pub fn main(trust: &Trust) -> Result<i32> {
     if let Some(installer) = earlier::installer_beside(&own) {
         return earlier::start_installer(&own, &installer, &std::env::args_os().skip(1).map(|argument| argument.to_string_lossy().into_owned()).collect::<Vec<_>>());
     }
-    let root = root_of(&own).ok_or_else(|| Fault::NotInstalled(own.clone()))?;
-    let home = Home::new(root)?;
+    // "Install HexRS.app" has the installer beside this starter, see `packaging/macos_app.sh`.
+    if let Some(installer) = own.parent().filter(|folder| cfg!(target_os = "macos") && folder.ends_with("Contents/MacOS")).map(|folder| folder.join("HexRS-Setup")).filter(|path| path.is_file()) {
+        let mut command = Command::new(&installer);
+        command.args(std::env::args_os().skip(1));
+        return run(command, &installer, true);
+    }
+    let root = root_of_starter(&own).ok_or_else(|| Fault::NotInstalled(own.clone()))?;
+    let home = Home::new(&root)?;
     let starter = own.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
     let is_hex = ["hex", "hexrs"].contains(&starter.to_ascii_lowercase().as_str());
     let is_again = is_hex && std::env::var_os(RESTART).is_some();
@@ -185,7 +207,8 @@ pub fn main(trust: &Trust) -> Result<i32> {
     }
     // HexRS has a window, and nobody waits for one in a terminal. It answers in the terminal only when it was asked something.
     let asks = arguments.first().is_some_and(|first| first.to_string_lossy().starts_with("--"));
-    run(command, &start.program, !is_hex || asks)
+    // The app stays one app on macOS only if it becomes the program.
+    run(command, &start.program, !is_hex || asks || cfg!(target_os = "macos"))
 }
 
 fn wait_until_closed(home: &Home, trust: &Trust) -> Result<()> {
@@ -217,4 +240,53 @@ fn run(mut command: Command, program: &Path, wait: bool) -> Result<i32> {
         return Ok(0);
     }
     child.wait().map(|status| status.code().unwrap_or(1)).map_err(|error| disk::fault(program, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn an_unrelated_versions_folder_is_not_an_installation() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("versions")).unwrap();
+        fs::create_dir(home.path().join("Downloads")).unwrap();
+        let installer = home.path().join("Downloads/HexRS-Setup");
+        fs::write(&installer, "").unwrap();
+        assert_eq!(root_of(&installer), None);
+    }
+
+    #[test]
+    fn an_installation_is_found_when_its_state_is_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("HexRS Versions");
+        fs::create_dir_all(root.join("setup")).unwrap();
+        fs::create_dir_all(root.join("versions/5.2.0")).unwrap();
+        let program = root.join("versions/5.2.0/hex-ide");
+        fs::write(&program, "").unwrap();
+        assert_eq!(root_of(&program), Some(root.as_path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_starter_link_outside_the_installation_finds_its_root() {
+        use std::os::unix::fs::symlink;
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("HexRS Versions");
+        let commands = folder.path().join(".local/bin");
+        fs::create_dir(folder.path().join("versions")).unwrap();
+        fs::create_dir_all(root.join("setup")).unwrap();
+        fs::create_dir_all(root.join("versions")).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(&commands).unwrap();
+        for name in ["hex", "hidl"] {
+            let installed = root.join("bin").join(name);
+            let command = commands.join(name);
+            fs::write(&installed, "").unwrap();
+            symlink(&installed, &command).unwrap();
+            assert_eq!(root_of_starter(&command), Some(root.canonicalize().unwrap()));
+        }
+    }
 }

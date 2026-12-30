@@ -10,6 +10,7 @@ mod play;
 mod row;
 #[cfg(test)]
 mod tests;
+mod texts;
 mod window;
 mod worker;
 

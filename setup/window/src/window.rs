@@ -6,12 +6,12 @@ use std::time::Instant;
 
 use hexrs_setup::fault::size;
 use hexrs_setup::install::Done;
-use hexrs_setup::list::List;
+use hexrs_setup::list::{List, download_only};
 use hexrs_setup::order::{self, Order, Outcome, What};
 use hexrs_setup::overview::{self, ModuleRow, Overview};
 use hexrs_setup::remove::Left;
 use hexrs_setup::state::{Kind as Folder, Options};
-use horizon::core::{Color, Rect};
+use horizon::core::Rect;
 use horizon::desktop::DesktopCommandQueue;
 use horizon::input::Key;
 use horizon::ui::controls::ProgressBar;
@@ -31,16 +31,6 @@ use crate::pages::UNDER_TABS;
 use crate::row::{Kind, Mark, Row};
 use crate::worker::{Checked, Help, Job, Say, Trouble, Worker};
 
-/// The colors of the modules, in the order of the list.
-pub const HUES: [Color; 7] = [
-    Color::rgb8(0x8f, 0xc3, 0xf2),
-    Color::rgb8(0xbd, 0xa2, 0xf5),
-    Color::rgb8(0x7f, 0xd6, 0xa4),
-    Color::rgb8(0xe9, 0xc4, 0x6a),
-    Color::rgb8(0xf0, 0xa5, 0x8a),
-    Color::rgb8(0x86, 0xd3, 0xc9),
-    Color::rgb8(0xd9, 0x9a, 0xc5),
-];
 /// Over how many seconds the speed of a download is measured.
 const SPEED_OVER: f32 = 4.0;
 /// How long the window waits for the thread when it is closed, in seconds.
@@ -91,6 +81,7 @@ pub struct Run {
     /// The bytes that were there when the last module was done.
     since: u64,
     pub waits: Option<(u64, String, Instant)>,
+    bundle_download: Vec<String>,
     speed: VecDeque<(Instant, u64)>,
     began: Instant,
     then: Then,
@@ -126,6 +117,9 @@ pub struct Setup {
     pub overview: Option<Overview>,
     pub list: Option<List>,
     pub rows: Vec<ModuleRow>,
+    pub offline: bool,
+    /// Display names of modules that a fresh offline installation leaves out.
+    pub not_included: Vec<String>,
     pub list_trouble: Option<Trouble>,
     /// The page of an update: nothing before the address has answered, and then maybe a newer version.
     pub offer: Option<Checked>,
@@ -212,6 +206,8 @@ impl Setup {
             overview: None,
             list: None,
             rows: Vec::new(),
+            offline: false,
+            not_included: Vec::new(),
             list_trouble: None,
             offer: None,
             kit: Kit::default(),
@@ -285,6 +281,7 @@ impl Setup {
             all: 0,
             since: 0,
             waits: None,
+            bundle_download: Vec::new(),
             speed: VecDeque::new(),
             began: Instant::now(),
             then: Then::default(),
@@ -301,13 +298,16 @@ impl Setup {
     /// The modules that the page would install.
     pub fn wanted(&self) -> Vec<String> {
         let Some(list) = &self.list else { return Vec::new() };
-        let ids = |wanted: &dyn Fn(&str) -> bool| list.modules.iter().map(|module| module.id.clone()).filter(|id| wanted(id)).collect::<Vec<_>>();
         let named = match self.kit {
-            Kit::Everything => ids(&|_| true),
-            Kit::Code => ids(&|id| id == "hidl"),
-            Kit::Own => self.chosen.clone(),
+            Kit::Everything => self.games_and_code(),
+            Kit::Code => self.rows.iter().filter(|row| row.id == "hidl").map(|row| row.id.clone()).collect(),
+            Kit::Own => self.chosen.iter().filter(|id| self.rows.iter().any(|row| &row.id == *id)).cloned().collect(),
         };
         list.with_needs(&named).unwrap_or_default()
+    }
+
+    pub fn games_and_code(&self) -> Vec<String> {
+        self.rows.iter().filter(|row| !download_only(&row.id)).map(|row| row.id.clone()).collect()
     }
 
     /// The bytes to load and the bytes on the disk.
@@ -543,8 +543,22 @@ impl Setup {
                 self.trouble = Some(trouble);
                 self.go(View::Wrong);
             }
-            Say::Listed(Ok(list)) => {
-                (self.rows, self.list, self.list_trouble) = (overview::modules(&list), Some(*list), None);
+            Say::Listed(Ok(listed)) => {
+                let order::Listed { list, missing, offline } = *listed;
+                let mut rows = overview::modules(&list);
+                self.offline = offline;
+                self.not_included.clear();
+                if self.overview.as_ref().is_none_or(|overview| overview.installed.is_none()) {
+                    rows.retain(|row| {
+                        if missing.contains(&row.id) {
+                            self.not_included.push(row.name.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                (self.rows, self.list, self.list_trouble) = (rows, Some(list), None);
                 let steps = self.steps(&self.wanted());
                 if let Some(run) = self.run.as_mut().filter(|run| run.steps.is_empty() && run.what == What::Install) {
                     run.steps = steps;
@@ -575,6 +589,11 @@ impl Setup {
                     run.waits = Some((seconds, why, Instant::now()));
                     run.speed.clear();
                     self.is_new = true;
+                }
+            }
+            Say::BundleDownload(names) => {
+                if let Some(run) = &mut self.run {
+                    run.bundle_download = names;
                 }
             }
             Say::InPlace(id) => {
@@ -619,6 +638,8 @@ impl Setup {
         };
         if let Some(installed) = overview.installed.as_ref().filter(|_| is_ours) {
             (self.rows, self.list) = (overview::modules(&installed.list), Some(installed.list.clone()));
+            self.offline = false;
+            self.not_included.clear();
             // It is more than what is there if a download was stopped.
             self.chosen = installed.list.with_needs(&installed.wanted.iter().filter(|id| installed.list.module(id).is_some()).cloned().collect::<Vec<_>>()).unwrap_or_default();
             self.needed.clear();
@@ -787,6 +808,9 @@ impl Run {
             return "Completed downloads are kept.".into();
         }
         if self.waits.is_some() {
+            if let Some(note) = self.bundle_download_note() {
+                return note;
+            }
             return format!("{} of {} loaded and kept. The download resumes when the server is reachable.", size(self.done), size(self.all));
         }
         let (Some((from, first)), Some((to, last))) = (self.speed.front(), self.speed.back()) else { return "Preparing".into() };
@@ -801,6 +825,14 @@ impl Run {
         let left = (self.all - self.done) as f32 / speed;
         let left = if left < 90.0 { format!("{:.0} s", left.max(1.0)) } else { format!("{:.0} min", left / 60.0) };
         format!("{}/s, about {left} left", size(speed as u64))
+    }
+
+    pub fn bundle_download_note(&self) -> Option<String> {
+        match self.bundle_download.as_slice() {
+            [] => None,
+            [name] => Some(format!("This offline installer needs to download {name} before it can continue.")),
+            [names @ .., last] => Some(format!("This offline installer needs to download {} and {last} before it can continue.", names.join(", "))),
+        }
     }
 
     /// The modules, each with how far it is.

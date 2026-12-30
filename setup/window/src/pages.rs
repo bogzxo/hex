@@ -6,16 +6,18 @@ use hexrs_setup::order::What;
 use hexrs_setup::overview::Installed;
 use hexrs_setup::state::Kind as Folder;
 use horizon::ui::controls::{ProgressBar, TextBox};
-use horizon::core::Rect;
+use horizon::core::{Color, Rect};
 use horizon::ui::Button;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::look::{height, tabs::WORDS};
+use horizon::ui::terminal_widget::TerminalPalette;
 use horizon::ui::theme::Tone;
 
 use crate::act::{Act, Kit, Tab};
 use crate::page::{Page, Slot, WIDE};
 use crate::row::{Kind, Mark, Row, Shares};
-use crate::window::{HUES, Setup, View};
+use crate::texts::{HERE, Switch, commands_need_path};
+use crate::window::{Setup, View};
 use crate::worker::Help;
 
 /// Where a page begins, and one that has tabs.
@@ -23,16 +25,7 @@ const TOP: f32 = 46.0;
 const TABS: f32 = 40.0;
 pub const UNDER_TABS: f32 = TOP - 6.0 + TABS;
 
-/// The switches: its name for the command line, its label, and what there is to know about it.
-const SWITCHES: [(&str, &str, &str); 6] = [
-    ("start-menu", "Start menu shortcut", ""),
-    ("desktop", "Desktop shortcut", ""),
-    ("command", "Add hex and hidl to PATH", "Open terminals need a restart"),
-    ("files", "Open .hor files with Hex", ""),
-    ("images", "Add Hex to \"Open with\" for images", "The default app for images is unchanged"),
-    ("explorer", "Add \"Open in Hex\" to the context menu", "For files and folders in File Explorer"),
-];
-const LOOK: (&str, &str, &str) = ("look", "Check for updates at every third start", "Requests one small file from github.com. No usage data is sent.");
+const LOOK: Switch = ("look", "Check for updates at every third start", "Requests one small file from github.com. No usage data is sent.");
 
 impl Setup {
     pub fn page(&self) -> Page {
@@ -51,9 +44,8 @@ impl Setup {
 
     fn sizes_of(&self, modules: &[String]) -> [String; 2] {
         let [load, disk] = self.sizes(modules);
-        let is_offline = self.overview.as_ref().is_some_and(|overview| overview.is_offline);
         let disk = format!("{} on disk", size(disk));
-        if is_offline { [disk, "Included".into()] } else { [size(load), disk] }
+        if self.offline { [disk, "Included".into()] } else { [size(load), disk] }
     }
 
     fn switch(&self, page: &mut Page, (option, label, note): (&'static str, &str, &str)) {
@@ -65,15 +57,15 @@ impl Setup {
         let overview = self.overview.as_ref();
         let earlier = overview.is_some_and(|overview| overview.earlier.is_some());
         let below = match earlier {
-            true => "Replaces the installed Hex 4. Its settings are imported, and projects aren't changed.",
+            true => HERE.earlier.replaced,
             false => "Code editor and game engine. Administrator rights aren't required.",
         };
         page.head("Install Hex", below);
         let is_free = overview.is_none_or(|overview| overview.kind != Folder::Foreign);
         if self.is_unfolded {
             page.space(14.0);
-            for switch in SWITCHES.into_iter().chain([LOOK]) {
-                self.switch(&mut page, switch);
+            for switch in HERE.switches.iter().chain([&LOOK]) {
+                self.switch(&mut page, *switch);
             }
             page.foot(&short(&self.root()), Tone::Neutral);
             page.main("Install", Act::Install, self.list.is_some() && is_free);
@@ -84,12 +76,15 @@ impl Setup {
         self.kits(&mut page);
         page.space(14.0);
         let button = Button::new("Browse...");
-        let wide = button.width(&horizon::graphics::Font::ui()).ceil();
+        // Without the button there is no gap either.
+        let wide = if HERE.chooses_folder { button.width(&horizon::graphics::Font::ui()).ceil() } else { -10.0 };
         let area = Rect::new(312.0, page.y, WIDE, height::BUTTON);
         let mut path = TextBox::new(shown(&self.root()).to_string_lossy());
         path.set_read_only(true);
         page.put(path, Rect::new(area.x, area.y, area.width - wide - 10.0, area.height));
-        page.button_at(Rect::new(area.right() - wide, area.y, wide, area.height), button, "Browse...", Act::Folder);
+        if HERE.chooses_folder {
+            page.button_at(Rect::new(area.right() - wide, area.y, wide, area.height), button, "Browse...", Act::Folder);
+        }
         page.y = area.bottom() + 8.0;
         match overview {
             Some(overview) if overview.kind == Folder::Foreign => page.warning("Folder not empty. Choose an empty folder."),
@@ -98,7 +93,7 @@ impl Setup {
             None => page.quiet(" "),
         }
         page.space(16.0);
-        let more = Row::new(Kind::Step, Mark::Fold(false), "Options").live(true).right(["Shortcuts, PATH, updates".into()]);
+        let more = Row::new(Kind::Step, Mark::Fold(false), "Options").live(true).right([HERE.options.into()]);
         page.row(more, Some(Act::More));
         if let Some(trouble) = &self.list_trouble {
             page.foot(if trouble.help == Help::Connection { "Can't load the module list: no connection" } else { "Can't load the module list" }, Tone::Warning);
@@ -111,10 +106,10 @@ impl Setup {
     }
 
     fn kits(&self, page: &mut Page) {
-        let all: Vec<String> = self.rows.iter().map(|row| row.id.clone()).collect();
+        let all = self.games_and_code();
         let code: Vec<String> = self.rows.iter().filter(|row| row.always || row.id == "hidl").map(|row| row.id.clone()).collect();
         let is_known = self.list.is_some();
-        for (kit, name, about, modules) in [(Kit::Everything, "Games and Code", "All modules, for 2D and 3D games", all), (Kit::Code, "Code Only", "Editor, Git, debugger, terminals, agents and HIDL", code)] {
+        for (kit, name, about, modules) in [(Kit::Everything, "Games and Code", "Editor, engine and samples, for 2D and 3D games", all), (Kit::Code, "Code Only", "Editor, Git, debugger, terminals, agents and HIDL", code)] {
             let mut row = Row::new(Kind::Choice, Mark::Radio(self.kit == kit), name).note(about).lit(self.kit == kit).live(true);
             if is_known {
                 let [first, second] = self.sizes_of(&modules);
@@ -129,19 +124,32 @@ impl Setup {
             own = own.right([first]).under(second);
         }
         page.row(own, Some(Act::Kit(Kit::Own)));
+        if let Some(note) = self.bundle_note() {
+            page.space(8.0);
+            page.quiet(&note);
+        }
+    }
+
+    pub(super) fn bundle_note(&self) -> Option<String> {
+        match self.not_included.as_slice() {
+            [] => None,
+            [name] => Some(format!("{name} isn't included. Add it in Help > Modules and Updates.")),
+            [names @ .., last] => Some(format!("{} and {last} aren't included. Add them in Help > Modules and Updates.", names.join(", "))),
+        }
     }
 
     /// All modules with their sizes. `there` are those that are installed.
-    fn modules(&self, page: &mut Page, there: Option<&Installed>) {
+    fn modules(&self, page: &mut Page, there: Option<&Installed>, colors: &[Color]) {
         page.put(Header, Rect::new(312.0, page.y, WIDE, 22.0));
         page.y += 24.0;
-        for module in &self.rows {
+        for (at, module) in self.rows.iter().enumerate() {
             let is_on = self.chosen.contains(&module.id);
             let is_there = there.is_some_and(|there| there.modules.contains(&module.id));
             let mark = if module.always { Mark::Fixed } else { Mark::Check(is_on) };
             let changes = there.is_some() && is_on != is_there;
-            let load = if is_there { "Installed".to_owned() } else { size(module.load) };
+            let load = if is_there { "Installed".to_owned() } else if there.is_none() && self.offline { "Included".to_owned() } else { size(module.load) };
             let mut row = Row::new(Kind::Module, mark, &module.name).right([load, size(module.disk)]).live(!module.always).lit(changes);
+            row.share_color = colors.get(at).copied();
             if module.always {
                 row = row.tag("Required");
             }
@@ -170,14 +178,33 @@ impl Setup {
         let mut page = Page::new(TOP);
         page.head("Choose Modules", "");
         page.space(4.0);
-        self.modules(&mut page, None);
-        page.space(10.0);
+        let mut colors = Vec::new();
+        if !self.offline {
+            let palette = TerminalPalette::from_theme(&self.ui.theme);
+            for index in [4, 5, 2, 3, 1, 6, 7, 13, 14, 11, 9, 12, 10, 8, 15].into_iter().chain(16..=255) {
+                if colors.len() == self.rows.len() {
+                    break;
+                }
+                let color = palette.indexed(index);
+                if !colors.contains(&color) {
+                    colors.push(color);
+                }
+            }
+        }
+        self.modules(&mut page, None, &colors);
+        page.space(6.0);
+        if let Some(note) = self.bundle_note() {
+            page.quiet(&note);
+        }
         let wanted = self.wanted();
-        let shares = self.rows.iter().enumerate().filter(|(_, row)| wanted.contains(&row.id));
-        let shares = shares.map(|(at, row)| (row.name.clone(), row.load, HUES[at % HUES.len()])).collect();
-        page.block(Shares(shares), Shares::HEIGHT);
+        if !self.offline {
+            let shares = self.rows.iter().zip(colors).filter(|(row, _)| wanted.contains(&row.id));
+            let shares = shares.map(|(row, color)| (row.name.clone(), row.load, color)).collect();
+            page.block(Shares(shares), Shares::HEIGHT).slot(Slot::Shares);
+        }
         let [load, disk] = self.sizes(&wanted);
-        page.foot(&format!("{} download, {} on disk", size(load), size(disk)), Tone::Neutral);
+        let total = if self.offline { format!("{} on disk", size(disk)) } else { format!("{} download, {} on disk", size(load), size(disk)) };
+        page.foot(&total, Tone::Neutral);
         page.main("Install", Act::Install, true);
         page.also("Back", Act::Back);
         page
@@ -233,17 +260,18 @@ impl Setup {
             let [_, disk] = self.sizes(&modules);
             page.head(&format!("Hex {} is installed", end.version), &format!("{} modules, {}, {:.0} s", modules.len(), size(disk), end.seconds.max(1.0)));
             page.space(18.0);
-            if self.is_on("start-menu") {
-                page.row(Row::new(Kind::Step, Mark::Done, "Start menu").right(["HexRS".into()]), None);
+            let (place, is_always) = HERE.start;
+            if is_always || self.is_on("start-menu") {
+                page.row(Row::new(Kind::Step, Mark::Done, place).right(["HexRS".into()]), None);
             }
             if self.is_on("command") {
-                page.row(Row::new(Kind::Step, Mark::Done, "Terminal").right(["hex, hidl".into()]), None);
+                page.row(Row::new(Kind::Step, Mark::Done, if commands_need_path() { "Terminal, after ~/.local/bin is added to PATH" } else { "Terminal" }).right(["hex, hidl".into()]), None);
             }
             page.row(Row::new(Kind::Step, Mark::Done, "Modules and updates").right(["Help menu".into()]), None);
             page.space(14.0);
             page.quiet(match self.overview.as_ref().is_some_and(|overview| overview.earlier.is_some()) {
-                true => "Hex 4 is removed after the first successful start of this version. Its settings and history are kept.",
-                false => "HexRS-Setup.exe can be deleted.",
+                true => HERE.earlier.removed_later,
+                false => HERE.leftover,
             });
             page.aside("Open Folder", Act::OpenFolder(root));
             page.main("Start Hex", Act::StartHex, true);
@@ -286,7 +314,7 @@ impl Setup {
         let Some(installed) = self.overview.as_ref().and_then(|overview| overview.installed.as_ref()) else { return page };
         match tab {
             Tab::Modules => {
-                self.modules(&mut page, Some(installed));
+                self.modules(&mut page, Some(installed), &[]);
                 let [add, remove] = self.changes();
                 let [load, _] = self.sizes(&add);
                 let is_changed = !add.is_empty() || !remove.is_empty();
@@ -305,8 +333,8 @@ impl Setup {
             }
             Tab::Update => self.update_page(&mut page, installed),
             Tab::Shortcuts => {
-                for switch in SWITCHES {
-                    self.switch(&mut page, switch);
+                for switch in HERE.switches {
+                    self.switch(&mut page, *switch);
                 }
                 page.also("Close", Act::Close);
             }
@@ -391,7 +419,7 @@ impl Setup {
             let row = |stay: bool, name: &str, note: String| Row::new(Kind::Choice, Mark::Radio(self.keeps_settings == stay), name).note(note).lit(self.keeps_settings == stay).live(true);
             page.row(row(true, "Keep", format!("Settings and installation options stay and are used by the next installation. {}", short(folder))), Some(Act::Settings(true)));
             page.space(4.0);
-            page.row(row(false, "Move to Recycle Bin", "Includes the Time Machine with earlier versions of files and unsaved texts".into()), Some(Act::Settings(false)));
+            page.row(row(false, HERE.trash.0, "Includes the Time Machine with earlier versions of files and unsaved texts".into()), Some(Act::Settings(false)));
         }
         page.careful("Cancel", Act::Keep);
         page.also("Uninstall", Act::Uninstall);
@@ -403,9 +431,9 @@ impl Setup {
         page.head("Hex is uninstalled", if self.left.files.is_empty() { "" } else { "Some files in the folder don't belong to Hex or are in use. They are kept." });
         page.space(18.0);
         page.row(Row::new(Kind::Step, Mark::Done, "Program and modules").right(["Removed".into()]), None);
-        page.row(Row::new(Kind::Step, Mark::Done, "Shortcuts and PATH").right(["Removed".into()]), None);
+        page.row(Row::new(Kind::Step, Mark::Done, HERE.removed).right(["Removed".into()]), None);
         if self.earlier.is_none() {
-            let state = if self.left.settings.is_some() { "Kept" } else if self.keeps_settings { "None" } else { "In Recycle Bin" };
+            let state = if self.left.settings.is_some() { "Kept" } else if self.keeps_settings { "None" } else { HERE.trash.1 };
             page.row(Row::new(Kind::Step, Mark::Done, "Settings").right([state.into()]), None);
         }
         if let Some(folder) = self.left.settings.clone().or_else(|| self.left.files.first().map(|_| self.root())) {
@@ -441,6 +469,10 @@ impl Setup {
             // The name of a download says nothing, that of its module does.
             (Some(_), Some((run, at))) => page.head(title, &format!("The download for {} doesn't match the signed list. It was deleted and not unpacked.", run.steps[at].name)),
             (Some(_), None) => page.head(title, "The download doesn't match the signed list. It was deleted and not unpacked."),
+            _ if trouble.help == Help::Connection => {
+                let note = run.and_then(|run| run.bundle_download_note());
+                page.head(title, note.as_deref().unwrap_or(&trouble.says));
+            }
             _ => page.head(title, &trouble.says),
         }
         page.space(16.0);
@@ -455,7 +487,7 @@ impl Setup {
         }
         let installed = self.overview.as_ref().and_then(|overview| overview.installed.as_ref());
         if self.earlier.is_some() || self.overview.as_ref().is_some_and(|overview| overview.earlier.is_some()) {
-            page.text("The installed Hex 4 isn't changed and can still be used.");
+            page.text(HERE.earlier.unchanged);
         } else if let Some(installed) = installed.filter(|_| run.is_some_and(|run| run.what != What::Uninstall)) {
             page.text(&format!("The installed Hex {} isn't changed.", installed.version));
         }

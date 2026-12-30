@@ -45,6 +45,103 @@ fn everything_comes_from_one_file_without_a_network() {
 }
 
 #[test]
+fn online_bistro_is_opt_in_and_stays_selected_for_updates() {
+    let mut world = World { bistro: true, ..World::new() };
+    world.release("5.0.0");
+    let server = Server::new(world.published());
+    let fresh = Person::with(&world, "HexRS", server.address.clone());
+    fresh.setup("").well();
+    fresh.is_exactly(&world, "5.0.0", "5.0.0", &ALL);
+    let pack = bistro_pack(&world, "5.0.0");
+    assert!(server.downloads().iter().all(|(file, _)| file != pack));
+
+    let everything = Person::with(&world, "HexRS", server.address.clone());
+    everything.setup("--everything").well();
+    let modules = [ALL.as_slice(), &["bistro"]].concat();
+    everything.is_exactly(&world, "5.0.0", "5.0.0", &modules);
+    assert!(server.downloads().iter().any(|(file, _)| file == pack));
+    world.release("5.0.1");
+    everything.setup("--update").well();
+    everything.starts("5.0.1");
+    everything.is_exactly(&world, "5.0.1", "5.0.1", &modules);
+    fs::remove_file(everything.current().join("samples/bistro/project.hor")).unwrap();
+    everything.setup("--repair").well();
+    everything.starts("5.0.1");
+    everything.is_exactly(&world, "5.0.1-2", "5.0.1", &modules);
+}
+
+#[test]
+fn an_offline_install_offers_bistro_afterwards_even_if_the_bundle_is_removed() {
+    use hexrs_setup::testing::LIST;
+
+    let mut world = World { bistro: true, ..World::new() };
+    let server = Server::new(world.published());
+    let base = server.address.strip_suffix("stable.json").unwrap();
+    world.release_with("5.0.0", |list| {
+        for pack in &mut list.packs {
+            pack.address.insert_str(0, base);
+        }
+    });
+
+    let modules = [ALL.as_slice(), &["bistro"]].concat();
+    for remove_bundle in [false, true] {
+        let bundle = world.offline();
+        let person = Person::with(&world, "HexRS", bundle.display().to_string());
+        let before = server.downloads().len();
+        person.setup("--everything").well();
+        person.is_exactly(&world, "5.0.0", "5.0.0", &ALL);
+        let status: serde_json::Value = serde_json::from_str(&person.setup("--status").well().out).unwrap();
+        assert_eq!(status["modules"][0]["id"], "bistro");
+        assert!(status["modules"][0]["load"].as_u64().unwrap() > 0);
+        assert_eq!(server.downloads().len(), before);
+        if remove_bundle {
+            fs::remove_file(&bundle).unwrap();
+        }
+        let mut command = person.command(SETUP);
+        command.args(["--quiet", "--add", "bistro", "--into"]).arg(&person.root);
+        person.here(&command, &[(LIST, server.address.clone())]).well();
+        person.is_exactly(&world, "5.0.0", "5.0.0", &modules);
+        assert_eq!(&server.downloads()[before..], &[(bistro_pack(&world, "5.0.0").to_owned(), None)]);
+    }
+}
+
+#[test]
+fn an_offline_update_waits_if_the_installed_bistro_cannot_be_downloaded() {
+    let mut world = World { bistro: true, ..World::new() };
+    world.release("5.0.0");
+    let person = Person::new(&world);
+    person.setup("--everything").well();
+    let before = person.state();
+
+    let server = Server::new(world.published());
+    let base = server.address.strip_suffix("stable.json").unwrap();
+    world.release_with("5.0.1", |list| {
+        for pack in &mut list.packs {
+            pack.address.insert_str(0, base);
+        }
+    });
+    let bistro = bistro_pack(&world, "5.0.1");
+    server.plays(bistro, Trick::Status(503, 100));
+    let mut command = person.command(SETUP);
+    command.args(["--quiet", "--update", "--into"]).arg(&person.root).arg("--from").arg(world.offline());
+    let said = person.here(&command, &[]);
+    assert!(said.faults.contains("No connection"), "{said:?}");
+    said.badly(22);
+    let after = person.state();
+    assert_eq!((after.current, after.next, after.wanted), (before.current, None, before.wanted));
+    assert!(server.downloads().iter().any(|(file, _)| file == bistro));
+    assert!(server.downloads().iter().all(|(file, _)| file == bistro));
+    person.starts("5.0.0");
+}
+
+fn bistro_pack<'a>(world: &'a World, version: &str) -> &'a str {
+    let list = &world.version(version).list;
+    let module = list.module("bistro").unwrap();
+    let entry = module.files.iter().find(|entry| entry.name.as_str() == "samples/bistro/project.hor").unwrap();
+    list.packs.iter().find(|pack| pack.from.is_none() && pack.files.contains(&entry.sha256)).unwrap().address.rsplit('/').next().unwrap()
+}
+
+#[test]
 fn an_update_waits_beside_the_running_version_and_loads_only_changes() {
     let mut world = World::with(&["5.0.0"]);
     let server = Server::new(world.published());
@@ -308,8 +405,34 @@ fn uninstalling_leaves_nothing_but_the_settings_and_foreign_files() {
     let said = person.setup("--uninstall --settings recycle").well();
     assert!(said.out.contains("game.hor") && said.out.contains("notes.txt"), "{said:?}");
     assert_eq!(files(&person.root).len(), 2, "{:?}", files(&person.root));
-    assert_eq!(person.recycled(), ["0-HexRS", "0-changes.json"], "the settings and the changed file can be taken back");
+    let mut recycled = [format!("0-{SETTINGS}"), "0-changes.json".to_owned()];
+    recycled.sort();
+    assert_eq!(person.recycled(), recycled, "the settings and the changed file can be taken back");
     assert!(!person.settings().exists());
+}
+
+#[test]
+fn uninstalling_removes_empty_folders_of_the_starter_app() {
+    let mut world = World::new();
+    world.release_with("5.0.0", |list| {
+        let files = &mut list.modules.iter_mut().find(|module| module.id == "hexrs").unwrap().files;
+        let mut bundle_starter = files.iter().find(|entry| entry.top && entry.name.as_str() == format!("HexRS{EXE}")).unwrap().clone();
+        bundle_starter.name = name("HexRS.app/Contents/MacOS/HexRS");
+        files.push(bundle_starter);
+    });
+    let person = Person::new(&world);
+    person.setup("").well();
+    let app = person.root.join("HexRS.app");
+    assert!(app.join("Contents/MacOS/HexRS").is_file());
+    person.setup("--uninstall").well();
+    assert!(!app.exists());
+    person.setup("").well();
+
+    let note = app.join("Contents/MacOS/user.txt");
+    fs::write(&note, "a note").unwrap();
+    person.setup("--uninstall").well();
+    assert_eq!(fs::read_to_string(&note).unwrap(), "a note");
+    assert!(!app.join("Contents/MacOS/HexRS").exists());
 }
 
 /// The shortcut on the desktop didn't come back.

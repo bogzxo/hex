@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Packs HexRS.app for Macs with Apple silicon into a .dmg from finished release programs. It runs on a Mac.
+# Packs HexRS.app with everything in it for Macs with Apple silicon into a .dmg from finished release programs. It runs on a Mac.
+# Up to 5.1 this was the download. Now it is only for macos_trial.sh, and the download has the installer, see macos_app.sh.
 #
 #   bash packaging/macos.sh \
 #     --programs <dir> --hex <hex-repo> --licences <dir> --version <ver> --out <dir> \
 #     [--web <dir>] [--trial yes]
 #
-# Produces <out>/HexRS-<version>-macos-arm64.dmg and its .sha256 checksum. A trial says so in its name. There is no .zip on purpose, Hex 4 would take one
+# Produces <out>/HexRS-<version>-macos-arm64-app.dmg and its .sha256 checksum. A trial says so in its name. There is no .zip on purpose, Hex 4 would take one
 # for its update.
 #
 # The signature names nobody ("ad hoc"), so macOS asks before the first start. With a Developer ID in the keychain,
@@ -43,7 +44,7 @@ for program in $ALL; do
 done
 [ -f "$LICENCES/Crates.txt" ] || { echo "missing $LICENCES/Crates.txt" >&2; exit 1; }
 
-DMG="$OUT/HexRS-$VERSION-macos-arm64${TRIAL:+-trial}.dmg"
+DMG="$OUT/HexRS-$VERSION-macos-arm64-app${TRIAL:+-trial}.dmg"
 [ ! -e "$DMG" ] || { echo "$DMG already exists" >&2; exit 1; }
 mkdir -p "$OUT"
 STAGE=$(mktemp -d)

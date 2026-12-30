@@ -62,7 +62,7 @@ impl Kind {
     const fn least(self) -> f32 {
         match self {
             Self::Choice => 62.0,
-            Self::Module => 50.0,
+            Self::Module => 44.0,
             Self::Step => 38.0,
             Self::Setting => 40.0,
         }
@@ -91,6 +91,8 @@ pub struct Row {
     pub tone: Tone,
     /// The sizes of a module, or the state of a step.
     pub right: Vec<String>,
+    /// The color of this module in the download chart, if there is one.
+    pub share_color: Option<Color>,
     /// What stands below the size of a choice.
     pub under: String,
     /// It is chosen or will change.
@@ -163,14 +165,19 @@ impl Row {
     }
 
     fn notes(&self, wide: f32) -> Vec<String> {
-        let room = wide - self.kind.indent() - self.kind.reach() - self.right_side();
+        let room = wide - self.kind.indent() - self.kind.reach();
+        let room = if self.kind == Kind::Module { room } else { room - self.right_side() };
         if self.note.is_empty() { Vec::new() } else { wrap_lines(&Font::ui(), &self.note, text::SIDE, room) }
     }
 
     /// How high it is with this width, its ground included.
     pub fn height(&self, wide: f32) -> f32 {
         let notes = self.notes(wide).len() as f32 * NOTE;
-        let edge = if self.kind == Kind::Setting { 5.0 } else { 7.0 };
+        let edge = match self.kind {
+            Kind::Module => 4.0,
+            Kind::Setting => 5.0,
+            _ => 7.0,
+        };
         (NAME + notes + edge * 2.0).max(self.kind.least())
     }
 
@@ -198,7 +205,7 @@ impl Row {
         }
     }
 
-    fn paint_right(&self, ctx: &mut Paint<'_>) {
+    fn paint_right(&self, ctx: &mut Paint<'_>, name_y: f32) {
         let (t, font, area) = (ctx.theme, ctx.font, ctx.bounds);
         let end = area.right() - self.kind.reach();
         match self.kind {
@@ -210,7 +217,7 @@ impl Row {
             }
             Kind::Module => {
                 for (at, size) in self.right.iter().rev().enumerate() {
-                    let column = Rect::new(end - COLUMN - at as f32 * (COLUMN + BETWEEN), area.y, COLUMN, area.height);
+                    let column = Rect::new(end - COLUMN - at as f32 * (COLUMN + BETWEEN), name_y, COLUMN, NAME);
                     parts::word_at_end(ctx.canvas, font, column, size, text::NAME, if at == 0 { t.quiet() } else { t.ink() });
                 }
             }
@@ -286,11 +293,14 @@ impl Widget for Row {
             ctx.canvas.rounded_rect(area, radius, t.ink().with_alpha(0.01));
         }
         self.paint_mark(ctx, state);
-        self.paint_right(ctx);
         let x = area.x + self.kind.indent();
         let notes = self.notes(area.width);
         let end = area.right() - self.kind.reach() - self.right_side();
         let mut line = Rect::new(x, area.center().y - (NAME + notes.len() as f32 * NOTE) * 0.5, (end - x).max(0.0), NAME);
+        self.paint_right(ctx, line.y);
+        if let Some(color) = self.share_color {
+            ctx.canvas.rounded_rect(Rect::new(x - 8.0, line.center().y - 3.0, 6.0, 6.0), 1.0, color);
+        }
         let waits = self.kind == Kind::Step && self.mark == Mark::Nothing;
         let ink = if waits { t.quiet() } else { t.ink() };
         let (font, px) = match self.kind {
@@ -300,7 +310,8 @@ impl Widget for Row {
         };
         let after = parts::word(ctx.canvas, font, line, &self.name, px, ink);
         parts::word(ctx.canvas, ctx.font, Rect::new(after + 6.0, line.y, (end - after - 6.0).max(0.0), NAME), &self.tag, text::SIDE, t.quiet());
-        line = Rect::new(x, line.y + NAME, line.width, NOTE);
+        let note_width = if self.kind == Kind::Module { area.right() - self.kind.reach() - x } else { line.width };
+        line = Rect::new(x, line.y + NAME, note_width, NOTE);
         let ink = if self.tone == Tone::Neutral { t.quiet() } else { t.ink_of(self.tone) };
         for said in &notes {
             parts::word(ctx.canvas, ctx.font, line, said, text::SIDE, ink);
@@ -351,11 +362,26 @@ impl Widget for Row {
     }
 }
 
-/// What makes the download large, in the colors of the modules, with their names below.
+/// What makes the download large. The matching color sits next to each module in the list.
 pub struct Shares(pub Vec<(String, u64, Color)>);
 
 impl Shares {
-    pub const HEIGHT: f32 = 38.0;
+    pub const HEIGHT: f32 = 12.0;
+
+    pub fn segments(&self, area: Rect) -> impl Iterator<Item = (Rect, Color)> + '_ {
+        let count = self.0.len() as f32;
+        let gap = 2.0_f32.min(area.width / (count * 3.0).max(1.0));
+        let least = 4.0_f32.min(area.width / (count * 3.0).max(1.0));
+        let room = area.width - (count - 1.0).max(0.0) * gap - count * least;
+        let all = self.0.iter().map(|(_, size, _)| size).sum::<u64>().max(1) as f64;
+        let mut x = area.x;
+        self.0.iter().map(move |(_, size, color)| {
+            let wide = least + room * (*size as f64 / all) as f32;
+            let rect = Rect::new(x, area.y, wide.min((area.right() - x).max(0.0)), area.height);
+            x += wide + gap;
+            (rect, *color)
+        })
+    }
 }
 
 impl Widget for Shares {
@@ -373,20 +399,8 @@ impl Widget for Shares {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        const GAP: f32 = 2.0;
-        const LEAST: f32 = 4.0;
-        let area = ctx.bounds;
-        let all: u64 = self.0.iter().map(|(_, size, _)| size).sum();
-        let room = area.width - (GAP + LEAST) * self.0.len() as f32;
-        let (mut x, mut below) = (area.x, area.x);
-        for (name, size, color) in &self.0 {
-            let wide = LEAST + room * (*size as f64 / all.max(1) as f64) as f32;
-            ctx.canvas.rounded_rect(Rect::new(x, area.y, wide, 12.0), 2.0, *color);
-            x += wide + GAP;
-            let line = Rect::new(below, area.y + 20.0, (area.right() - below).max(0.0), NOTE);
-            ctx.canvas.rounded_rect(Rect::new(line.x, line.center().y - 4.0, 8.0, 8.0), 2.0, *color);
-            let word = Rect::new(line.x + 14.0, line.y, (line.width - 14.0).max(0.0), NOTE);
-            below = parts::word(ctx.canvas, ctx.font, word, name, text::SIDE, ctx.theme.quiet()) + 14.0;
+        for (rect, color) in self.segments(ctx.bounds) {
+            ctx.canvas.rounded_rect(rect, 2.0, color);
         }
     }
 }
