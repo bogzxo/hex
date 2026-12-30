@@ -6,6 +6,9 @@ use std::cell::{Cell, RefCell};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use glam::Vec2;
@@ -51,6 +54,9 @@ pub(super) fn project_file(root: &Path, relative: &Path) -> Result<PathBuf, Stri
     Ok(target)
 }
 
+// Separate editor pages can save the same project file. Serialize their version checks and replacements.
+static PROJECT_WRITER: Mutex<()> = Mutex::new(());
+
 /// Compares the on-disk file before the durable writer replaces it.
 pub(super) fn save_project_file(
     root: &Path,
@@ -58,6 +64,7 @@ pub(super) fn save_project_file(
     bytes: &[u8],
     accepts_disk: impl FnOnce(Option<&[u8]>) -> bool,
 ) -> Result<ProjectSave, String> {
+    let _writer = PROJECT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
     let target = project_file(root, relative)?;
     let mut on_disk = None;
     let written = crate::editor::write_atomic_if(&target, bytes, |resolved| {
@@ -134,6 +141,101 @@ pub(super) fn same_project_text(one: Option<&[u8]>, other: Option<&[u8]>) -> boo
     match (one.and_then(|raw| std::str::from_utf8(raw).ok()), other.and_then(|raw| std::str::from_utf8(raw).ok())) {
         (Some(one), Some(other)) => one.lines().eq(other.lines()),
         _ => false,
+    }
+}
+
+/// A background operation owned by an editor. Closing waits for any started write to finish.
+pub(super) struct ProjectTask<T> {
+    pending: Option<(JoinHandle<()>, Receiver<T>)>,
+}
+
+impl<T> Default for ProjectTask<T> {
+    fn default() -> Self { Self { pending: None } }
+}
+
+impl<T> Drop for ProjectTask<T> {
+    fn drop(&mut self) {
+        if let Some((thread, _)) = self.pending.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl<T: Send + 'static> ProjectTask<T> {
+    pub fn is_pending(&self) -> bool { self.pending.is_some() }
+
+    pub fn start(&mut self, work: impl FnOnce() -> T + Send + 'static) -> Result<(), String> {
+        if self.is_pending() {
+            return Err("A save is already in progress.".into());
+        }
+        let (send, receive) = channel();
+        let thread = std::thread::Builder::new().name("hex-project-save".into())
+            .spawn(move || drop(send.send(work())))
+            .map_err(|why| format!("Can't start a project save: {why}"))?;
+        self.pending = Some((thread, receive));
+        Ok(())
+    }
+
+    pub fn finish(&mut self, until: Option<Instant>) -> Option<Result<T, String>> {
+        let (_, answer) = self.pending.as_ref()?;
+        let result = match until {
+            Some(until) => answer.recv_timeout(until.saturating_duration_since(Instant::now())),
+            None => answer.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        if matches!(result, Err(RecvTimeoutError::Timeout)) {
+            return None;
+        }
+        if let Some((thread, _)) = self.pending.take() {
+            let _ = thread.join();
+        }
+        Some(result.map_err(|_| "The project save stopped before it could finish.".to_owned()))
+    }
+}
+
+/// The text to write and the versions that the editor has approved for replacement.
+pub(super) struct TextWrite {
+    pub path: PathBuf,
+    pub text: String,
+    pub original: Option<Vec<u8>>,
+    pub confirmed: Option<Option<Vec<u8>>>,
+}
+
+pub(super) struct TextWritten {
+    pub path: PathBuf,
+    pub text: String,
+    pub result: Result<ProjectSave, String>,
+}
+
+impl TextWrite {
+    pub fn run(self, root: &Path) -> TextWritten {
+        let Self { path, text, original, confirmed } = self;
+        let result = save_project_file(root, &path, text.as_bytes(), |disk| {
+            same_project_text(disk, original.as_deref()) || confirmed.as_ref().is_some_and(|version| same_project_text(disk, version.as_deref()))
+        });
+        TextWritten { path, text, result }
+    }
+}
+
+pub(super) enum TextSaveResult {
+    Update(Vec<TextWritten>),
+    Copy { source: PathBuf, target: PathBuf, text: String, result: Result<(), String> },
+}
+
+pub(super) type TextSaves = ProjectTask<TextSaveResult>;
+
+impl ProjectTask<TextSaveResult> {
+    pub fn writes(&mut self, root: PathBuf, writes: Vec<TextWrite>) -> Result<(), String> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        self.start(move || TextSaveResult::Update(writes.into_iter().map(|write| write.run(&root)).collect()))
+    }
+
+    pub fn copy(&mut self, root: PathBuf, source: PathBuf, target: PathBuf, text: String) -> Result<(), String> {
+        self.start(move || {
+            let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
+            TextSaveResult::Copy { source, target, text, result }
+        })
     }
 }
 

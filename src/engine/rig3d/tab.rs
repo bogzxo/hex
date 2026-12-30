@@ -883,17 +883,26 @@ impl FileEditor for RigTab {
         self.end_drag(true);
         // One that can't be written doesn't keep the other from it.
         let pages = self.pages.iter().fold(Ok(()), |result, (_, paged)| result.and(paged.page.borrow_mut().save()));
-        let files = self.editor.save()?;
-        self.written(&files);
-        pages
+        let rig = self.editor.save_in_background(false);
+        pages.and(rig)
     }
 
     fn saves_pending(&self) -> bool {
-        self.pages.iter().any(|(_, paged)| paged.page.borrow().saves_pending())
+        self.editor.saves_pending() || self.pages.iter().any(|(_, paged)| paged.page.borrow().saves_pending())
     }
 
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
-        self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().finished_saves(until)).collect()
+        let mut saves: Vec<_> = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().finished_saves(until)).collect();
+        if let Some(result) = self.editor.finished_save(until) {
+            match result {
+                Ok(files) => {
+                    self.written(&files);
+                    saves.extend(files.into_iter().next().map(Ok));
+                }
+                Err(why) => saves.push(Err(why)),
+            }
+        }
+        saves
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -908,9 +917,7 @@ impl FileEditor for RigTab {
         if let Some(mut page) = self.page_of(file) {
             return page.keep_mine(file);
         }
-        let files = self.editor.keep_mine()?;
-        self.written(&files);
-        Ok(())
+        self.editor.save_in_background(true)
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
@@ -924,7 +931,7 @@ impl FileEditor for RigTab {
         if let Some(mut page) = self.page_of(file) {
             return page.save_as(file, target);
         }
-        self.editor.save_as(target)
+        self.editor.save_copy_in_background(target)
     }
 
     fn history(&mut self, redo: bool) {

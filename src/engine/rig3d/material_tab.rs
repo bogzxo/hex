@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::Frame;
@@ -21,7 +22,7 @@ use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::EngineWorkspaceView;
-use super::super::file_editor::{FileEditor, save_confirmed_project_copy};
+use super::super::file_editor::{FileEditor, TextSaveResult, TextSaves};
 use super::super::library3d::Library3D;
 use super::super::material3d::file::{ENDING, Texts, name_of};
 use super::super::material3d::shots::Shots;
@@ -63,6 +64,7 @@ struct MaterialPage {
     looks: Option<Looks>,
     garments: BTreeMap<AssetPath, GarmentFile>,
     shots: Rc<Shots>,
+    writes: TextSaves,
     shows_saved: bool,
     said: Option<(String, bool)>,
     /// The file that it was opened for, until the files of the project are known.
@@ -86,6 +88,7 @@ impl MaterialPage {
             looks: None,
             garments: BTreeMap::new(),
             shots,
+            writes: TextSaves::default(),
             shows_saved: false,
             said: None,
             opens: Some(material),
@@ -273,13 +276,37 @@ impl PageModel for MaterialPage {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let count = self.bench.save(&self.now)?;
-        if count > 0 {
-            self.changed();
-            self.about = None;
-            self.said = Some((format!("Saved {}", counted(count, "file")), false));
+        self.writes.writes(self.root.clone(), self.bench.save_plans(&self.now))
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.writes.is_pending()
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        let Some(answer) = self.writes.finish(until) else { return vec![] };
+        match answer {
+            Ok(TextSaveResult::Update(writes)) => {
+                let results: Vec<_> = writes.into_iter().filter_map(|write| self.bench.finish_write(write).transpose()).collect();
+                let count = results.iter().filter(|result| result.is_ok()).count();
+                if count > 0 {
+                    self.changed();
+                    self.about = None;
+                    self.said = Some((format!("Saved {}", counted(count, "file")), false));
+                }
+                results
+            }
+            Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                let done = result.and_then(|()| {
+                    if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
+                        self.take_other(&source)?;
+                    }
+                    Ok(target)
+                });
+                vec![done]
+            }
+            Err(why) => vec![Err(why)],
         }
-        Ok(())
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -288,8 +315,7 @@ impl PageModel for MaterialPage {
 
     fn keep_mine(&mut self, file: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        self.changed();
-        self.bench.keep_mine(&self.now, &material)
+        self.writes.writes(self.root.clone(), vec![self.bench.plan(&self.now, &material, true)])
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
@@ -301,8 +327,7 @@ impl PageModel for MaterialPage {
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        save_confirmed_project_copy(&self.root, target, self.now[&material].as_bytes())?;
-        self.take_other(file)
+        self.writes.copy(self.root.clone(), file.to_owned(), target.to_owned(), self.now[&material].to_string())
     }
 
     fn files_changed(&mut self, files: &[PathBuf]) {
@@ -576,6 +601,14 @@ impl FileEditor for MaterialTab {
 
     fn save(&mut self) -> Result<(), String> {
         self.page.page.borrow_mut().save()
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.page.page.borrow().saves_pending()
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.page.page.borrow_mut().finished_saves(until)
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
