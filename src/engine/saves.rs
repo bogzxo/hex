@@ -625,6 +625,7 @@ impl EngineWorkspaceView {
     }
 
     pub(crate) fn discard_all_landscapes(&mut self) {
+        let _ = self.finish_saves();
         for document in self.document.iter_mut().chain(self.open_documents.values_mut()) {
             document.discard_landscape_strokes();
         }
@@ -1382,6 +1383,49 @@ mod tests {
         assert_eq!(view.collect_saves(None), (false, vec![]), "no invalidation or repaint is asked for");
         assert_eq!(view.texts_state(), state);
         assert_eq!(view.saves_tick(), (vec![], false));
+    }
+
+    #[test]
+    fn discarding_landscapes_while_a_save_is_pending_drops_only_the_newer_paint() {
+        use horizon::content::{ContentStore, DiskSource};
+        use horizon::scene3d::streaming::edits::{Paint, Record, Stroke};
+        use std::sync::{Arc, Barrier, mpsc};
+
+        let project = Project::new("landscape-discard");
+        let directory = "landscape/Main";
+        let path = project.write("Main.scene.hor", "scene 3d\nentity Land { Landscape3D land { edits: \"landscape/Main\" } }\n");
+        let mut view = project.opened(&path);
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(&project.0)));
+        let edits = Edits::open_shared(&store, directory).unwrap();
+        view.document.as_mut().unwrap().landscapes.insert(directory.to_owned(), edits.clone());
+        let paint = |grass| Stroke(vec![Record::Paint { vertex: [4, 4], value: Paint { grass: Some(grass), ..Paint::default() } }]);
+        let disk = view.saves.waiting.disk.hold();
+        let ready = Barrier::new(2);
+        std::thread::scope(|threads| {
+            let (discarding, discard) = mpsc::channel();
+            let (returned, done) = mpsc::channel();
+            let ready = &ready;
+            threads.spawn(move || {
+                let _held = disk.lock().unwrap();
+                ready.wait();
+                discard.recv().unwrap();
+                let _ = done.recv_timeout(Duration::from_millis(200));
+            });
+            ready.wait();
+            edits.apply_from(&path, paint(50), None).unwrap();
+            assert!(view.save_aside());
+            assert!(view.saves.is_writing(&path));
+            edits.apply_from(&path, paint(85), None).unwrap();
+            discarding.send(()).unwrap();
+            view.discard_all_landscapes();
+            let _ = returned.send(());
+        });
+        view.finish_saves().unwrap();
+
+        assert_eq!(edits.paint([4, 4]).grass, Some(50));
+        assert!(edits.owner().is_none());
+        assert!(!view.document.as_ref().unwrap().dirty());
+        assert_eq!(Edits::open(&store, directory).unwrap().paint([4, 4]).grass, Some(50));
     }
 
     #[test]
