@@ -80,6 +80,13 @@ pub(in super::super) struct PlanPanel {
 }
 
 impl PlanPanel {
+    pub(super) fn stop_drawing(&mut self) {
+        if self.mode != 1 {
+            self.mode = 1;
+            self.draft = Draft::default();
+        }
+    }
+
     pub fn handles(&self) -> bool {
         self.tab == 0 && self.mode == 1
     }
@@ -341,6 +348,9 @@ impl EngineWorkspaceView {
         else {
             return;
         };
+        if matches!(part, Part::Pick(MODE, 0 | 2)) && view.plan.is_some() {
+            view.keep_scene_tool(super::SceneTool::Plan);
+        }
         let Some(panel) = &mut view.plan else { return };
         let write = |document: &mut Document, field: &str, value: String| {
             let component = component(document, index, PLAN).ok_or("Can't find the floor plan")?;
@@ -772,6 +782,41 @@ entity House {
         shown.view_mut().choose(vec![0]);
         shown.frame();
         (root, shown)
+    }
+
+    #[test]
+    fn ruler_route_kit_and_plan_drawing_take_turns() {
+        use super::super::Chip;
+        let (_root, mut shown) = house();
+        let view = shown.view_mut();
+        view.press_3d(Chip::Ruler);
+        assert!(view.view3d.get_mut().as_ref().unwrap().ruler.active);
+        view.begin_kit();
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(stage.kit.is_some() && !stage.ruler.active);
+
+        view.press_3d(Chip::Navigation);
+        view.press_3d(Chip::NavigationPath);
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(stage.navigation.tests_path && stage.kit.is_none());
+
+        view.press_plan(Part::Pick(MODE, 0));
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 0));
+        assert!(!stage.navigation.tests_path);
+        view.press_3d(Chip::Ruler);
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(stage.ruler.active);
+        assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 1));
+
+        view.press_plan(Part::Pick(MODE, 2));
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(!stage.ruler.active);
+        assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 2));
+        view.begin_kit();
+        let stage = view.view3d.get_mut().as_ref().unwrap();
+        assert!(stage.kit.is_some());
+        assert!(stage.plan.as_ref().is_some_and(|plan| plan.mode == 1));
     }
 
     #[test]

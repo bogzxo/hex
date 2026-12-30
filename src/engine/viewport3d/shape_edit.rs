@@ -194,6 +194,7 @@ impl EngineWorkspaceView {
         if self.running || document.entities[index].locked(&document.source) {
             return;
         }
+        view.keep_scene_tool(super::SceneTool::Shape);
         let of = pipeline::path(document, index);
         if block_mesh::file(document, index).is_some_and(|file| !file.is_empty()) {
             view.shape_target = Some(ShapeTarget::new(of));
@@ -881,6 +882,20 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
             assert!(Instant::now() < until, "the saved shape did not open");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn shape_edit_and_ruler_close_each_other() {
+        use super::super::Chip;
+        let (_root, mut shown) = shape();
+        shown.view_mut().press_3d(Chip::Ruler);
+        open(&mut shown);
+        let stage = shown.view_mut().view3d.get_mut().as_ref().unwrap();
+        assert!(stage.shape_edit.is_some() && !stage.ruler.active);
+
+        shown.view_mut().press_3d(Chip::Ruler);
+        let stage = shown.view_mut().view3d.get_mut().as_ref().unwrap();
+        assert!(stage.ruler.active && stage.shape_edit.is_none());
     }
 
     #[test]

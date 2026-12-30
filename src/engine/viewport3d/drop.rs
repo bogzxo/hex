@@ -1,7 +1,6 @@
 //! Lets what is chosen fall. It comes to rest on what is below it and on each other, and stays there.
 
 use glam::{Affine3A, Quat, Vec3};
-use horizon::components3d::Mesh3D;
 use horizon::core::diagnostics::SlowRender;
 use horizon::physics3d::{Ground3D, Settling};
 use horizon::scene::{EntityId, Transform3D};
@@ -161,7 +160,10 @@ impl Viewport3D {
     fn hull_points(&self, id: EntityId) -> Vec<Vec3> {
         let _slow = SlowRender::scope("the model hull", "prepare drop");
         let world = &self.scene.world;
-        let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
+        let mesh = match self.solid_kind(id) {
+            Some(super::SolidKind::Model(model)) => self.library.models.borrow().mesh(model.asset.as_str()),
+            _ => None,
+        };
         match (mesh, world.world_matrix(id)) {
             (Some(mesh), Some(place)) => {
                 let points: Vec<_> = mesh.positions.iter().map(|at| Vec3::from(*at)).collect();
@@ -216,8 +218,12 @@ impl Viewport3D {
             }
             let own = self.families(&[index]);
             let solids = || solids.iter().copied().filter(|id| own.contains(id));
-            let waits = |id: &EntityId| self.scene.world.get::<Mesh3D>(*id).is_some() && self.box_of(*id).is_none();
-            if solids().any(|id| waits(&id)) {
+            let waits = |id| match self.solid_kind(id) {
+                Some(super::SolidKind::Model(model)) => self.library.models.borrow().mesh(model.asset.as_str()).is_none(),
+                Some(super::SolidKind::Building { .. }) => self.building_mesh(id).is_none(),
+                _ => false,
+            };
+            if solids().any(waits) {
                 return Err(format!("The model of {} is still loading", node.name));
             }
             let corners: Vec<_> = solids().map(|id| self.hull_points(id)).filter(|corners| !corners.is_empty()).collect();

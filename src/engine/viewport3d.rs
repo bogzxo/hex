@@ -34,12 +34,13 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, has_path_geometry, show_path_geometry, show_path_meshes};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, BlockMesh3D, FloorPlan3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, has_path_geometry, show_path_geometry, show_path_meshes};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
+use horizon::render3d::nanite::CollisionMesh;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene_view::{CLICK, CameraInput, CameraSight, LOADING, SceneView, join, paint_layer, wake};
@@ -516,6 +517,21 @@ pub(super) enum Grasp {
     Path(path3d::Held),
     Shape(usize),
     Range(ranges::Grip),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SceneTool {
+    Ruler,
+    Route,
+    Kit,
+    Shape,
+    Plan,
+}
+
+enum SolidKind<'a> {
+    Building { collision: bool },
+    Block(&'a PrototypeBlock3D),
+    Model(&'a Mesh3D),
 }
 
 /// What lies over a 3D scene, but for the plates with buttons and the panels.
@@ -1323,29 +1339,57 @@ impl Viewport3D {
         open
     }
 
-    /// The box round a block or a model, along the world's axes.
-    pub(super) fn box_of(&self, id: EntityId) -> Option<Span> {
-        let world = &self.scene.world;
-        let Some(block) = world.get::<PrototypeBlock3D>(id) else { return self.stage.extractor.bounds(id) };
-        let place = world.world_matrix(id)?;
-        let half = Vec3::from(block.spec().size) * 0.5;
-        let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
-        let turned = place.matrix3;
-        let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
-        Some((middle - reach, middle + reach))
+    /// The active authored geometry of an entity, in the same order as building rendering.
+    fn solid_kind(&self, id: EntityId) -> Option<SolidKind<'_>> {
+        let entity = self.scene.world.entity(id)?;
+        if let Some(block) = entity.enabled_components::<BlockMesh3D>().find(|block| !block.mesh.is_empty()) {
+            return Some(SolidKind::Building { collision: block.collision });
+        }
+        if let Some(plan) = entity.enabled_components::<FloorPlan3D>().next() {
+            return Some(SolidKind::Building { collision: plan.collision });
+        }
+        if let Some(block) = entity.enabled_components::<PrototypeBlock3D>().next() {
+            return Some(SolidKind::Block(block));
+        }
+        entity.enabled_components::<Mesh3D>().next().map(SolidKind::Model)
     }
 
-    /// The corners of a block or a model in the world. Of one with very many the corners of its box will do.
+    fn building_mesh(&self, id: EntityId) -> Option<Arc<CollisionMesh>> {
+        self.library.cooks().lock().ok()?.building_mesh(&self.scene.world, id)
+    }
+
+    /// The box around the active solid, along the world's axes.
+    pub(super) fn box_of(&self, id: EntityId) -> Option<Span> {
+        let place = self.scene.world.world_matrix(id)?;
+        match self.solid_kind(id)? {
+            SolidKind::Building { .. } => {
+                let mesh = self.building_mesh(id)?;
+                join(mesh.positions.iter().map(|p| place.transform_point3(Vec3::from(*p))).map(|p| (p, p)))
+            }
+            SolidKind::Block(block) => {
+                let half = Vec3::from(block.spec().size) * 0.5;
+                let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
+                let turned = place.matrix3;
+                let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
+                Some((middle - reach, middle + reach))
+            }
+            SolidKind::Model(_) => self.stage.extractor.bounds(id),
+        }
+    }
+
+    /// The corners of a solid in the world. For very large meshes use the corners of the box.
     fn corners(&self, id: EntityId) -> Vec<Vec3> {
         const MOST: usize = 4096;
-        let world = &self.scene.world;
-        let Some(place) = world.world_matrix(id) else { return vec![] };
-        let positions = if let Some(block) = world.get::<PrototypeBlock3D>(id) {
-            Some(block.spec().mesh().positions.into_iter().map(Vec3::from).collect::<Vec<_>>())
-        } else {
-            let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
-            mesh.filter(|mesh| mesh.positions.len() <= MOST)
-                .map(|mesh| mesh.positions.iter().map(|at| Vec3::from(*at)).collect())
+        let Some(place) = self.scene.world.world_matrix(id) else { return vec![] };
+        let positions = match self.solid_kind(id) {
+            Some(SolidKind::Building { .. }) => self.building_mesh(id)
+                .filter(|mesh| mesh.positions.len() <= MOST)
+                .map(|mesh| mesh.positions.iter().copied().map(Vec3::from).collect()),
+            Some(SolidKind::Block(block)) => Some(block.spec().mesh().positions),
+            Some(SolidKind::Model(mesh)) => self.library.models.borrow().mesh(mesh.asset.as_str())
+                .filter(|mesh| mesh.positions.len() <= MOST)
+                .map(|mesh| mesh.positions.iter().copied().map(Vec3::from).collect()),
+            None => None,
         };
         match positions {
             Some(positions) => positions.into_iter().map(|at| place.transform_point3(at)).collect(),
@@ -1353,27 +1397,38 @@ impl Viewport3D {
         }
     }
 
-    /// Every block and model that is to be seen.
+    /// Every active solid that is visible in the scene.
     fn solids(&self) -> Vec<EntityId> {
         let world = &self.scene.world;
-        let blocks = world.query::<PrototypeBlock3D>().filter(|(_, block)| block.csg == BlockCsg3D::None).map(|(id, _)| id);
-        let models = world.query::<Mesh3D>().map(|(id, _)| id);
-        blocks.chain(models).filter(|id| world.hierarchy_enabled(*id) && !landscape::is_template(world, *id)).collect()
+        let mut seen = HashSet::new();
+        world.query::<BlockMesh3D>().map(|(id, _)| id)
+            .chain(world.query::<FloorPlan3D>().map(|(id, _)| id))
+            .chain(world.query::<PrototypeBlock3D>().map(|(id, _)| id))
+            .chain(world.query::<Mesh3D>().map(|(id, _)| id))
+            .filter(|&id| seen.insert(id) && world.hierarchy_enabled(id) && !landscape::is_template(world, id))
+            .filter(|&id| match self.solid_kind(id) {
+                Some(SolidKind::Building { .. }) => horizon::components3d::building_section(world, id)
+                    .is_some_and(|part| world.entity(id).is_some_and(|entity| entity.component_infos().any(|info| info.id == part && info.enabled))),
+                Some(SolidKind::Block(block)) => block.csg == BlockCsg3D::None,
+                Some(SolidKind::Model(_)) => true,
+                None => false,
+            })
+            .collect()
     }
 
-    /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
-    /// any a block does. What only notices who comes, like a coin, is no ground.
+    /// Whether something can stand on the active solid.
     fn carries(&self, id: EntityId) -> bool {
         let world = &self.scene.world;
-        let block = world.get::<PrototypeBlock3D>(id);
-        if block.is_some_and(|block| block.collision) {
-            return true;
-        }
-        let mut above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
-        match above.find_map(|id| world.get::<Collider3D>(id)) {
-            Some(collider) => !collider.sensor,
-            None => block.is_none(),
-        }
+        let use_collider = match self.solid_kind(id) {
+            Some(SolidKind::Building { collision: false }) | None => return false,
+            Some(SolidKind::Block(block)) if block.collision => return true,
+            Some(SolidKind::Block(_)) => false,
+            Some(SolidKind::Building { .. } | SolidKind::Model(_)) => true,
+        };
+        let above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
+        above.filter_map(|id| world.entity(id))
+            .find_map(|entity| entity.enabled_components::<Collider3D>().next())
+            .map_or(use_collider, |collider| !collider.sensor)
     }
 
     /// Everything that is chosen, with all that is below it.
@@ -1434,12 +1489,20 @@ impl Viewport3D {
         let of = |positions: &dyn Fn(u32) -> Vec3, indices: &[[u32; 3]]| {
             indices.iter().map(|corners| corners.map(|at| place.transform_point3(positions(at)) + by)).collect()
         };
-        if let Some(block) = world.get::<PrototypeBlock3D>(id) {
-            let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
-            return of(&|at| mesh.positions[at as usize], &mesh.indices);
+        match self.solid_kind(id) {
+            Some(SolidKind::Building { .. }) => {
+                self.building_mesh(id).map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
+            }
+            Some(SolidKind::Block(block)) => {
+                let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
+                of(&|at| mesh.positions[at as usize], &mesh.indices)
+            }
+            Some(SolidKind::Model(mesh)) => {
+                self.library.models.borrow().mesh(mesh.asset.as_str())
+                    .map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
+            }
+            None => vec![],
         }
-        let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
-        mesh.map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
     }
 
     /// The corner of what is chosen that is nearest to a point of the window.
@@ -1535,10 +1598,32 @@ impl Viewport3D {
         }
     }
 
+    fn keep_scene_tool(&mut self, tool: SceneTool) {
+        if tool != SceneTool::Ruler {
+            self.ruler.active = false;
+            self.ruler.clear();
+        }
+        if tool != SceneTool::Route {
+            self.navigation.tests_path = false;
+            self.navigation.clear_path();
+        }
+        if tool != SceneTool::Kit {
+            self.clear_kit();
+        }
+        if tool != SceneTool::Shape {
+            self.clear_shape_tools();
+        }
+        if tool != SceneTool::Plan
+            && let Some(plan) = &mut self.plan
+        {
+            plan.stop_drawing();
+        }
+    }
+
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
         self.dragged.is_some() || self.bend.is_some() || self.range_drag.is_some()
-            || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit, _)))
+            || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit | Hold::Kit, _)))
     }
 
     /// Something other than the camera is held from here on.
@@ -1711,8 +1796,7 @@ impl EngineWorkspaceView {
                 view.ruler.active = !view.ruler.active;
                 view.ruler.clear();
                 if view.ruler.active {
-                    view.navigation.tests_path = false;
-                    view.navigation.clear_path();
+                    view.keep_scene_tool(SceneTool::Ruler);
                 }
             }
             Chip::Navigation if !self.running => view.navigation.toggle(),
@@ -1720,8 +1804,7 @@ impl EngineWorkspaceView {
                 view.navigation.tests_path = !view.navigation.tests_path;
                 view.navigation.clear_path();
                 if view.navigation.tests_path {
-                    view.ruler.active = false;
-                    view.ruler.clear();
+                    view.keep_scene_tool(SceneTool::Route);
                 }
             }
             Chip::Navigation | Chip::NavigationPath => {}
@@ -2815,7 +2898,7 @@ impl EngineWorkspaceView {
         let Some(document) = &mut self.document else { return };
         let body = |index: usize| {
             let node = document.entities.get(index)?;
-            let has_one = [BLOCK, "Mesh3D", "Terrain3D"].iter().any(|kind| node.component(kind).is_some());
+            let has_one = [BLOCK, "BlockMesh3D", "FloorPlan3D", "Mesh3D", "Terrain3D"].iter().any(|kind| node.component(kind).is_some());
             has_one.then(|| document.world3(index))
         };
         let (place, stands) = match (at, parent) {
