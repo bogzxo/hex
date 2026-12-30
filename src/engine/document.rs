@@ -1316,8 +1316,19 @@ impl Document {
     }
 
     pub(super) fn unsaved_landscapes(&self) -> impl Iterator<Item = (&str, &horizon::scene3d::streaming::edits::Edits)> {
-        self.landscapes.iter().filter(|(path, edits)| edits.owner().as_deref() == Some(self.path.as_path()) && edits.is_dirty() && self.source.contains(&quoted(path)))
+        self.landscapes.iter().filter(|(path, edits)| {
+            edits.owner().as_deref() == Some(self.path.as_path()) && edits.is_dirty()
+                && (self.source.contains(&quoted(path)) || self.undid_landscape_field(path))
+        })
             .map(|(path, edits)| (path.as_str(), edits))
+    }
+
+    /// Undo of the first stroke took its edits field out of the text. Its tile removals still need to save.
+    pub(super) fn undid_landscape_field(&self, path: &str) -> bool {
+        let quoted = quoted(path);
+        !self.source.contains(&quoted) && self.redo.iter().any(|step| {
+            matches!(&step.stroke, Some(Stroke::Landscape(change)) if change.path == path) && step.source.contains(&quoted)
+        })
     }
 
     pub(super) fn landscape_copies(&self) -> Vec<(&str, super::landscape_brush::RecoveryCopy)> {

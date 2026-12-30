@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{GroundPart3D, Landscape3D};
 use horizon::content::{ContentStore, DiskSource};
 use horizon::core::diagnostics::SlowRender;
-use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, Record, Stroke as Records}, ground::ActiveGround};
+use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, PreparedStroke, Record, Stroke as Records}, ground::ActiveGround};
 
 use super::document::{self, Document};
 
@@ -86,13 +86,16 @@ pub(super) struct Prepared {
     edits: Edits,
     path: String,
     before: String,
-    records: Records,
-    revision: u64,
+    stroke: PreparedStroke,
 }
 
 impl Prepared {
     pub fn tiles(&self) -> usize {
-        self.records.cells().len()
+        self.stroke.tile_count()
+    }
+
+    pub fn records(&self) -> usize {
+        self.stroke.record_count()
     }
 
     pub fn attach(&self, document: &mut Document, part: (usize, usize), is_new: bool) -> Result<(), String> {
@@ -100,15 +103,18 @@ impl Prepared {
     }
 
     pub fn apply(self, document: &mut Document) -> Result<(), String> {
-        let (inverse, revision) = self.edits.apply_at_revision(&document.path, self.records, self.revision).map_err(|why| {
-            if why.kind() == std::io::ErrorKind::WouldBlock {
-                super::saves::CHANGED_MEANWHILE.to_owned()
-            } else {
-                format!("Can't paint the landscape: {why}")
-            }
-        })?;
+        let (inverse, revision) = self.stroke.apply().map_err(preparation_error)?;
         document.finish_stroke(self.before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse, revision })));
         Ok(())
+    }
+}
+
+fn preparation_error(why: std::io::Error) -> String {
+    match why.kind() {
+        std::io::ErrorKind::WouldBlock => super::saves::CHANGED_MEANWHILE.into(),
+        std::io::ErrorKind::ResourceBusy => super::saves::LANDSCAPE_PAINTING.into(),
+        std::io::ErrorKind::Interrupted => "Stopped. Nothing was changed.".into(),
+        _ => format!("Can't paint the landscape: {why}"),
     }
 }
 
@@ -125,7 +131,8 @@ pub(super) fn new_path(root: &Path, doc: &Document) -> String {
     let file = file.strip_suffix(".scene").unwrap_or(file);
     let parent = doc.path.strip_prefix(root).ok().and_then(Path::parent).unwrap_or(Path::new(""));
     let first = Path::new("landscape").join(parent).join(file).to_string_lossy().replace('\\', "/");
-    let available = |name: &str| !root.join(name).exists() && !doc.landscapes.contains_key(name);
+    let available = |name: &str| doc.undid_landscape_field(name)
+        || !root.join(name).exists() && !doc.landscapes.contains_key(name);
     std::iter::once(first.clone()).chain((2..).map(|number| format!("{first}-{number}")))
         .find(|name| available(name)).expect("a landscape folder name")
 }
@@ -170,7 +177,7 @@ impl Stroke {
 
     pub fn dab(&mut self, stream: &Streaming3D, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> Result<(), String> {
         let _time = SlowRender::scope("landscape brush", "paint stroke");
-        let records = self.records(Some(&stream.active), places, radius, wanted, strength, erase)?;
+        let records = self.records(Some(&stream.active), places, radius, wanted, strength, erase, &|| true)?;
         if !records.0.is_empty() {
             let (inverse, revision) = self.edits.apply_from(&self.owner, records, None).map_err(|why| format!("Can't paint the landscape: {why}"))?;
             self.inverses.push(inverse);
@@ -179,27 +186,40 @@ impl Stroke {
         Ok(())
     }
 
-    pub fn prepare(mut self, before: String, active: Option<&ActiveGround>, places: &[Vec3], radius: f32, wanted: f32, erase: bool) -> Result<Prepared, String> {
-        let records = self.records(active, places, radius, wanted, 1.0, erase)?;
-        if records.0.is_empty() {
-            return Err("The landscape already has that paint at these points.".into());
+    pub fn prepare(mut self, before: String, active: Option<&ActiveGround>, places: &[Vec3], radius: f32, wanted: f32, erase: bool, goes_on: &dyn Fn() -> bool) -> Result<Prepared, String> {
+        let trees = matches!(self.target, Target::Trees(_));
+        let records = if trees && !erase {
+            Records(self.plant_area(active.ok_or("The landscape trees couldn't be read.")?, places, radius, wanted, goes_on)?)
+        } else {
+            self.records(active, places, radius, wanted, 1.0, erase, goes_on)?
+        };
+        let stroke = self.edits.prepare_at_revision(&self.owner, records, self.revision, goes_on).map_err(preparation_error)?;
+        if stroke.tile_count() == 0 {
+            return Err(match (trees, erase) {
+                (true, true) => "There are no trees to clear at these points.",
+                (true, false) => "No trees could be planted at these points.",
+                _ => "The landscape already has that paint at these points.",
+            }.into());
         }
-        Ok(Prepared { edits: self.edits, path: self.path, before, records, revision: self.revision })
+        Ok(Prepared { edits: self.edits, path: self.path, before, stroke })
     }
 
-    fn records(&mut self, active: Option<&ActiveGround>, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> Result<Records, String> {
+    fn records(&mut self, active: Option<&ActiveGround>, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool, goes_on: &dyn Fn() -> bool) -> Result<Records, String> {
         let records = match self.target {
-            Target::Trees(_) => self.trees(active.ok_or("The landscape trees couldn't be read.")?, places, radius, wanted, strength, erase),
-            _ => self.paint(places, radius, wanted, strength, erase).map_err(|why| format!("Can't read the landscape cells: {why}"))?,
+            Target::Trees(_) => self.trees(active.ok_or("The landscape trees couldn't be read.")?, places, radius, wanted, strength, erase, goes_on)?,
+            _ => self.paint(places, radius, wanted, strength, erase, goes_on).map_err(preparation_error)?,
         };
         Ok(Records(records))
     }
 
-    fn paint(&self, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> std::io::Result<Vec<Record>> {
+    fn paint(&self, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool, goes_on: &dyn Fn() -> bool) -> std::io::Result<Vec<Record>> {
         let mut touched: BTreeMap<CellKey, f32> = BTreeMap::new();
         let radius = radius.max(STEP);
         let side = self.half * (METRES / STEP) as i32;
         for place in places {
+            if !goes_on() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             let middle = place.xz() / STEP;
             let r = radius / STEP;
             let min = (middle - Vec2::splat(r)).floor().as_ivec2();
@@ -215,17 +235,27 @@ impl Stroke {
             }
         }
         let vertices: Vec<_> = touched.keys().copied().collect();
-        let before = self.edits.paint_values(&vertices)?;
-        Ok(touched.into_iter().zip(before).filter_map(|((vertex, share), before)| {
+        let before = self.edits.paint_values_until(&vertices, goes_on)?;
+        let mut records = Vec::new();
+        for (at, ((vertex, share), before)) in touched.into_iter().zip(before).enumerate() {
+            if at % 1024 == 0 && !goes_on() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             let value = mixed(before, self.target, wanted, share, erase);
-            (value != before).then_some(Record::Paint { vertex, value })
-        }).collect())
+            if value != before {
+                records.push(Record::Paint { vertex, value });
+            }
+        }
+        Ok(records)
     }
 
-    fn trees(&mut self, active: &ActiveGround, places: &[Vec3], radius: f32, density: f32, strength: f32, erase: bool) -> Vec<Record> {
+    fn trees(&mut self, active: &ActiveGround, places: &[Vec3], radius: f32, density: f32, strength: f32, erase: bool, goes_on: &dyn Fn() -> bool) -> Result<Vec<Record>, String> {
         let mut records = Vec::new();
         let spacing = STEP / density.max(0.01).sqrt();
         for place in places {
+            if !goes_on() {
+                return Err("Stopped. Nothing was changed.".into());
+            }
             if erase {
                 for plant in active.plants_in(place.xz(), radius * (0.5 + 0.5 * strength)) {
                     let id = plant.id;
@@ -240,24 +270,54 @@ impl Stroke {
                 }
             } else if density > 0.0
                 && self.last_tree.is_none_or(|last| last.distance(place.xz()) >= spacing)
-                && let Some((height, _)) = active.surface(place.xz())
+                && let Some(tree) = self.plant(active, place.xz(), strength)
             {
-                let cell = (place.xz() / METRES).floor().as_ivec2();
-                if cell.to_array().iter().any(|axis| !(-self.half..self.half).contains(axis)) {
-                    continue;
-                }
-                let local = ((place.xz() - cell.as_vec2() * METRES) / STEP).floor().as_uvec2();
-                let number = u64::from(local.x + local.y * (METRES / STEP) as u32);
-                let id = PlantId { layer: Layer::Tree, x: cell.x, z: cell.y, number, member: 0, added: true };
-                if self.seen.insert(id) {
-                    self.last_tree = Some(place.xz());
-                    let position = [place.x, height, place.z];
-                    let scale = 0.65 + 0.35 * strength;
-                    records.push(Record::Add { id, plant: Some(Addition { model: self.model.clone(), position, yaw: number as f32, scale }) });
+                self.last_tree = Some(place.xz());
+                records.push(tree);
+            }
+        }
+        Ok(records)
+    }
+
+    fn plant(&mut self, active: &ActiveGround, place: Vec2, strength: f32) -> Option<Record> {
+        let cell = (place / METRES).floor().as_ivec2();
+        if cell.to_array().iter().any(|axis| !(-self.half..self.half).contains(axis)) {
+            return None;
+        }
+        let local = ((place - cell.as_vec2() * METRES) / STEP).floor().as_uvec2();
+        let number = u64::from(local.x + local.y * (METRES / STEP) as u32);
+        let id = PlantId { layer: Layer::Tree, x: cell.x, z: cell.y, number, member: 0, added: true };
+        let (height, _) = active.surface(place)?;
+        self.seen.insert(id).then(|| Record::Add {
+            id,
+            plant: Some(Addition { model: self.model.clone(), position: [place.x, height, place.y], yaw: number as f32, scale: 0.65 + 0.35 * strength }),
+        })
+    }
+
+    /// Fills a footprint for a tool call. A person makes the same placements by moving the brush.
+    fn plant_area(&mut self, active: &ActiveGround, places: &[Vec3], radius: f32, density: f32, goes_on: &dyn Fn() -> bool) -> Result<Vec<Record>, String> {
+        let mut records = Vec::new();
+        let mut visited = BTreeSet::new();
+        for place in places {
+            if !goes_on() {
+                return Err("Stopped. Nothing was changed.".into());
+            }
+            let center = place.xz();
+            let min = ((center - Vec2::splat(radius)) / STEP).floor().as_ivec2();
+            let max = ((center + Vec2::splat(radius)) / STEP).floor().as_ivec2();
+            for z in min.y..=max.y {
+                for x in min.x..=max.x {
+                    let spread = tree_spread([x, z], self.seed);
+                    let at = (Vec2::new(x as f32, z as f32) + Vec2::new(spread[0], spread[1])) * STEP;
+                    if spread[2] <= density && at.distance_squared(center) < radius * radius
+                        && visited.insert([x, z]) && let Some(tree) = self.plant(active, at, 1.0)
+                    {
+                        records.push(tree);
+                    }
                 }
             }
         }
-        records
+        Ok(records)
     }
 
     pub fn finish(self, doc: &mut Document, before: String, keep: bool) -> Result<(), String> {
@@ -272,6 +332,13 @@ impl Stroke {
         }
         Ok(())
     }
+}
+
+fn tree_spread([x, z]: CellKey, seed: u32) -> [f32; 3] {
+    let mut bits = (x as u32).wrapping_mul(0x045d_9f3b) ^ (z as u32).rotate_left(17) ^ seed;
+    bits = (bits ^ (bits >> 16)).wrapping_mul(0x045d_9f3b);
+    bits = (bits ^ (bits >> 16)).wrapping_mul(0x045d_9f3b);
+    [0, 8, 16].map(|shift| (((bits.rotate_left(7) >> shift) & 255) as f32 + 0.5) / 256.0)
 }
 
 /// The surface that is visible in the streamed cells, independent of ordinary scene objects.

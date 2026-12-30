@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use glam::Vec2;
@@ -34,7 +35,10 @@ pub(super) struct Save {
     /// The person was told that it takes its time, so its end is said as well.
     said: bool,
     has_landscape: bool,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
 }
+
+pub(crate) type SaveAnswer = mpsc::Receiver<Result<(), String>>;
 
 /// What the person has to hear of a save.
 #[derive(Debug, PartialEq)]
@@ -72,6 +76,7 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
 
 /// Why a document that was lent isn't taken back.
 pub(crate) const CHANGED_MEANWHILE: &str = "it was changed in the meantime.";
+pub(crate) const LANDSCAPE_PAINTING: &str = "The landscape is being painted right now. Try again.";
 
 /// Why nothing is saved while a preview runs that isn't kept.
 const KEEP_OR_STOP: &str = "Stop the preview or use Keep Changes before saving";
@@ -199,23 +204,30 @@ impl Saves {
         let landscape = Self::landscape_job(self.save_strokes(document));
         let (path, text) = (document.path.clone(), document.source.clone());
         self.written.insert(path.clone(), text.clone());
-        let save = Save { path: path.clone(), text: text.clone(), open: true, said: true, has_landscape: landscape.is_some() };
+        let save = Save { path: path.clone(), text: text.clone(), open: true, said: true, has_landscape: landscape.is_some(), reply: None };
         let handed_over = self.waiting.hand_over_with(save, path, Some(text.into_bytes()), None, landscape);
         handed_over.map_err(|error| self.not_saved(&document.path, &error))
     }
 
     /// Hands over `document` if its file won't have its text anyway.
     pub fn hand_over(&mut self, document: &Document, open: bool) -> Result<(), String> {
+        self.hand_over_reporting(document, open, None)
+    }
+
+    fn hand_over_reporting(&mut self, document: &Document, open: bool, reply: Option<mpsc::Sender<Result<(), String>>>) -> Result<(), String> {
         let landscape = Self::landscape_job(self.save_strokes(document));
         let before: Vec<&Save> = self.waiting.iter().filter(|save| save.open && save.path == document.path).collect();
         let same_text = before.last().map_or(document.saved(), |save| save.text.as_str()) == document.source;
         if same_text && landscape.is_none() {
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(()));
+            }
             return Ok(());
         }
         // One of the saves before it can fail, then the file has the text it had.
         let known = [document.saved()].into_iter().chain(before.iter().map(|save| save.text.as_str()));
         let known = known.map(str::to_owned).collect();
-        let save = Save { path: document.path.clone(), text: document.source.clone(), open, said: false, has_landscape: landscape.is_some() };
+        let save = Save { path: document.path.clone(), text: document.source.clone(), open, said: false, has_landscape: landscape.is_some(), reply };
         let bytes = (!same_text).then(|| document.source.clone().into_bytes());
         self.written.insert(document.path.clone(), document.source.clone());
         let handed_over = self.waiting.hand_over_with(save, document.path.clone(), bytes, Some(known), landscape);
@@ -350,6 +362,9 @@ impl EngineWorkspaceView {
             any = true;
             if let Err(error) = answer {
                 let why = self.saves.not_saved(&save.path, &error);
+                if let Some(reply) = save.reply {
+                    let _ = reply.send(Err(why.clone()));
+                }
                 let news = if let Some(conflict) = landscape_conflict(&error) {
                     SaveNews::LandscapeChanged(save.path, conflict.clone(), true)
                 } else {
@@ -371,6 +386,9 @@ impl EngineWorkspaceView {
                     }
             }
             self.saves.settled(&save.path);
+            if let Some(reply) = save.reply {
+                let _ = reply.send(Ok(()));
+            }
             if save.said {
                 self.saves.news.push(SaveNews::Saved(save.path));
             }
@@ -702,7 +720,7 @@ impl EngineWorkspaceView {
         document.go_to_path(target.clone(), &root)?;
         let landscape = Saves::landscape_job(self.saves.save_strokes(&document));
         let text = document.source.clone();
-        let save = Save { path: target.clone(), text: text.clone(), open: false, said: false, has_landscape: landscape.is_some() };
+        let save = Save { path: target.clone(), text: text.clone(), open: false, said: false, has_landscape: landscape.is_some(), reply: None };
         let handed_over = self.saves.waiting.hand_over_with(save, target.clone(), Some(text.clone().into_bytes()), None, landscape);
         handed_over.map_err(|error| why_not_saved(&target, &error))?;
         for written in self.saves.masks.ended(true) {
@@ -889,7 +907,7 @@ impl EngineWorkspaceView {
                 .map(|(_, edits)| edits.clone()).collect();
             if let Some(work) = Saves::landscape_job(landscapes) {
                 let path = document.path.clone();
-                let save = Save { path: path.clone(), text: document.source.clone(), open: false, said: false, has_landscape: true };
+                let save = Save { path: path.clone(), text: document.source.clone(), open: false, said: false, has_landscape: true, reply: None };
                 self.saves.waiting.hand_over_with(save, path.clone(), None, None, Some(work)).map_err(|why| why_not_saved(&path, &why))?;
                 let (_, errors) = self.collect_saves(None);
                 if let Some(error) = errors.into_iter().next() { return Err(error); }
@@ -1028,9 +1046,17 @@ impl EngineWorkspaceView {
         open.find(|document| super::same_file(&document.path, path)).map(|document| Lent::of(document.clone()))
     }
 
+    pub(crate) fn is_brush_painting(&self) -> bool {
+        self.view3d.borrow().as_ref().is_some_and(|view| view.brush.is_painting())
+    }
+
     /// Takes back a document that was lent, or one that nobody had open. It is saved if it was saved before.
-    pub(crate) fn take_lent(&mut self, mut lent: Lent) -> Result<(), String> {
+    pub(crate) fn take_lent(&mut self, mut lent: Lent) -> Result<Option<SaveAnswer>, String> {
         self.is_behind = true;
+        let landscape = lent.has_landscape_stroke();
+        if landscape && self.is_brush_painting() {
+            return Err(LANDSCAPE_PAINTING.into());
+        }
         if self.is_preview() {
             return Err("a preview is running. Stop the preview or keep its changes first.".into());
         }
@@ -1038,6 +1064,9 @@ impl EngineWorkspaceView {
             return Err("the user is editing it. Try again in a moment.".into());
         }
         let (path, was_saved) = (lent.document.path.clone(), lent.was_saved);
+        if landscape && self.shape_saving_path().as_ref() == Some(&path) {
+            return Err(CHANGED_MEANWHILE.into());
+        }
         let shown = self.document.as_ref().is_some_and(|document| document.path == path);
         let chosen = if shown { self.chosen_paths() } else { Vec::new() };
         match self.document.iter_mut().chain(self.open_documents.values_mut()).find(|document| document.path == path) {
@@ -1056,10 +1085,21 @@ impl EngineWorkspaceView {
         if shown {
             self.has_other_text(&chosen);
         }
+        if was_saved && landscape {
+            self.look_at_landscape_files();
+            let (reply, answer) = mpsc::channel();
+            let (saves, document) = self.kept(&path);
+            let document = document.expect("the scene that took back the stroke");
+            let offered = saves.hand_over_reporting(document, true, Some(reply));
+            if !self.end_save(offered, false) {
+                return Err("It was painted, but saving failed. See the Console of the Engine workspace for details.".into());
+            }
+            return Ok(Some(answer));
+        }
         if was_saved && !self.save_open_file(&path) {
             return Err("it was changed, but saving failed. See the Console of the Engine workspace for details.".into());
         }
-        Ok(())
+        Ok(None)
     }
 
     fn unsaved_open_documents(&self) -> impl Iterator<Item = &Document> {

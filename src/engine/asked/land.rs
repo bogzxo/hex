@@ -74,6 +74,12 @@ pub(crate) struct Shaping {
     pub collision: Option<bool>,
 }
 
+impl Shaping {
+    pub(crate) fn paints(&self) -> bool {
+        self.what == What::Paint
+    }
+}
+
 /// An open document with its steps and everything that was painted in it, to be changed outside of the window.
 pub(crate) struct Lent {
     pub(in crate::engine) document: Document,

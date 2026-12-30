@@ -1624,8 +1624,12 @@ impl super::HexApp {
     }
 
     /// A copy of a scene that the workspace has open, with its steps of undo and what was sculpted in it.
-    pub(super) fn engine_lend(&mut self, path: &Path) -> Option<Lent> {
-        workspace_mut!(self)?.lend(path)
+    pub(super) fn engine_lend(&mut self, path: &Path, paints: bool) -> Result<Option<Lent>, String> {
+        let Some(view) = workspace_mut!(self) else { return Ok(None) };
+        if paints && view.is_brush_painting() {
+            return Err(crate::engine::LANDSCAPE_PAINTING.into());
+        }
+        Ok(view.lend(path))
     }
 
     /// An agent is about to give a scene this text for a request.
@@ -1636,7 +1640,7 @@ impl super::HexApp {
     }
 
     /// Puts such a copy, or a scene that wasn't open, in its place with what was changed in it. The workspace needn't be on show.
-    pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<(), String> {
+    pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<Option<crate::engine::SaveAnswer>, String> {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
             return Err("the Engine workspace is disabled in the settings.".into());
         }

@@ -64,7 +64,7 @@ mod plates;
 mod play;
 pub(crate) use person::PersonAt;
 pub(crate) use play::movement_override;
-pub(crate) use saves::{CHANGED_MEANWHILE, SaveNews};
+pub(crate) use saves::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING, SaveAnswer, SaveNews};
 mod prefabs;
 mod presets3d;
 mod project_names;
