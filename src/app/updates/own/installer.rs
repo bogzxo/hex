@@ -17,8 +17,12 @@ const FOLDER: &str = "installer";
 const FILE: &str = "HexRS-Setup";
 /// It has 25 MB. The signed file says the exact size.
 const MOST: u64 = 200_000_000;
-/// Where the installer puts Hex.
-pub(in super::super) const PLACE: &str = if cfg!(target_os = "macos") { "Application Support/HexRS Versions" } else { "~/.local/opt/hexrs" };
+/// The installer's default destination, with the home folder expanded for the confirmation dialog.
+pub(in super::super) fn destination() -> Option<PathBuf> {
+    let home = horizon::desktop::PlatformPaths::home().ok().filter(|path| path.is_absolute())?;
+    let relative = if cfg!(target_os = "macos") { "Library/Application Support/HexRS Versions" } else { ".local/opt/hexrs" };
+    Some(home.join(relative))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in super::super) struct Installer {
