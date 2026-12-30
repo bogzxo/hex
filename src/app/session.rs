@@ -406,7 +406,7 @@ impl super::HexApp {
     /// is put back, unless files named on the command line stay in front.
     fn session_show_tabs(&mut self, report: &StartupReport) {
         for path in &report.placeholders {
-            if !self.previews_open_picture(path) {
+            if !self.previews_open_picture(path) && !self.database_open(path) {
                 self.log_output(format!("[session] image '{}' not reopened", path.display()));
             }
         }
@@ -571,7 +571,7 @@ impl super::HexApp {
     /// its tab), any other by its path.
     fn session_reselect(&mut self, active: &Path, pictures: &[PathBuf]) {
         if pictures.iter().any(|p| p == active) {
-            self.previews_open_picture(active);
+            let _ = self.previews_open_picture(active) || self.database_open(active);
             return;
         }
         self.unmount_active_editor();

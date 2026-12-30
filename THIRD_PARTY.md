@@ -36,6 +36,8 @@ These programs aren't in this repository and don't come with Hex. Hex downloads 
 
 Hex is built with crates from [crates.io](https://crates.io). They aren't part of this repository and keep their own licences: MIT, Apache-2.0 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0, Unlicense, MIT-0, CC0-1.0, Unicode-3.0 and, for `boolmesh` and `nucleo-matcher`, MPL-2.0. Where a crate offers several licences, one of these is taken. None of them is linked under the GPL or the AGPL.
 
+SQLite is built into the program by `rusqlite` and `libsqlite3-sys` (MIT) and is in the public domain. `sqlparser` (Apache-2.0) includes software developed at The Apache Software Foundation (https://www.apache.org/). Servers of PostgreSQL are reached with `tokio-postgres` (MIT or Apache-2.0) over `rustls` (Apache-2.0, ISC or MIT) and `ring` (Apache-2.0 and ISC).
+
 This lists each crate with its version and licence:
 
 ```

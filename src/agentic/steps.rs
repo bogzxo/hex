@@ -287,6 +287,7 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
         "symbol" => format!("{} up {}", verb("Looking", "Looked"), or("name", "a name")),
         "find_symbols" => format!("{} for symbols matching {}", verb("Looking", "Looked"), or("query", "a part")),
         "outline" => format!("{} the outline of {}", verb("Reading", "Read"), file("path", "the project")),
+        "read_file" if word("sql").is_some() => format!("{} {}", verb("Querying", "Queried"), file("path", "a database")),
         "read_file" => {
             let from = number("from").filter(|from| *from > 1).map(|from| format!(" from line {from}")).unwrap_or_default();
             let more = arguments.get("paths").and_then(Value::as_array).map_or(0, Vec::len);
@@ -519,6 +520,7 @@ mod tests {
         assert_eq!(tests.line(), "Ran the tests, 1 of 7 failed");
         assert_eq!(done("run_tests", json!({ "name": "coin" }), "a (HIDL): 1 passed, 0 failed, after 2 s.", false).line(), "Ran the test coin, it passed");
         assert_eq!(done("read_file", json!({ "paths": ["a.rs", "b.rs"] }), "== a.rs, 1 line", false).line(), "Read 2 files");
+        assert_eq!(done("read_file", json!({ "path": "data/shop.db", "sql": "SELECT 1" }), "1\n1", false).line(), "Queried shop.db");
         assert_eq!(done("docs", json!({ "names": ["Sprite2D"], "searches": ["wind", "save a game"] }), "== Sprite2D", false).line(), "Looked up Sprite2D and 2 more in the documentation");
         assert_eq!(done("read_file", json!({ "path": "gone.rs" }), "There is no file gone.rs.\nLook with outline.", true).line(), "Read gone.rs, There is no file gone.rs");
     }

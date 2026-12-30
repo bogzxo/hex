@@ -37,7 +37,7 @@ impl Part {
     #[must_use]
     pub fn of(whole: &Whole<'_>, now_ms: u64) -> Self {
         let is = |state: ChatState| is_any(whole, state);
-        if is(ChatState::Waiting) {
+        if needs_you(whole) {
             Self::NeedsYou
         } else if is(ChatState::Working) {
             Self::AtWork
@@ -80,11 +80,16 @@ fn is_any(whole: &Whole<'_>, state: ChatState) -> bool {
     whole.chat.state == state || whole.agents.iter().any(|agent| agent.state == state)
 }
 
+/// Whether the chat or one of its agents waits for the person.
+fn needs_you(whole: &Whole<'_>) -> bool {
+    is_any(whole, ChatState::Waiting) || whole.chat.asks || whole.agents.iter().any(|agent| agent.asks)
+}
+
 #[must_use]
 pub fn dot(whole: &Whole<'_>) -> Dot {
     let (chat, is) = (whole.chat, |state: ChatState| is_any(whole, state));
     match chat.state {
-        _ if is(ChatState::Waiting) => Dot::Needs,
+        _ if needs_you(whole) => Dot::Needs,
         _ if is(ChatState::Working) => Dot::Works,
         // An agent that failed is told of below the chat, which may have found another way.
         ChatState::Failed => Dot::Failed,
@@ -212,6 +217,7 @@ pub fn waits_for(Whole { chat, agents, .. }: &Whole<'_>) -> bool {
 pub fn note_of_agent(whole: &Whole<'_>, asks: Option<&str>, named: Option<ProviderKind>) -> String {
     let agent = whole.chat;
     let says = match agent.state {
+        _ if agent.asks => note(whole, asks),
         ChatState::Stopped | ChatState::Done => {
             let [files, added, removed] = match count(whole) {
                 [0, ..] => agent.accepted,
@@ -231,7 +237,7 @@ pub fn note_of_agent(whole: &Whole<'_>, asks: Option<&str>, named: Option<Provid
         None => return says,
     };
     match agent.state {
-        ChatState::Waiting => format!("{who} {says}"),
+        state if agent.asks || state == ChatState::Waiting => format!("{who} {says}"),
         ChatState::Working if says.starts_with("step ") => format!("{who}: {says}"),
         ChatState::Working => format!("{who} {says}"),
         _ => says,
@@ -242,8 +248,9 @@ pub fn note_of_agent(whole: &Whole<'_>, asks: Option<&str>, named: Option<Provid
 /// even if it is folded, with the rest behind it.
 #[must_use]
 pub fn of_agents(agents: &[&Chat]) -> (String, String, Dot, String) {
-    let count = |state: ChatState| agents.iter().filter(|agent| agent.state == state && agent.lacks.is_none()).count();
-    let [needs, failed, works, stopped] = [ChatState::Waiting, ChatState::Failed, ChatState::Working, ChatState::Stopped].map(count);
+    let count = |state: ChatState| agents.iter().filter(|agent| agent.state == state && !agent.asks && agent.lacks.is_none()).count();
+    let [failed, works, stopped] = [ChatState::Failed, ChatState::Working, ChatState::Stopped].map(count);
+    let needs = agents.iter().filter(|agent| agent.asks || agent.state == ChatState::Waiting && agent.lacks.is_none()).count();
     let waits = agents.iter().filter(|agent| agent.lacks.is_some()).count();
     let mut says = Vec::new();
     if needs > 0 {
@@ -275,7 +282,9 @@ fn count(whole: &Whole<'_>) -> [usize; 3] {
 pub fn note(whole: &Whole<'_>, asks: Option<&str>) -> String {
     let chat = whole.chat;
     let last = |role: Role| chat.messages.iter().rev().find(|message| message.role == role);
-    match chat.state {
+    // A question can also be open where no turn runs.
+    let state = if chat.asks { ChatState::Waiting } else { chat.state };
+    match state {
         ChatState::Waiting => asks.map_or_else(|| "waiting for input".to_owned(), small),
         _ if chat.lacks.is_some() => chat.lacks.map_or("", Lack::says).to_owned(),
         _ if waits_for(whole) => "waiting for its agents".to_owned(),
