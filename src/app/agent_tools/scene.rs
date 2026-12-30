@@ -159,9 +159,15 @@ impl Desk {
             if cancel.is_stopped() {
                 return Err("Stopped. Nothing was changed.".to_owned());
             }
+            let whole = if lent.has_landscape_stroke() {
+                "this stroke"
+            } else if self.chat.is_some() {
+                "all changes of this request"
+            } else {
+                "this"
+            };
             match self.host.in_window(move |hex| hex.engine_take_lent(lent))? {
                 Ok(()) => {
-                    let whole = if self.chat.is_some() { "all changes of this request" } else { "this" };
                     let rest = if is_saved { "" } else { " The scene had unsaved changes, so this isn't saved either." };
                     return Ok(format!("{shown}: {said} One Undo in the Engine workspace takes back {whole}.{rest}"));
                 }

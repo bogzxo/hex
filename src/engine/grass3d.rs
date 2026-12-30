@@ -36,7 +36,7 @@ pub(super) const KIND: &str = "PlantKind3D";
 /// How far away the ground may be that is painted on, in metres.
 const FAR: f32 = 1_000.0;
 /// The smallest and the largest brush, in metres.
-const RADIUS: (f32, f32) = (0.5, 50.0);
+pub(super) const RADIUS: (f32, f32) = (0.5, 50.0);
 /// The same of a stamp, and how high it can be.
 const VAST: (f32, f32) = (5.0, 500.0);
 const TALL: (f32, f32) = (0.5, 500.0);

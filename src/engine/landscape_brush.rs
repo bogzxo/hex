@@ -8,12 +8,12 @@ use glam::{Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{GroundPart3D, Landscape3D};
 use horizon::content::{ContentStore, DiskSource};
 use horizon::core::diagnostics::SlowRender;
-use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, Record, Stroke as Records}};
+use horizon::scene3d::streaming::{Streaming3D, edits::{Addition, BrushLease, CellKey, Edits, Layer, Paint, PlantId, Record, Stroke as Records}, ground::ActiveGround};
 
 use super::document::{self, Document};
 
 pub(super) const LANDSCAPE: &str = "Landscape3D";
-const METRES: f32 = 128.0;
+pub(super) const METRES: f32 = 128.0;
 const STEP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,8 +77,47 @@ pub(super) struct Stroke {
     seen: BTreeSet<PlantId>,
     last_tree: Option<Vec2>,
     owner: std::path::PathBuf,
-    _holding: BrushLease,
+    _holding: Option<BrushLease>,
     revision: u64,
+}
+
+/// A stroke prepared off the editor thread. Its edits are committed only after the scene is accepted back.
+pub(super) struct Prepared {
+    edits: Edits,
+    path: String,
+    before: String,
+    records: Records,
+    revision: u64,
+}
+
+impl Prepared {
+    pub fn tiles(&self) -> usize {
+        self.records.cells().len()
+    }
+
+    pub fn attach(&self, document: &mut Document, part: (usize, usize), is_new: bool) -> Result<(), String> {
+        attach(document, part, is_new, &self.path, &self.edits)
+    }
+
+    pub fn apply(self, document: &mut Document) -> Result<(), String> {
+        let (inverse, revision) = self.edits.apply_at_revision(&document.path, self.records, self.revision).map_err(|why| {
+            if why.kind() == std::io::ErrorKind::WouldBlock {
+                super::saves::CHANGED_MEANWHILE.to_owned()
+            } else {
+                format!("Can't paint the landscape: {why}")
+            }
+        })?;
+        document.finish_stroke(self.before, document::Stroke::Landscape(Arc::new(Change { path: self.path, inverse, revision })));
+        Ok(())
+    }
+}
+
+fn attach(document: &mut Document, (entity, component): (usize, usize), is_new: bool, path: &str, edits: &Edits) -> Result<(), String> {
+    if is_new {
+        document.preview_field(entity, Some(component), "edits", document::quoted(path))?;
+    }
+    document.landscapes.insert(path.to_owned(), edits.clone());
+    Ok(())
 }
 
 pub(super) fn new_path(root: &Path, doc: &Document) -> String {
@@ -92,44 +131,68 @@ pub(super) fn new_path(root: &Path, doc: &Document) -> String {
 }
 
 impl Stroke {
-    pub fn begin(doc: &mut Document, root: &Path, (entity, component): (usize, usize), land: &Landscape3D, stream: &Streaming3D, target: Target) -> Result<Self, String> {
+    pub fn begin(doc: &mut Document, root: &Path, part: (usize, usize), land: &Landscape3D, stream: &Streaming3D, target: Target) -> Result<Self, String> {
+        Self::start(doc, root, part, land, Some(stream), target, true)
+    }
+
+    pub fn for_agent(doc: &mut Document, root: &Path, part: (usize, usize), land: &Landscape3D, stream: Option<&Streaming3D>, target: Target) -> Result<Self, String> {
+        Self::start(doc, root, part, land, stream, target, false)
+    }
+
+    fn start(doc: &mut Document, root: &Path, part: (usize, usize), land: &Landscape3D, stream: Option<&Streaming3D>, target: Target, paint_now: bool) -> Result<Self, String> {
         let is_new = land.edits.is_empty();
         let path = if is_new { new_path(root, doc) } else { land.edits.as_str().to_owned() };
-        let edits = if let Some(old) = doc.landscapes.get(&path).or_else(|| (!is_new).then(|| stream.source.edits()).flatten()) {
+        let edits = if let Some(old) = doc.landscapes.get(&path).or_else(|| stream.filter(|_| !is_new).and_then(|stream| stream.source.edits())) {
             old.clone()
         } else {
             let store = ContentStore::new(Arc::new(DiskSource::with_root(root)));
             Edits::open_shared(&store, &path).map_err(|why| format!("Can't read landscape edits: {why}"))?
         };
         let model = if let Target::Trees(at) = target {
-            stream.names.get(at).cloned().ok_or("This tree is no longer in the landscape biome")?
+            stream.and_then(|stream| stream.names.get(at)).cloned().ok_or("This tree is no longer in the landscape biome")?
         } else {
             String::new()
         };
         let owner = doc.path.clone();
-        let holding = edits.hold_brush(&owner).map_err(|why| why.to_string())?;
-        if is_new {
-            doc.preview_field(entity, Some(component), "edits", document::quoted(&path))?;
+        let (holding, revision) = if paint_now {
+            (Some(edits.hold_brush(&owner).map_err(|why| why.to_string())?), 0)
+        } else {
+            (None, edits.revision_for(&owner).map_err(|why| why.to_string())?)
+        };
+        if paint_now {
+            attach(doc, part, is_new, &path, &edits)?;
         }
-        doc.landscapes.insert(path.clone(), edits.clone());
         Ok(Self {
             edits, path, inverses: Vec::new(), target, model, seed: land.seed, half: land.cells() / 2, seen: BTreeSet::new(), last_tree: None,
-            owner, _holding: holding, revision: 0,
+            owner, _holding: holding, revision,
         })
     }
 
     pub fn dab(&mut self, stream: &Streaming3D, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> Result<(), String> {
         let _time = SlowRender::scope("landscape brush", "paint stroke");
-        let records = match self.target {
-            Target::Trees(_) => self.trees(stream, places, radius, wanted, strength, erase),
-            _ => self.paint(places, radius, wanted, strength, erase).map_err(|why| format!("Can't read the landscape cells: {why}"))?,
-        };
-        if !records.is_empty() {
-            let (inverse, revision) = self.edits.apply_from(&self.owner, Records(records), None).map_err(|why| format!("Can't paint the landscape: {why}"))?;
+        let records = self.records(Some(&stream.active), places, radius, wanted, strength, erase)?;
+        if !records.0.is_empty() {
+            let (inverse, revision) = self.edits.apply_from(&self.owner, records, None).map_err(|why| format!("Can't paint the landscape: {why}"))?;
             self.inverses.push(inverse);
             self.revision = revision;
         }
         Ok(())
+    }
+
+    pub fn prepare(mut self, before: String, active: Option<&ActiveGround>, places: &[Vec3], radius: f32, wanted: f32, erase: bool) -> Result<Prepared, String> {
+        let records = self.records(active, places, radius, wanted, 1.0, erase)?;
+        if records.0.is_empty() {
+            return Err("The landscape already has that paint at these points.".into());
+        }
+        Ok(Prepared { edits: self.edits, path: self.path, before, records, revision: self.revision })
+    }
+
+    fn records(&mut self, active: Option<&ActiveGround>, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> Result<Records, String> {
+        let records = match self.target {
+            Target::Trees(_) => self.trees(active.ok_or("The landscape trees couldn't be read.")?, places, radius, wanted, strength, erase),
+            _ => self.paint(places, radius, wanted, strength, erase).map_err(|why| format!("Can't read the landscape cells: {why}"))?,
+        };
+        Ok(Records(records))
     }
 
     fn paint(&self, places: &[Vec3], radius: f32, wanted: f32, strength: f32, erase: bool) -> std::io::Result<Vec<Record>> {
@@ -159,12 +222,12 @@ impl Stroke {
         }).collect())
     }
 
-    fn trees(&mut self, stream: &Streaming3D, places: &[Vec3], radius: f32, density: f32, strength: f32, erase: bool) -> Vec<Record> {
+    fn trees(&mut self, active: &ActiveGround, places: &[Vec3], radius: f32, density: f32, strength: f32, erase: bool) -> Vec<Record> {
         let mut records = Vec::new();
         let spacing = STEP / density.max(0.01).sqrt();
         for place in places {
             if erase {
-                for plant in stream.active.plants_in(place.xz(), radius * (0.5 + 0.5 * strength)) {
+                for plant in active.plants_in(place.xz(), radius * (0.5 + 0.5 * strength)) {
                     let id = plant.id;
                     if id.layer != Layer::Tree || !self.seen.insert(id) {
                         continue;
@@ -177,7 +240,7 @@ impl Stroke {
                 }
             } else if density > 0.0
                 && self.last_tree.is_none_or(|last| last.distance(place.xz()) >= spacing)
-                && let Some((height, _)) = stream.active.surface(place.xz())
+                && let Some((height, _)) = active.surface(place.xz())
             {
                 let cell = (place.xz() / METRES).floor().as_ivec2();
                 if cell.to_array().iter().any(|axis| !(-self.half..self.half).contains(axis)) {

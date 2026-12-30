@@ -1043,10 +1043,12 @@ impl EngineWorkspaceView {
         match self.document.iter_mut().chain(self.open_documents.values_mut()).find(|document| document.path == path) {
             Some(document) if document.state() != lent.state => return Err(CHANGED_MEANWHILE.into()),
             Some(document) => {
+                lent.apply_landscape(true)?;
                 *document = lent.document;
                 document.works_for(None);
             }
             None => {
+                lent.apply_landscape(false)?;
                 lent.document.works_for(None);
                 self.open_documents.insert(path.clone(), lent.document);
             }

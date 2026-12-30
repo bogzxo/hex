@@ -18,6 +18,8 @@ use super::super::viewport3d::Viewport3D;
 use super::super::ways::{self, PATH_MESH, Paves, ROAD, TUBE, TubePreset};
 use super::super::{biomes3d, document, path3d};
 
+mod landscape;
+
 /// The most points of a line.
 const MOST_POINTS: usize = 200;
 /// Metres from the shore down to the water of a lake, so that it doesn't run over.
@@ -79,11 +81,22 @@ pub(crate) struct Lent {
     pub(in crate::engine) state: u64,
     /// Whether its files had all of it.
     pub(in crate::engine) was_saved: bool,
+    landscape: Option<super::super::landscape_brush::Prepared>,
 }
 
 impl Lent {
     pub(in crate::engine) fn of(document: Document) -> Self {
-        Self { state: document.state(), was_saved: !document.dirty(), document }
+        Self { state: document.state(), was_saved: !document.dirty(), document, landscape: None }
+    }
+
+    pub(in crate::engine) fn apply_landscape(&mut self, is_open: bool) -> Result<(), String> {
+        if let Some(stroke) = self.landscape.take() {
+            if !is_open && (!self.was_saved || std::fs::read_to_string(&self.document.path).as_deref().ok() != Some(self.document.saved())) {
+                return Err(super::super::saves::CHANGED_MEANWHILE.into());
+            }
+            stroke.apply(&mut self.document)?;
+        }
+        Ok(())
     }
 
     /// A document that nobody has open.
@@ -102,6 +115,10 @@ impl Lent {
 
     pub(crate) fn is_saved(&self) -> bool {
         self.was_saved
+    }
+
+    pub(crate) fn has_landscape_stroke(&self) -> bool {
+        self.landscape.is_some()
     }
 }
 
@@ -175,6 +192,11 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         let line = spots.iter().map(|spot| spot.at).collect::<Vec<_>>();
         let before = lent.document.source.clone();
         return place_path_part(&mut lent.document, folder, asked, &line, true, before);
+    }
+    if asked.what == What::Paint
+        && let Some(said) = landscape::paint(folder, lent, asked, &spots, goes_on)?
+    {
+        return Ok(said);
     }
     let mut land = Land::find(folder, &mut lent.document, &spots, goes_on)?;
     let before = land.before.clone();
