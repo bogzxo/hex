@@ -284,6 +284,7 @@ mod tests {
         let choices = view.options(&Popup::Characters);
         assert_eq!(choices.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Player", "Woman"]);
         assert_eq!(view.menu_at.get(), Some(0));
+        assert!(horizon_ui::Widget::wants_drawing(view), "the list comes with the next frame");
         view.woman_module = Some(temp.path().join("missing"));
         let Hit::Create(Some(variant)) = &choices[1].1 else { panic!("Woman entry"); };
         view.create_beside(Some(variant));
@@ -316,7 +317,7 @@ mod tests {
         let selected = view.selected().expect("select the new player");
         let document = view.document.as_ref().unwrap();
         assert_ne!(document.entities[selected].name, "Existing");
-        assert!(document.source.contains("prefabs/player.prefab.hor"), "{}", document.source);
+        assert!(document.source.contains(": prefabs.player {"), "{}", document.source);
 
         let prefab = std::fs::read_to_string(root.join("prefabs/player.prefab.hor")).unwrap();
         for entry in ["entity Woman", "PlayerController", "Hair3D hair", "Garment3D one_piece", "Material3D skin"] {
@@ -371,7 +372,7 @@ mod tests {
                     assert!(!root.join("prefabs").exists());
                 } else {
                     assert!(view.is_3d());
-                    assert!(view.document.as_ref().unwrap().source.contains("prefabs/player.prefab.hor"));
+                    assert!(view.document.as_ref().unwrap().source.contains(": prefabs.player {"));
                 }
             }
         }

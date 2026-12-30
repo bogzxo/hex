@@ -1512,7 +1512,6 @@ impl super::HexApp {
                 if let Some(view) = workspace_mut!(self)
                 {
                     view.choose_character();
-                    engine_ui!(self).request_redraw();
                 }
             }
             // Somebody may have keys of their own for the names from before both were one window.

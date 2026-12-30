@@ -2741,6 +2741,7 @@ impl EngineWorkspaceView {
         self.woman_installed_for_menu.set(None);
         self.popup = Some(super::Popup::Characters);
         self.menu_at.set(Some(0));
+        self.is_behind = true;
     }
 
     pub(crate) fn take_character_install_request(&mut self) -> bool {
@@ -4972,7 +4973,7 @@ mod tests {
                 view.follow_plan();
                 view.press_plan(tool_panel::Part::Pick(plan::MODE, 0));
             },
-            |view| view.plan.as_ref().is_some_and(|panel| !panel.handles()),
+            |view| view.plan.as_ref().is_some_and(|panel| panel.corner_height().is_none()),
             true,
         );
     }

@@ -368,7 +368,7 @@ pub(super) fn checkerboard(canvas: &mut Canvas, theme: &Theme, area: Rect) {
 
 /// Where a picture `size` large goes in `area`: centred with its aspect, by whole multiples when
 /// it is enlarged so that pixel art stays even.
-pub(super) fn fit(area: Rect, size: Vec2) -> Rect {
+fn fit(area: Rect, size: Vec2) -> Rect {
     let mut scale = (area.width / size.x.max(1.0)).min(area.height / size.y.max(1.0));
     if scale > 1.0 {
         scale = scale.floor();
