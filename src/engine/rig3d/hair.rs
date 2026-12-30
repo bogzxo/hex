@@ -1051,7 +1051,7 @@ impl PageModel for HairPage {
                     .map(|index| TOOLS.len() + index).or_else(|| TOOLS.iter().position(|(tool, ..)| *tool == self.tool));
                 parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected).compact());
                 if let Some(open) = &self.open {
-                    parts.head(HISTORY, "History", vec![]);
+                    parts.head("history_head", "History", vec![]);
                     let lines: Vec<_> = std::iter::once(("Start of history", None)).chain(open.edit.history_entries())
                         .map(|(name, amount)| ListLine {
                             name: name.to_owned(),
