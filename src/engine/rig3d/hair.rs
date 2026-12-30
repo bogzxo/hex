@@ -54,16 +54,18 @@ const FALLOFFS: [f64; 2] = [0.0, 1.0];
 /// How much one press of a bracket changes the radius.
 const LARGER: f32 = 1.2;
 
-const TOOLS: [(HairTool, &str, &str, Icon); 4] = [
+const TOOLS: [(HairTool, &str, &str, Icon); 5] = [
     (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length.", Icon::BRUSH),
     (HairTool::Cut, "Cut", "Shortens the guides that cross the brush.", Icon::SPLIT),
     (HairTool::Grow, "Grow", "Lengthens the hair under the brush along its guide.", Icon::ADD),
+    (HairTool::Thicken, "Thicken", "Increases the density of hair at the roots. Hold Ctrl to thin it.", Icon::LAYERS),
     (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush.", Icon::PATH),
 ];
 
 /// A stroke that is being made, on the plane that goes through its first place and faces the camera. Places are those of the model.
 struct Held {
     tool: HairTool,
+    reverse: bool,
     last: Vec3,
     ahead: Vec3,
     pose: Affine3A,
@@ -352,14 +354,18 @@ impl HairPage {
     // ---- Strokes
 
     fn see(&mut self, look: Option<&Look>) {
-        self.over = look.and_then(|look| self.over_at(look));
+        self.over = look.and_then(|look| self.over_at(look, self.tool));
     }
 
-    fn over_at(&self, look: &Look) -> Option<Over> {
+    fn over_at(&self, look: &Look, tool: HairTool) -> Option<Over> {
         let open = self.open.as_ref()?;
         let (place, pose) = if look.pick_strands {
             let hit = look.strand?;
-            let place = open.edit.guide_at_strand(hit.at.number, hit.at.along)?.place;
+            let place = if tool == HairTool::Thicken {
+                open.edit.strand_root(hit.at.number)?
+            } else {
+                open.edit.guide_at_strand(hit.at.number, hit.at.along)?.place
+            };
             // Use the skin's axes and anchor it at the pixel that was under the pointer.
             let mut pose = hit.pose;
             pose.translation = (hit.position - pose.transform_vector3(place)).into();
@@ -375,7 +381,7 @@ impl HairPage {
 
     fn go_to(&mut self, place: Vec3) {
         let (Some(held), Some(open)) = (&mut self.held, &mut self.open) else { return };
-        open.edit.stroke(held.tool, &self.brush, held.last, place);
+        open.edit.stroke_with_reverse(held.tool, &self.brush, held.last, place, held.reverse);
         held.last = place;
         self.revision += 1;
     }
@@ -588,7 +594,7 @@ impl PageModel for HairPage {
                 let mut lines: Vec<_> = TOOLS.iter().enumerate().map(|(index, (_, name, _, icon))| ListLine {
                     sign: Some(LineSign::Icon(*icon, Ink::Tone(Tone::Neutral))),
                     name: (*name).to_owned(),
-                    says: (index < 3).then(|| ((index + 1).to_string(), Tone::Neutral)).into_iter().collect(),
+                    says: (index < 4).then(|| ((index + 1).to_string(), Tone::Neutral)).into_iter().collect(),
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
                 }).collect();
@@ -740,6 +746,7 @@ impl PageModel for HairPage {
             (.., HairTool::Smooth) => "Drag over the hair to smooth it. [ and ] change the radius.",
             (.., HairTool::Cut) => "Drag across the hair to cut it. [ and ] change the radius.",
             (.., HairTool::Grow) => "Drag over the hair to grow it. [ and ] change the radius.",
+            (.., HairTool::Thicken) => "Drag across the roots to thicken them. Ctrl thins them.",
         };
         (says.into(), false)
     }
@@ -875,16 +882,16 @@ impl PageModel for HairPage {
         if self.uses_handles {
             return self.grab_handle(look);
         }
-        self.see(Some(look));
+        let tool = if held.shift { HairTool::Smooth } else { self.tool };
+        self.over = self.over_at(look, tool);
         let Some(Over { place: last, ahead, pose }) = self.over else { return false };
         self.said = None;
-        let tool = if held.shift { HairTool::Smooth } else { self.tool };
         if let Some(open) = &mut self.open {
             let name = look.strand.and_then(|hit| open.edit.strand_region(hit.at.number))
                 .map(|region| format!("{} {}", tool.name(), REGION_NAMES[region as usize]));
             open.edit.begin_named_stroke(name.unwrap_or_else(|| tool.name().into()));
         }
-        self.held = Some(Held { tool, last, ahead, pose });
+        self.held = Some(Held { tool, reverse: held.control, last, ahead, pose });
         // Combing needs a way to go, and the others begin at once.
         self.go_to(last);
         true
@@ -916,7 +923,7 @@ impl PageModel for HairPage {
         let pose = held.pose;
         let back = pose.inverse();
         let ray = (back.transform_point3(look.ray.0), back.transform_vector3(look.ray.1));
-        let over = if let Some(over) = self.over_at(look) {
+        let over = if let Some(over) = self.over_at(look, held.tool) {
             over
         } else {
             let Some(place) = plane_meets(ray, held.last, held.ahead) else { return };
@@ -950,7 +957,7 @@ impl PageModel for HairPage {
             if key == Key::H {
                 return self.choose_tool(TOOLS.len());
             }
-            let keys = [Key::Number1, Key::Number2, Key::Number3];
+            let keys = [Key::Number1, Key::Number2, Key::Number3, Key::Number4];
             if let Some(index) = keys.iter().position(|&tool| tool == key) {
                 return self.choose_tool(index);
             }
