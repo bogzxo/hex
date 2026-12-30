@@ -1741,7 +1741,7 @@ impl EngineWorkspaceView {
         if self.editors.is_in_front() {
             return Some([true; 2]);
         }
-        self.document.as_ref().map(Document::steps)
+        self.document.as_ref().map(|document| self.steps_with_scatter(document))
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
@@ -2187,10 +2187,14 @@ impl EngineWorkspaceView {
         self.popup = None;
     }
 
-    /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
-    /// would turn all of it, nor under what lies in the land, such as a lake that was added before. A layer goes to the chosen ground itself, as it paints no other.
+    /// The plus button and entity menu add beside the selection in 2D. In 3D, utility entities stand alone and a layer goes to the ground it paints.
     fn create_beside(&mut self, kind: Option<&str>) {
-        if kind == Some(document::SCATTER) && self.is_3d() {
+        if !self.is_3d() {
+            let parent = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent);
+            self.create(parent, kind, Vec2::ZERO, None);
+            return;
+        }
+        if kind == Some(document::SCATTER) {
             return self.begin_scatter();
         }
         if kind.is_some_and(|kind| self.create_blocks(kind)) {

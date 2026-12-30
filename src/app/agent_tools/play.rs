@@ -359,13 +359,17 @@ impl Desk {
         }
     }
 
-    /// The scene of a call: the one it names, or that the game starts with, or that the person has open.
+    /// The scene of a call: the one it names, then the open scene, then the game's entry scene.
     fn scene_to_play(&self, name: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
-        if name.is_none_or(|name| name.trim().is_empty())
-            && let Ok(root) = self.hidl_game(None)
-            && let Some(entry) = crate::engine::publish::entry_scene(&root).map(|entry| root.join(entry)).filter(|entry| entry.is_file())
-        {
-            return Ok((root, horizon_agent::place::real(&entry).unwrap_or(entry)));
+        if name.is_none_or(|name| name.trim().is_empty()) {
+            if let Some(path) = self.open_scene().ok().flatten().filter(|path| path.to_string_lossy().to_ascii_lowercase().ends_with(".scene.hor")) {
+                return Ok((self.hidl_game(Some(&path))?, path));
+            }
+            if let Ok(root) = self.hidl_game(None)
+                && let Some(entry) = crate::engine::publish::entry_scene(&root).map(|entry| root.join(entry)).filter(|entry| entry.is_file())
+            {
+                return Ok((root, horizon_agent::place::real(&entry).unwrap_or(entry)));
+            }
         }
         let path = self.scene_path(name)?;
         Ok((self.hidl_game(Some(&path))?, path))
@@ -984,6 +988,36 @@ fn tree(entities: &Value, below: Option<&str>, find: Option<&str>, depth: usize,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_scene_takes_precedence_over_the_entry_scene() {
+        use super::super::host::Host;
+        use crate::app::{HexApp, LaunchOptions};
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("project.hor"), "project {\n    entry_scene: \"Entry.scene.hor\",\n}\n").unwrap();
+        let entry = root.join("Entry.scene.hor");
+        let open = root.join("Second.Scene.hor");
+        std::fs::write(&entry, "scene 2d\n").unwrap();
+        std::fs::write(&open, "scene 2d\n").unwrap();
+
+        let mut hex = HexApp::new(LaunchOptions { no_ai: true, ..Default::default() });
+        hex.test_data_dir = Some(root.join("data"));
+        hex.build_ui();
+        hex.open_file_at(open.clone(), None, None);
+
+        let (host, jobs) = Host::new();
+        host.is_open(vec![root.to_path_buf()], true, &Default::default(), Default::default());
+        let desk = Desk { host, chat: None };
+        let resolved = std::thread::spawn(move || {
+            [desk.scene_to_play(None), desk.scene_to_play(Some("Entry.scene.hor"))].map(|result| result.unwrap().1)
+        });
+        for job in jobs {
+            job(&mut hex);
+        }
+        assert_eq!(resolved.join().unwrap(), [open, entry].map(|path| horizon_agent::place::real(&path).unwrap()));
+    }
 
     fn known(lines: &[(u64, bool, &str)]) -> Known {
         let mut known = Known::default();

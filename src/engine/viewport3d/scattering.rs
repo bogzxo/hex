@@ -658,6 +658,21 @@ impl EngineWorkspaceView {
     }
 
     /// Pending placements have their own Undo and Redo until they become authored steps.
+    pub(in super::super) fn steps_with_scatter(&self, document: &Document) -> [bool; 2] {
+        let [undo, redo] = document.steps();
+        let view = self.view3d.borrow();
+        let Some(view) = view.as_ref() else { return [undo, redo] };
+        let Some(open) = view.scattering.as_ref().filter(|open| open.seen == document.revision()) else { return [undo, redo] };
+        let busy = open.draws.is_some() || open.is_due || open.before.is_some();
+        let waiting = !open.steps.is_empty();
+        let can_undo = open.draws.is_none() && (waiting || open.is_due && open.before.is_none());
+        let undone = view.undone_scatter.as_ref().is_some_and(|undone| {
+            undone.revision == document.revision() && undone.of == open.of && !undone.recipes.is_empty()
+        });
+        [undo || can_undo, !busy && (undone || !waiting && redo)]
+    }
+
+    /// Moves through deferred Scatter steps before the document's history takes over.
     pub(in super::super) fn scatter_history(&mut self, redo: bool) -> bool {
         self.follow_scatter();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut().as_mut()) else { return false };
@@ -1288,16 +1303,20 @@ mod tests {
             let all = open(&shown, |open| open.recipe.area.clone());
             assert_eq!(open(&shown, |open| open.steps.len()), count);
             assert_eq!(shown.source(), model, "placement has not run yet");
+            assert!(shown.view().steps().unwrap()[0]);
+            assert!(!shown.view().steps().unwrap()[1]);
 
             shown.view_mut().history(true);
             assert_eq!(open(&shown, |open| open.steps.len()), count, "Redo alone leaves waiting strokes in place");
             shown.view_mut().history(false);
             assert_eq!(open(&shown, |open| open.steps.len()), count - 1);
+            assert!(shown.view().steps().unwrap()[1], "Redo is enabled in the menu while the stroke waits");
             if count == 1 {
                 shown.frame();
                 assert_eq!(shown.source(), model);
             }
             shown.view_mut().history(true);
+            assert!(!shown.view().steps().unwrap()[1]);
             assert_eq!(open(&shown, |open| open.recipe.area.clone()), all);
             assert_eq!(open(&shown, |open| open.steps.len()), count);
 

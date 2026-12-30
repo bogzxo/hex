@@ -258,6 +258,19 @@ mod tests {
     }
 
     #[test]
+    fn successive_2d_creations_are_siblings() {
+        let mut shown = Shown::new("scene 2d\n");
+        for kind in ["Camera2D", "Sprite2D", "Camera2D"] {
+            assert!(shown.view_mut().context_action(&format!("{CREATE}{kind}")));
+        }
+        let view = shown.view();
+        let document = view.document.as_ref().unwrap();
+        assert_eq!(document.entities.len(), 3);
+        assert!(document.entities.iter().all(|entity| entity.parent.is_none()), "{}", document.source);
+        assert_eq!(view.selected(), Some(2));
+    }
+
+    #[test]
     fn every_create_entry_selects_what_it_adds() {
         for source in ["scene 3d\nentity Existing {}\n", "scene 2d\nentity Existing {}\n"] {
             let first = Shown::new(source);
