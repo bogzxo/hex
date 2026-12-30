@@ -315,7 +315,7 @@ struct Reads<'a> {
     owner: Option<String>,
     /// A name whose text still goes on.
     described: Option<Entry>,
-    /// Groups whose fields are in the section of another one, and the link to that.
+    /// Groups and lists whose fields are in another section, and the link to that section.
     alike: Vec<(Entry, String)>,
     cells: Option<Cells>,
     section: Section,
@@ -469,14 +469,19 @@ impl<'a> Reads<'a> {
         }
     }
 
-    /// Gives each group the fields of the one that it shares a section with.
+    /// Gives groups and lists the fields of the sections that describe their contents.
     fn fill_alike(&mut self) {
-        for (group, link) in std::mem::take(&mut self.alike) {
-            let is_shared = |entry: &&Entry| entry.owner.as_deref().is_some_and(|owner| link_to(owner) == link) && entry.worlds == group.worlds;
+        for (alias, link) in std::mem::take(&mut self.alike) {
+            let is_shared = |entry: &&Entry| entry.owner.as_deref().is_some_and(|owner| link_to(owner) == link)
+                && (alias.worlds.is_empty() || entry.worlds.is_empty() || entry.worlds.iter().any(|world| alias.worlds.contains(world)));
             let fields: Vec<_> = self.all.entries.iter().filter(is_shared).cloned().collect();
-            let name = group.name.clone();
-            self.all.add(group);
-            for field in fields {
+            let (name, worlds, group) = (alias.name.clone(), alias.worlds.clone(), alias.group.clone());
+            self.all.add(alias);
+            for mut field in fields {
+                if !worlds.is_empty() {
+                    field.worlds.clone_from(&worlds);
+                }
+                field.group.clone_from(&group);
                 self.all.add(Entry { name: format!("{name}.{}", field.last()), owner: Some(name.clone()), ..field });
             }
         }
@@ -529,6 +534,11 @@ impl<'a> Reads<'a> {
                 group: self.group.clone(),
                 owner: self.owner.clone(),
             };
+            if self.path == ENGINE && self.chapter == COMPONENTS && entry.owner.is_some()
+                && let Some(item) = ty.strip_prefix("list<").and_then(|item| item.strip_suffix('>'))
+            {
+                self.alike.push((entry.clone(), link_to(item)));
+            }
             self.all.add(entry);
         }
     }
