@@ -24,12 +24,13 @@ const SILENCE: Duration = Duration::from_secs(if cfg!(feature = "testing") { 10 
 
 /// The address of the list, in the newest release. A release may come without one, and then there is no update. The downloads themselves have
 /// the address of their own release in the list, so a version that isn't the newest any more can still add modules and be repaired.
+/// On macOS and Linux `hexrs-<system>.json` is taken by the small file in which a Hex without an installer looks for its update.
 pub const LIST_ADDRESS: &str = if cfg!(windows) {
     "https://github.com/bogzxo/hex/releases/latest/download/hexrs-windows-x64.json"
 } else if cfg!(target_os = "macos") {
-    "https://github.com/bogzxo/hex/releases/latest/download/hexrs-macos-arm64.json"
+    "https://github.com/bogzxo/hex/releases/latest/download/hexrs-files-macos-arm64.json"
 } else {
-    "https://github.com/bogzxo/hex/releases/latest/download/hexrs-linux-x64.json"
+    "https://github.com/bogzxo/hex/releases/latest/download/hexrs-files-linux-x64.json"
 };
 
 /// What somebody who waits sees and can say.
@@ -390,7 +391,7 @@ mod tests {
     #[test]
     fn the_usual_address_is_safe_and_for_this_system() {
         assert!(LIST_ADDRESS.starts_with("https://github.com/"));
-        assert_eq!(last(LIST_ADDRESS), format!("hexrs-{}.json", crate::list::PLATFORM));
+        assert_eq!(last(LIST_ADDRESS), format!("hexrs-{}{}.json", if cfg!(windows) { "" } else { "files-" }, crate::list::PLATFORM));
         // An earlier Hex takes what begins like this for its own update.
         assert!(!last(LIST_ADDRESS).starts_with("hex-"));
     }

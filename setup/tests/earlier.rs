@@ -239,7 +239,7 @@ fn a_hex_from_an_archive_is_replaced_in_its_own_folder() {
     person.setup("--finish").well();
     person.archive_is_gone(&person.root);
     assert!(person.state().earlier.is_empty());
-    person.is_exactly(&world, "5.2.0", "5.2.0", &MODULES);
+    person.is_exactly(&world, "5.2.0", "5.2.0", &["hexrs", "hidl", "engine"]);
     // And from then on it is a Hex like any other.
     world.release("5.2.1");
     person.setup("--update").well();

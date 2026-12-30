@@ -166,6 +166,7 @@ impl World {
             (module, paths.iter().map(|path| item(&path.replace(".exe", EXE))).collect())
         };
         let recipe = Recipe {
+            platform: hexrs_setup::list::PLATFORM.into(),
             serial,
             version: name(version),
             date: "2027-01-03".into(),

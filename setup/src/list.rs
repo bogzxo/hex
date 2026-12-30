@@ -201,19 +201,19 @@ impl List {
     /// Whether an installer would take this list, and why not.
     #[cfg(feature = "make")]
     pub(crate) fn is_sound(&self) -> std::result::Result<(), String> {
-        self.check()
+        self.check(&self.platform)
     }
 
     /// What everything else relies on. A signature says who made the list, not that it makes sense.
-    fn check(&self) -> std::result::Result<(), String> {
+    fn check(&self, platform: &str) -> std::result::Result<(), String> {
         if self.format != 1 {
             return Err(format!("it has the format {} and is for a later installer", self.format));
         }
         if self.program != "hexrs" {
             return Err("it is for another program".into());
         }
-        if self.platform != PLATFORM {
-            return Err(format!("it is for {} and this is {PLATFORM}", self.platform));
+        if self.platform != platform {
+            return Err(format!("it is for {} and this is {platform}", self.platform));
         }
         if self.version.as_str().contains('/') {
             return Err("its version is a path".into());
@@ -295,7 +295,11 @@ fn good_address(address: &str) -> bool {
 /// Whose signature counts, by the number of the list. A change of the keys takes nothing away from the lists before it, which are needed for
 /// going back and repairing.
 #[derive(Clone)]
-pub struct Trust(Vec<Era>);
+pub struct Trust {
+    eras: Vec<Era>,
+    /// A list for another system isn't taken.
+    platform: String,
+}
 
 /// From this list on until the next change these keys count.
 #[derive(Clone)]
@@ -316,15 +320,26 @@ impl Trust {
         Self::of(&KEYS)?.and(CHANGES)
     }
 
+    fn with(eras: Vec<Era>) -> Self {
+        Self { eras, platform: PLATFORM.into() }
+    }
+
+    /// The same keys for the lists of another system, for making a release.
+    #[cfg(feature = "make")]
+    #[must_use]
+    pub fn on(&self, platform: &str) -> Self {
+        Self { platform: platform.into(), ..self.clone() }
+    }
+
     fn of(keys: &[&str]) -> Result<Self> {
         let keys: Vec<_> = keys.iter().filter(|key| !key.is_empty()).filter_map(|key| PublicKey::from_base64(key).ok()).collect();
-        if keys.is_empty() { Err(Fault::NoKey) } else { Ok(Self(vec![Era { from: 0, keys }])) }
+        if keys.is_empty() { Err(Fault::NoKey) } else { Ok(Self::with(vec![Era { from: 0, keys }])) }
     }
 
     /// The key that a test has just made.
     #[cfg(feature = "testing")]
     pub fn of_the_test(key: &str) -> Self {
-        Self::of(&[key]).unwrap_or(Self(Vec::new()))
+        Self::of(&[key]).unwrap_or(Self::with(Vec::new()))
     }
 
     /// Takes these changes of the keys too. Each is signed with a key that counted before it. What is known already isn't replaced.
@@ -336,15 +351,15 @@ impl Trust {
             let words: Vec<_> = line.split(' ').collect();
             let [_, number, from, keys @ ..] = &words[..] else { return Err(Fault::NotSigned) };
             let (Ok(number), Ok(from)) = (number.parse::<usize>(), from.parse::<u64>()) else { return Err(Fault::NotSigned) };
-            if number < trust.0.len() {
+            if number < trust.eras.len() {
                 continue;
             }
             let keys = keys.iter().map(|key| PublicKey::from_base64(key)).collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Fault::NotSigned)?;
             let signature = Signature::decode(signature).map_err(|_| Fault::NotSigned)?;
-            if number != trust.0.len() || keys.is_empty() || !trust.0.last().is_some_and(|era| era.from < from && era.signed(line.as_bytes(), &signature)) {
+            if number != trust.eras.len() || keys.is_empty() || !trust.eras.last().is_some_and(|era| era.from < from && era.signed(line.as_bytes(), &signature)) {
                 return Err(Fault::NotSigned);
             }
-            trust.0.push(Era { from, keys });
+            trust.eras.push(Era { from, keys });
         }
         Ok(trust)
     }
@@ -353,7 +368,7 @@ impl Trust {
     #[cfg(feature = "make")]
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn next_change(&self) -> usize {
-        self.0.len()
+        self.eras.len()
     }
 
     /// Reads a list if one of the keys has signed exactly these bytes. Nothing in them is looked at before.
@@ -361,16 +376,16 @@ impl Trust {
         let text = std::str::from_utf8(&signature).map_err(|_| Fault::NotSigned)?;
         let trust = self.and(text)?;
         let read = Signature::decode(parts(text).0).map_err(|_| Fault::NotSigned)?;
-        let signers: Vec<_> = trust.0.iter().map(|era| era.signed(&bytes, &read)).collect();
+        let signers: Vec<_> = trust.eras.iter().map(|era| era.signed(&bytes, &read)).collect();
         if !signers.contains(&true) {
             return Err(Fault::NotSigned);
         }
         let list: List = serde_json::from_slice(&bytes).map_err(|error| Fault::BadList(error.to_string()))?;
         // An old key counts only for the lists of its own time.
-        if !trust.0.iter().rposition(|era| era.from <= list.serial).is_some_and(|era| signers[era]) {
+        if !trust.eras.iter().rposition(|era| era.from <= list.serial).is_some_and(|era| signers[era]) {
             return Err(Fault::NotSigned);
         }
-        list.check().map_err(Fault::BadList)?;
+        list.check(&trust.platform).map_err(Fault::BadList)?;
         Ok(Signed { list, bytes, signature })
     }
 }
@@ -453,7 +468,7 @@ mod tests {
 
     #[test]
     fn a_list_that_makes_no_sense_is_refused_although_it_may_be_signed() {
-        list().check().unwrap();
+        list().check(PLATFORM).unwrap();
         type Bad = (&'static str, fn(&mut List));
         let bad: [Bad; 20] = [
             ("later format", |list| list.format = 2),
@@ -480,7 +495,7 @@ mod tests {
         for (what, spoil) in bad {
             let mut list = list();
             spoil(&mut list);
-            assert!(list.check().is_err(), "{what} went through");
+            assert!(list.check(PLATFORM).is_err(), "{what} went through");
         }
     }
 
@@ -553,7 +568,7 @@ mod tests {
         assert!(matches!(Trust::of(&["", "no key"]), Err(Fault::NoKey)));
         // Either no key is built in yet, or both are and everything that changed them since is signed.
         match Trust::ours() {
-            Ok(trust) => assert_eq!(trust.0[0].keys.len(), KEYS.len()),
+            Ok(trust) => assert_eq!(trust.eras[0].keys.len(), KEYS.len()),
             Err(fault) => assert!(matches!(fault, Fault::NoKey) && KEYS == ["", ""] && CHANGES.is_empty()),
         }
     }

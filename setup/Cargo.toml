@@ -33,7 +33,7 @@ required-features = ["testing"]
 
 [features]
 # Packs a release. The program that installs one has no use for it.
-make = ["dep:zip", "dep:aho-corasick", "dep:getrandom", "dep:minisign", "dep:rpassword", "dep:scrypt", "windows/Win32_Security_Cryptography"]
+make = ["dep:zip", "dep:aho-corasick", "dep:flate2", "dep:tar", "dep:getrandom", "dep:minisign", "dep:rpassword", "dep:scrypt", "windows/Win32_Security_Cryptography"]
 # Keys of a test, a stand-in for Windows and ways to stop in the middle. Doesn't compile without debug assertions, so that it never
 # gets into a release.
 testing = ["make"]
@@ -41,6 +41,7 @@ testing = ["make"]
 [dependencies]
 # Only for making a release, its keys and its signature.
 aho-corasick = { version = "1.1", optional = true }
+flate2 = { version = "1.1", optional = true }
 fs4 = "1.1.1"
 getrandom = { version = "0.4", optional = true }
 minisign = { version = "0.11.0", optional = true }
@@ -50,6 +51,7 @@ scrypt = { version = "0.12", default-features = false, optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
+tar = { version = "0.4", default-features = false, optional = true }
 # The certificates of the operating system count, also those of a company, and so does the proxy that is set in Windows.
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier", "win-system-proxy"] }
 # Only for the package that Hex up to 4.0.9 takes for its update. Nothing in it can be made smaller, so nothing for that is needed.

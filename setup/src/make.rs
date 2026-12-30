@@ -9,7 +9,7 @@ use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zstd::stream::write::Encoder;
 
-use crate::list::{Entry, List, Module, Notes, PLATFORM, Pack};
+use crate::list::{Entry, List, Module, Notes, Pack};
 use crate::earlier;
 use crate::names::{Digest, Name};
 use crate::source::Source;
@@ -19,6 +19,8 @@ const SMALL: u64 = 256 * 1024;
 
 /// What goes into a release.
 pub struct Recipe {
+    /// The system, see [`PLATFORM`](crate::list::PLATFORM).
+    pub platform: String,
     /// Higher than that of every list before.
     pub serial: u64,
     /// The version.
@@ -85,7 +87,7 @@ pub fn make(recipe: Recipe, older: &[(List, PathBuf)], to: &Path) -> io::Result<
     Ok(List {
         format: 1,
         program: "hexrs".into(),
-        platform: PLATFORM.into(),
+        platform: recipe.platform,
         serial: recipe.serial,
         version: recipe.version,
         date: recipe.date,
@@ -200,12 +202,13 @@ fn pack(places: &HashMap<Digest, PathBuf>, files: Vec<Digest>, from: Option<(Dig
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::list::PLATFORM;
 
     fn release(serial: u64, files: &Path, to: &Path, older: &[(List, PathBuf)]) -> List {
         let module = Module { id: "hexrs".into(), name: String::new(), about: String::new(), needs: vec![], always: true, restart: false, files: vec![] };
         let item = |name: &str| Item { name: Name::new(name).unwrap(), from: files.join(name), top: false, run: false };
         let modules = vec![(module, vec![item("same.dat"), item("small.dat"), item("large.dat")])];
-        make(Recipe { serial, version: Name::new(format!("5.0.{serial}")).unwrap(), date: String::new(), notes: vec![], starts: BTreeMap::new(), modules, level: 1 }, older, to).unwrap()
+        make(Recipe { platform: PLATFORM.into(), serial, version: Name::new(format!("5.0.{serial}")).unwrap(), date: String::new(), notes: vec![], starts: BTreeMap::new(), modules, level: 1 }, older, to).unwrap()
     }
 
     #[test]
@@ -246,7 +249,7 @@ mod tests {
             let path = folder.path().join(bad);
             fs::write(&path, "").unwrap();
             assert!(may_be_published(folder.path()).is_err(), "{bad} went through");
-            let recipe = Recipe { serial: 1, version: Name::new("5.0.0").unwrap(), date: String::new(), notes: vec![], starts: BTreeMap::new(), modules: vec![], level: 1 };
+            let recipe = Recipe { platform: PLATFORM.into(), serial: 1, version: Name::new("5.0.0").unwrap(), date: String::new(), notes: vec![], starts: BTreeMap::new(), modules: vec![], level: 1 };
             assert!(make(recipe, &[], folder.path()).is_err(), "{bad} was packed");
             fs::remove_file(path).unwrap();
         }

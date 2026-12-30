@@ -3,23 +3,46 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::list::{LIST, List, Module, Notes, Signed, Trust};
+use crate::list::{LIST, List, Module, Notes, PLATFORM, Signed, Trust};
 use crate::make::{Item, Recipe, make, may_be_the_latest, package, tag};
 use crate::names::{Digest, Name};
+use crate::overview::load_of;
 use crate::source::{Source, bundle, last};
+
 
 /// The folder with the releases. Each has its downloads below its tag.
 pub const RELEASES: &str = "https://github.com/bogzxo/hex/releases/download";
 
-/// The name of the list as it is published. Its signature has `.minisig` behind the name.
-pub fn published() -> &'static str {
-    last(crate::source::LIST_ADDRESS)
+/// The systems that a release is made for. All of them are packed and signed on one computer.
+pub const PLATFORMS: [&str; 3] = [WINDOWS, MACOS, LINUX];
+const WINDOWS: &str = "windows-x64";
+const MACOS: &str = "macos-arm64";
+const LINUX: &str = "linux-x64";
+
+/// The name of the list for a system as it is published. Its signature has `.minisig` behind the name.
+pub fn published(platform: &str) -> String {
+    if platform == WINDOWS { format!("hexrs-{platform}.json") } else { format!("hexrs-files-{platform}.json") }
 }
+
+/// The name of the small file in which a Hex without an installer looks for its update, see `updates/own.rs` of Hex.
+pub fn version_file(platform: &str) -> String {
+    format!("hexrs-{platform}.json")
+}
+
+/// The list in a folder that is published. There is only one in each.
+pub(crate) fn list_in(to: &Path) -> io::Result<PathBuf> {
+    let mut there = PLATFORMS.iter().map(|platform| to.join(published(platform))).filter(|path| path.is_file());
+    match (there.next(), there.next()) {
+        (Some(path), None) => Ok(path),
+        _ => refused(format!("{} needs exactly one list", to.display())),
+    }
+}
+
 /// For so many versions before only what changed is packed too.
 const PATCHES: usize = 2;
 
@@ -55,10 +78,45 @@ struct Wanted {
     to: Option<Name>,
     #[serde(default)]
     top: bool,
+    /// Only for these systems, or for all if it isn't there.
+    #[serde(default)]
+    on: Vec<String>,
+}
+
+impl Plan {
+    /// What it says for one system. Programs have the names that they have on Windows, and elsewhere no `.exe`.
+    fn on(mut self, platform: &str) -> io::Result<Self> {
+        let system = match platform {
+            WINDOWS => "Windows",
+            MACOS => "macOS",
+            _ => "Linux",
+        };
+        let name = |name: &mut Name| -> io::Result<()> {
+            if let Some(short) = name.as_str().strip_suffix(".exe").filter(|_| platform != WINDOWS) {
+                *name = Name::new(short).or_else(refused)?;
+            }
+            Ok(())
+        };
+        self.starts.values_mut().try_for_each(name)?;
+        for part in &mut self.modules {
+            part.about = part.about.replace("{system}", system);
+            if let Some(unknown) = part.files.iter().flat_map(|wanted| &wanted.on).find(|on| !PLATFORMS.contains(&on.as_str())) {
+                return refused(format!("{unknown} isn't a system that a release is made for"));
+            }
+            part.files.retain(|wanted| wanted.on.is_empty() || wanted.on.iter().any(|on| on == platform));
+            for wanted in &mut part.files {
+                name(&mut wanted.from)?;
+                wanted.to.iter_mut().try_for_each(name)?;
+            }
+        }
+        Ok(self)
+    }
 }
 
 /// What `hexrs-pack list` is told.
 pub struct Order {
+    /// The system, one of [`PLATFORMS`].
+    pub platform: String,
     /// `packaging/modules.json`.
     pub plan: PathBuf,
     /// `CHANGELOG.md`.
@@ -90,6 +148,9 @@ fn at<T>(path: &Path, result: io::Result<T>) -> io::Result<T> {
 
 /// Packs everything and writes the list without its signature.
 pub fn list(order: &Order) -> io::Result<List> {
+    if !PLATFORMS.contains(&order.platform.as_str()) {
+        return refused(format!("{} isn't one of {}", order.platform, PLATFORMS.join(", ")));
+    }
     if tag(&order.version).is_none() {
         return refused(format!("{} isn't three plain numbers", order.version));
     }
@@ -105,14 +166,18 @@ pub fn list(order: &Order) -> io::Result<List> {
     }
     let mut older = older(&order.kept)?;
     let serial = older.first().map_or(1, |(list, _)| list.serial + 1);
+    if let Some((other, _)) = older.iter().find(|(list, _)| list.platform != order.platform) {
+        return refused(format!("{} has versions for {}", order.kept.display(), other.platform));
+    }
     older.truncate(PATCHES);
     let plan: Plan = serde_json::from_str(&at(&order.plan, fs::read_to_string(&order.plan))?)?;
+    let plan = plan.on(&order.platform)?;
     let mut modules = Vec::new();
     let mut taken = HashSet::new();
     for part in plan.modules {
         let mut items = Vec::new();
         for wanted in &part.files {
-            for item in find(wanted, &order.files)? {
+            for item in find(wanted, &order.files, order.platform == WINDOWS)? {
                 if !taken.insert((item.top, item.name.key())) {
                     return refused(format!("{} is in the release twice", item.name));
                 }
@@ -122,12 +187,12 @@ pub fn list(order: &Order) -> io::Result<List> {
         let Part { id, name, about, needs, always, restart, .. } = part;
         modules.push((Module { id, name, about, needs, always, restart, files: vec![] }, items));
     }
-    if cfg!(windows) {
+    if order.platform == WINDOWS {
         has_compiler(&modules)?;
     }
     let notes = notes(&at(&order.changes, fs::read_to_string(&order.changes))?, order.version.as_str())?;
     let files: Vec<_> = modules.iter().flat_map(|(_, items)| items).map(|item| (item.name.clone(), item.top, item.from.clone())).collect();
-    let recipe = Recipe { serial, version: order.version.clone(), date: order.date.clone(), notes, starts: plan.starts, modules, level: order.level };
+    let recipe = Recipe { platform: order.platform.clone(), serial, version: order.version.clone(), date: order.date.clone(), notes, starts: plan.starts, modules, level: order.level };
     let mut list = make(recipe, &older, &order.to)?;
     if let Some(address) = &order.address {
         list.packs.iter_mut().for_each(|pack| pack.address = format!("{}/{}", address.trim_end_matches('/'), pack.address));
@@ -145,7 +210,7 @@ pub fn list(order: &Order) -> io::Result<List> {
         at(&place, fs::copy(from, &place))?;
     }
     fs::write(kept.join(LIST), &bytes)?;
-    fs::write(order.to.join(published()), bytes)?;
+    fs::write(order.to.join(published(&order.platform)), bytes)?;
     Ok(list)
 }
 
@@ -215,14 +280,17 @@ fn older(kept: &Path) -> io::Result<Vec<(List, PathBuf)>> {
 }
 
 /// The file, or every file of the folder, in the first of these folders that has it.
-fn find(wanted: &Wanted, folders: &[PathBuf]) -> io::Result<Vec<Item>> {
+fn find(wanted: &Wanted, folders: &[PathBuf], is_windows: bool) -> io::Result<Vec<Item>> {
     let Some(from) = folders.iter().map(|folder| wanted.from.under(folder)).find(|path| path.exists()) else {
         return refused(format!("{} is in none of the folders", wanted.from));
     };
     let to = wanted.to.as_ref().unwrap_or(&wanted.from);
-    let item = |name: Name, from: PathBuf| Item { run: name.key().ends_with(".exe"), name, from, top: wanted.top };
+    let item = |name: Name, from: PathBuf| -> io::Result<Item> {
+        let run = if is_windows { name.key().ends_with(".exe") } else { is_program(&from)? };
+        Ok(Item { run, name, from, top: wanted.top })
+    };
     if from.is_file() {
-        return Ok(vec![item(to.clone(), from)]);
+        return Ok(vec![item(to.clone(), from)?]);
     }
     let (mut items, mut open) = (Vec::new(), vec![(to.to_string(), from.clone())]);
     while let Some((name, folder)) = open.pop() {
@@ -236,7 +304,7 @@ fn find(wanted: &Wanted, folders: &[PathBuf]) -> io::Result<Vec<Item>> {
             if kind.is_dir() {
                 open.push((name, entry.path()));
             } else if kind.is_file() {
-                items.push(item(Name::new(name).or_else(refused)?, entry.path()));
+                items.push(item(Name::new(name).or_else(refused)?, entry.path())?);
             } else {
                 return refused(format!("{} is a link", entry.path().display()));
             }
@@ -248,6 +316,13 @@ fn find(wanted: &Wanted, folders: &[PathBuf]) -> io::Result<Vec<Item>> {
     // The same release is the same list, whatever order the disk has.
     items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(items)
+}
+
+/// Whether macOS or Linux can run this file, by how it begins. This computer may be another one, where the file has lost its rights.
+fn is_program(path: &Path) -> io::Result<bool> {
+    let mut start = Vec::new();
+    at(path, fs::File::open(path).and_then(|file| file.take(4).read_to_end(&mut start)))?;
+    Ok(start.starts_with(b"#!") || start == *b"\x7fELF" || start == [0xcf, 0xfa, 0xed, 0xfe])
 }
 
 fn is_day(text: &str) -> bool {
@@ -289,41 +364,88 @@ fn is_for_the_public(installer: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The small file with the version for a Hex without an installer. It names our installer, which that Hex can load and open.
+#[derive(Serialize)]
+struct Version<'a> {
+    program: &'a str,
+    platform: &'a str,
+    version: &'a Name,
+    installer: Loads,
+}
+
+#[derive(Serialize)]
+struct Loads {
+    name: String,
+    size: u64,
+    sha256: Digest,
+    /// What it loads for a whole Hex.
+    load: u64,
+}
+
 /// Checks the signature and every download and makes what somebody loads by hand: the installer, the one for installing without a network,
-/// and the package for an earlier Hex. Everything in the folder can be published then.
-pub fn finish(to: &Path, installer: &Path, starter: &Path, trust: &Trust) -> io::Result<Signed> {
-    let path = to.join(published());
-    let signed = Source::Folder(path).list(trust).or_else(|fault| refused(fault.to_string()))?;
-    let version = &signed.list().version;
-    for pack in &signed.list().packs {
+/// and on Windows the package for an earlier Hex. Everything in the folder can be published then. On macOS and Linux the file with the version
+/// still has to be signed. The image for a Mac is made on a Mac, see `packaging/macos.sh`.
+pub fn finish(to: &Path, installer: &Path, starter: Option<&Path>, trust: &Trust) -> io::Result<Signed> {
+    let path = list_in(to)?;
+    let platform = PLATFORMS.into_iter().find(|platform| path.ends_with(published(platform))).unwrap_or(PLATFORM);
+    let signed = Source::Folder(path).list(&trust.on(platform)).or_else(|fault| refused(fault.to_string()))?;
+    let list = signed.list();
+    let version = &list.version;
+    for pack in &list.packs {
         let path = to.join(last(&pack.address));
         if Digest::of(&at(&path, fs::read(&path))?) != pack.sha256 {
             return refused(format!("{} isn't what was packed", path.display()));
         }
     }
     // The installer that is loaded is the one that is installed, or it would replace itself at once.
-    let program = signed.list().starts.get("HexRS-Setup").and_then(|name| signed.list().modules.iter().flat_map(|module| &module.files).find(|entry| !entry.top && entry.name == *name));
-    if program.is_none_or(|entry| fs::read(installer).map(|bytes| Digest::of(&bytes)).ok() != Some(entry.sha256)) {
+    let program = list.starts.get("HexRS-Setup").and_then(|name| list.modules.iter().flat_map(|module| &module.files).find(|entry| !entry.top && entry.name == *name));
+    let Some(program) = program.filter(|entry| fs::read(installer).is_ok_and(|bytes| Digest::of(&bytes) == entry.sha256)) else {
         return refused(format!("{} isn't the installer of {version}", installer.display()));
-    }
-    if is_public(signed.list()) {
+    };
+    if is_public(list) {
         is_for_the_public(installer)?;
         let read = std::str::from_utf8(signed.signature()).ok().and_then(|text| minisign_verify::Signature::decode(text).ok());
-        if read.is_none_or(|read| read.trusted_comment() != comment(signed.list())) {
+        if read.is_none_or(|read| read.trusted_comment() != comment(list)) {
             return refused("the list wasn't signed for a release, see packaging/RELEASE.md");
         }
     }
-    let ending = if cfg!(windows) { ".exe" } else { "" };
-    let offline = to.join(format!("HexRS-{version}-offline{ending}"));
+    let name = if platform == WINDOWS { "HexRS-Setup.exe".into() } else { format!("HexRS-Setup-{platform}") };
+    fs::copy(installer, to.join(&name))?;
+    if platform == WINDOWS {
+        let offline = offline(&signed, installer, to, &format!("HexRS-{version}-offline.exe"))?;
+        package(&offline, starter.map_or_else(|| refused("the starter is missing"), Ok)?, to)?;
+        may_be_the_latest(version, to)?;
+        return Ok(signed);
+    }
+    // Something behind the end of a program for macOS makes its signature invalid, and then it doesn't start.
+    if platform == LINUX {
+        offline(&signed, installer, to, &format!("HexRS-{version}-offline-{platform}"))?;
+        archive(installer, &to.join(format!("{name}.tar.gz")))?;
+    }
+    let all: Vec<_> = list.modules.iter().map(|module| module.id.clone()).collect();
+    let installer = Loads { name, size: program.size, sha256: program.sha256, load: load_of(list, &all) };
+    fs::write(to.join(version_file(platform)), serde_json::to_vec(&Version { program: "hexrs", platform, version, installer })?)?;
+    Ok(signed)
+}
+
+/// The installer with every download in it.
+fn offline(signed: &Signed, installer: &Path, to: &Path, name: &str) -> io::Result<PathBuf> {
+    let offline = to.join(name);
     let _ = fs::remove_file(&offline);
     fs::copy(installer, &offline)?;
-    bundle(&signed, to, &offline)?;
-    fs::copy(installer, to.join(format!("HexRS-Setup{ending}")))?;
-    if cfg!(windows) {
-        package(&offline, starter, to)?;
-        may_be_the_latest(version, to)?;
-    }
-    Ok(signed)
+    bundle(signed, to, &offline)?;
+    Ok(offline)
+}
+
+/// The installer in an archive that keeps its right to be run, which a download by a browser loses.
+fn archive(installer: &Path, to: &Path) -> io::Result<()> {
+    let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(fs::File::create(to)?, flate2::Compression::best()));
+    let mut about = tar::Header::new_gnu();
+    about.set_size(fs::metadata(installer)?.len());
+    about.set_mode(0o755);
+    about.set_cksum();
+    archive.append_data(&mut about, "HexRS-Setup", fs::File::open(installer)?)?;
+    archive.into_inner()?.finish()?.sync_all()
 }
 
 #[cfg(test)]
@@ -357,12 +479,62 @@ mod tests {
         fs::write(path, name).unwrap();
     }
 
-    /// An empty file for each that a build makes.
+    /// The files that are the same on every system.
+    const PLAIN: [&str; 10] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor"];
+
+    /// A small file for each that a build makes.
     fn build(folder: &Path) -> PathBuf {
         let build = folder.join("build");
-        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor"];
-        files.iter().for_each(|name| write(&build, name));
+        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil"];
+        files.iter().chain(&PLAIN).for_each(|name| write(&build, name));
         build
+    }
+
+    /// The same plan makes the lists for macOS and Linux, on any computer.
+    #[test]
+    fn a_release_is_packed_for_the_other_systems_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let place = |name: &str| folder.path().join(name);
+        fs::write(place("changes.md"), "## HexRS 5.2\n### New\n- One.\n").unwrap();
+        for (platform, start, app) in [(LINUX, &b"\x7fELF"[..], false), (MACOS, &[0xcf, 0xfa, 0xed, 0xfe], true)] {
+            let build = place(platform);
+            let program = |name: &str| {
+                write(&build, name);
+                fs::write(build.join(name), [start, name.as_bytes()].concat()).unwrap();
+            };
+            ["hex-ide", "hexrs-setup-window", "hexrs-start-window", "hexrs-start", "hidl", "horizon-app", "horizon-player"].map(program);
+            if app {
+                program("HexRS.app/Contents/MacOS/HexRS");
+                write(&build, "HexRS.app/Contents/Info.plist");
+            }
+            PLAIN.iter().for_each(|name| write(&build, name));
+            let order = |kept: &str, to: &str, platform: &str, version: &str| Order {
+                platform: platform.into(),
+                plan: Path::new(PACKAGING).join("modules.json"),
+                changes: place("changes.md"),
+                version: Name::new(version).unwrap(),
+                date: "2027-01-20".into(),
+                address: None,
+                files: vec![build.clone()],
+                kept: build.join("..").join(kept),
+                to: place(to),
+                level: 1,
+            };
+            let to = format!("{platform}-to");
+            let made = list(&order(&format!("{platform}-kept"), &to, platform, "5.2.0")).unwrap();
+            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 7));
+            assert!(place(&to).join(format!("hexrs-files-{platform}.json")).is_file());
+            let mut programs: Vec<_> = made.modules.iter().flat_map(|module| &module.files).filter(|entry| entry.run).map(|entry| entry.kept().to_string()).collect();
+            programs.sort();
+            let starter = if app { "top/HexRS.app/Contents/MacOS/HexRS" } else { "top/HexRS" };
+            let mut wanted = ["HexRS-Setup", "hex-ide", "hidl", "horizon-app", "horizon-player", starter, "top/HexRS-Setup", "top/bin/hex", "top/bin/hidl"];
+            wanted.sort_unstable();
+            assert_eq!(programs, wanted);
+            assert!(made.modules.iter().any(|module| module.about.ends_with(if app { "for macOS" } else { "for Linux" })));
+            let mixed = list(&order(&format!("{platform}-kept"), "mixed", if app { LINUX } else { MACOS }, "5.2.1"));
+            assert!(mixed.unwrap_err().to_string().contains("has versions for"));
+            assert!(list(&order("new", "new", "amiga", "5.2.0")).is_err());
+        }
     }
 
     /// What the repository says about the modules.
@@ -371,6 +543,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let build = build(folder.path());
         let order = |version: &str, to: &str| Order {
+            platform: WINDOWS.into(),
             plan: Path::new(PACKAGING).join("modules.json"),
             changes: folder.path().join("changes.md"),
             version: Name::new(version).unwrap(),
@@ -384,7 +557,7 @@ mod tests {
         fs::write(folder.path().join("changes.md"), "## HexRS 5.0.2\n### New\n- Three.\n## HexRS 5.0.1\n### New\n- Two.\n## HexRS 5.0\n### New\n- One.\n").unwrap();
         let first = list(&order("5.0.0", "a")).unwrap();
         assert_eq!((first.serial, first.modules.len()), (1, 7));
-        assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published()).is_file());
+        assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published(WINDOWS)).is_file());
         assert!(list(&order("5.0.0", "b")).unwrap_err().to_string().contains("there already"));
         assert!(list(&order("5.0.1", "a")).unwrap_err().to_string().contains("isn't empty"));
         assert!(list(&order("5.0", "b")).is_err());
@@ -459,6 +632,7 @@ mod tests {
         let public = crate::keys::make(&keys, &place("keys-of-a-test-copy"), true).unwrap();
         fs::write(place("changes.md"), "## HexRS 5.0\n### New\n- One.\n").unwrap();
         let order = |to: &str, address: Option<&str>| Order {
+            platform: WINDOWS.into(),
             plan: Path::new(PACKAGING).join("modules.json"),
             changes: place("changes.md"),
             version: Name::new("5.0.0").unwrap(),
@@ -473,9 +647,9 @@ mod tests {
         let (installer, starter) = (build.join("hexrs-setup-window.exe"), build.join("hexrs-start-window.exe"));
 
         list(&order("trial", None)).unwrap();
-        assert!(finish(&place("trial"), &installer, &starter, &trust).is_err(), "nobody signed it");
+        assert!(finish(&place("trial"), &installer, Some(&starter), &trust).is_err(), "nobody signed it");
         crate::keys::sign(&place("trial"), &place("kept-trial"), &keys, "main").unwrap();
-        finish(&place("trial"), &installer, &starter, &trust).unwrap();
+        finish(&place("trial"), &installer, Some(&starter), &trust).unwrap();
         for made in ["HexRS-Setup.exe", "HexRS-5.0.0-offline.exe"] {
             assert!(place("trial").join(made).is_file(), "{made}");
         }
@@ -484,8 +658,32 @@ mod tests {
         list(&order("public", Some("https://example.com/v5.0.0"))).unwrap();
         let refused = crate::keys::sign(&place("public"), &place("kept-public"), &keys, "main").unwrap_err().to_string();
         assert!(refused.contains("made for a test"), "{refused}");
-        fs::copy(place("trial").join(published()).with_extension("json.minisig"), place("public").join(published()).with_extension("json.minisig")).unwrap();
-        assert!(finish(&place("public"), &installer, &starter, &trust).is_err());
+        fs::copy(place("trial").join(published(WINDOWS)).with_extension("json.minisig"), place("public").join(published(WINDOWS)).with_extension("json.minisig")).unwrap();
+        assert!(finish(&place("public"), &installer, Some(&starter), &trust).is_err());
+
+        // For Linux it is made on the same computer, with the file that a Hex without an installer reads.
+        let order_linux = Order { platform: LINUX.into(), files: vec![place("linux")], ..order("trial-linux", None) };
+        fs::create_dir_all(place("linux")).unwrap();
+        for name in ["hex-ide", "hexrs-setup-window", "hexrs-start-window", "hexrs-start", "hidl", "horizon-app", "horizon-player"] {
+            fs::write(place("linux").join(name), format!("\x7fELF {name}")).unwrap();
+        }
+        PLAIN.iter().for_each(|name| write(&place("linux"), name));
+        let made = list(&order_linux).unwrap();
+        crate::keys::sign(&order_linux.to, &order_linux.kept, &keys, "main").unwrap();
+        let installer_linux = place("linux").join("hexrs-setup-window");
+        assert!(finish(&order_linux.to, &installer, None, &trust).is_err(), "it is the installer for Windows");
+        finish(&order_linux.to, &installer_linux, None, &trust).unwrap();
+        for made in ["HexRS-Setup-linux-x64", "HexRS-Setup-linux-x64.tar.gz", "HexRS-5.0.0-offline-linux-x64"] {
+            assert!(order_linux.to.join(made).is_file(), "{made}");
+        }
+        assert!(!order_linux.to.join("Hex-win-x64.zip").exists());
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open(order_linux.to.join("HexRS-Setup-linux-x64.tar.gz")).unwrap()));
+        let inside: Vec<_> = archive.entries().unwrap().map(|entry| entry.map(|entry| (entry.path().unwrap().into_owned(), entry.header().mode().unwrap()))).collect::<Result<_, _>>().unwrap();
+        assert_eq!(inside, [(PathBuf::from("HexRS-Setup"), 0o755)]);
+        let said: serde_json::Value = serde_json::from_slice(&fs::read(order_linux.to.join("hexrs-linux-x64.json")).unwrap()).unwrap();
+        assert_eq!((&said["program"], &said["platform"], &said["version"]), (&"hexrs".into(), &LINUX.into(), &"5.0.0".into()));
+        assert_eq!((&said["installer"]["name"], &said["installer"]["size"]), (&"HexRS-Setup-linux-x64".into(), &fs::metadata(&installer_linux).unwrap().len().into()));
+        assert_eq!(said["installer"]["load"], made.packs.iter().map(|pack| pack.size).sum::<u64>());
 
         // A private key among the files stops it already while packing.
         fs::copy(keys.join("spare.key"), build.join("licences/notes.txt")).unwrap();

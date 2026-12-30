@@ -1,5 +1,5 @@
 {
-  "about": "What a release of Hex has in it, for hexrs-pack. A file or a folder is looked for in each folder that hexrs-pack is given with --files, and one that is missing stops it. 'to' is its place beside hex-ide.exe, and without it the place stays as it was. 'top' is a small starter in the folder that somebody chose.",
+  "about": "What a release of Hex has in it, for hexrs-pack. A file or a folder is looked for in each folder that hexrs-pack is given with --files, and one that is missing stops it. 'to' is its place beside hex-ide.exe, and without it the place stays as it was. 'top' is a small starter in the folder that somebody chose. 'on' has the systems that need the file, and without it all do. Programs have their names on Windows and are looked for without .exe for macOS and Linux. {system} becomes the name of the system.",
   "starts": {
     "HexRS": "hex-ide.exe",
     "HexRS-Setup": "HexRS-Setup.exe",
@@ -15,15 +15,16 @@
       "files": [
         { "from": "hex-ide.exe" },
         { "from": "hexrs-setup-window.exe", "to": "HexRS-Setup.exe" },
-        { "from": "dxcompiler.dll" },
-        { "from": "LICENSE.rtf" },
-        { "from": "ThirdPartyNotices.rtf" },
-        { "from": "shaders.dxil" },
+        { "from": "dxcompiler.dll", "on": ["windows-x64"] },
+        { "from": "LICENSE.rtf", "on": ["windows-x64"] },
+        { "from": "ThirdPartyNotices.rtf", "on": ["windows-x64"] },
+        { "from": "shaders.dxil", "on": ["windows-x64"] },
         { "from": "Assets/hex" },
         { "from": "licences" },
         { "from": "LICENSE" },
         { "from": "THIRD_PARTY.md" },
-        { "from": "hexrs-start-window.exe", "to": "HexRS.exe", "top": true },
+        { "from": "hexrs-start-window.exe", "to": "HexRS.exe", "top": true, "on": ["windows-x64", "linux-x64"] },
+        { "from": "HexRS.app", "top": true, "on": ["macos-arm64"] },
         { "from": "hexrs-start-window.exe", "to": "HexRS-Setup.exe", "top": true },
         { "from": "hexrs-start.exe", "to": "bin/hex.exe", "top": true }
       ]
@@ -42,7 +43,7 @@
     {
       "id": "engine",
       "name": "Engine",
-      "about": "Play mode and publishing for Windows",
+      "about": "Play mode and publishing for {system}",
       "needs": ["hidl"],
       "restart": true,
       "files": [
