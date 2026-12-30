@@ -535,6 +535,7 @@ enum Popup {
     /// What becomes of the changes of a file that is to be closed.
     Closing(PathBuf),
     Create,
+    Characters,
     Components,
     Options(Property, Vec<(String, String)>),
     Prefabs,
@@ -615,7 +616,7 @@ impl Popup {
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
             Self::Kinds => Some(Hit::PlaceMarks),
             Self::Scatter(offers, _) => Some(EngineWorkspaceView::opener(*offers)),
-            Self::Prefabs => None,
+            Self::Prefabs | Self::Characters => None,
         }
     }
 }
@@ -728,6 +729,9 @@ pub(crate) struct EngineWorkspaceView {
     space: bool,
     eject: bool,
     pub(crate) running: bool,
+    install_characters: bool,
+    woman_module: Option<PathBuf>,
+    woman_installed_for_menu: Cell<Option<bool>>,
     pub(crate) paused: bool,
     pub(crate) frame_ms: f32,
     /// What is wrong with the scripts that the running game was sent last, with a few words on what it runs now.
@@ -859,6 +863,9 @@ impl EngineWorkspaceView {
             space: false,
             eject: false,
             running: false,
+            install_characters: false,
+            woman_module: character::woman::folder(),
+            woman_installed_for_menu: Cell::new(None),
             paused: false,
             frame_ms: 0.0,
             refused: None,
@@ -1982,6 +1989,7 @@ impl EngineWorkspaceView {
                 // The headings say nothing over the few that are left.
                 best_first(self.all_to_add().filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
             }
+            Popup::Characters => Self::character_choices().into(),
             Popup::Components => {
                 let filter = self
                     .edit
@@ -2227,6 +2235,9 @@ impl EngineWorkspaceView {
 
     /// The plus button and entity menu add beside the selection in 2D. In 3D, utility entities stand alone and a layer goes to the ground it paints.
     fn create_beside(&mut self, kind: Option<&str>) {
+        if kind.is_some_and(|entry| self.create_character(entry)) {
+            return;
+        }
         if !self.is_3d() {
             let parent = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent);
             self.create(parent, kind, Vec2::ZERO, None);
@@ -2341,6 +2352,7 @@ impl EngineWorkspaceView {
         if matches!(self.popup, Some(Popup::Create)) {
             (self.popup, self.edit) = (None, None);
         } else {
+            self.woman_installed_for_menu.set(None);
             self.popup = Some(Popup::Create);
             self.begin_edit(Edit::New, String::new());
         }

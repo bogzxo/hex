@@ -29,7 +29,10 @@ fn with_a_map(root: &Path) {
 /// What the menu makes, by the names it shows.
 fn entries(view: &EngineWorkspaceView) -> Vec<(String, Option<String>)> {
     let all = view.options(&Popup::Create).into_iter();
-    all.filter_map(|(name, hit)| if let Hit::Create(kind) = hit { Some((name, kind)) } else { None }).collect()
+    all.filter_map(|(name, hit)| match hit {
+        Hit::Create(kind) if kind.as_deref() != Some(character::woman::ENTRY) => Some((name, kind)),
+        _ => None,
+    }).collect()
 }
 
 /// Does one thing to the open document. It has to change, and nothing may be said against it.

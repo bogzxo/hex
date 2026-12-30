@@ -9,6 +9,9 @@ use hidl_syntax::{ParseOptions, Token, TokenKind, lex};
 
 use crate::hidl_project::model::{project_field, set_project_field};
 
+mod model;
+pub(super) mod woman;
+
 const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
 /// The body with its clips. `character/SOURCES.md` says where it comes from.
@@ -181,6 +184,14 @@ pub(crate) fn texts(namespace: &str, names: &Names, solid: &str) -> (String, Str
 
 /// Copies the character into the project in `root`.
 pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
+    duplicate_with(root, None)
+}
+
+pub(super) fn duplicate_woman(root: &Path, module: &Path) -> Result<Character, String> {
+    duplicate_with(root, Some(module))
+}
+
+fn duplicate_with(root: &Path, woman: Option<&Path>) -> Result<Character, String> {
     let manifest = root.join("project.hor");
     let project = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let project_after = completed(&project).ok_or("Can't read project.hor")?;
@@ -193,23 +204,31 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
         let files = [prefab_of(names), script_of(names)];
         files.iter().all(|file| !file.exists()) && [&names.script, &names.view].iter().all(|name| !given.contains(*name))
     };
-    let names = (1..1000).map(Names::of).find(is_free).ok_or("Player limit reached")?;
+    let mut names = (1..1000).map(Names::of).find(is_free).ok_or("Player limit reached")?;
+    if woman.is_some() {
+        names.entity = names.entity.replacen("Player", "Woman", 1);
+    }
     let namespace = project_field(&project, "namespace").unwrap_or("Game");
-    let (prefab, script) = texts(namespace, &names, solid);
+    let (mut prefab, script) = texts(namespace, &names, solid);
     let made = Character { prefab: prefab_of(&names), script: script_of(&names) };
     let write = |path: &Path, text: &[u8]| {
         path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
         fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
     // Several players can share them, and one that somebody changed stays theirs.
-    for (place, file) in std::iter::once((FIGURE_PLACE, FIGURE)).chain(STEPS) {
+    if let Some(module) = woman {
+        let folder = woman::copy_into(module, root)?;
+        prefab = woman::prefab(prefab, &folder);
+    }
+    let standard = woman.is_none().then_some((FIGURE_PLACE, FIGURE));
+    for (place, file) in standard.into_iter().chain(STEPS) {
         let place = root.join(place);
         if !place.exists() {
             write(&place, file)?;
         }
     }
     // They are for this figure, and not for one of somebody's own that has its name.
-    if fs::read(root.join(FIGURE_PLACE)).is_ok_and(|figure| figure == FIGURE) {
+    if woman.is_none() && fs::read(root.join(FIGURE_PLACE)).is_ok_and(|figure| figure == FIGURE) {
         for (place, file) in BESIDE {
             let place = root.join(place);
             if !place.exists() {
