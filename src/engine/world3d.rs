@@ -453,7 +453,7 @@ impl DocumentWorld3D {
         }).chain(self.world.query::<horizon::components3d::FloorPlan3D>().flat_map(|(id, _)| {
             let plan_fault = horizon::components3d::invalid_plan(&self.world, id);
             let openings = horizon::components3d::invalid_openings(&self.world, id);
-            plan_fault.into_iter().map(|fault| (id, fault.to_owned())).chain(openings).map(|(entity, fault)| {
+            plan_fault.into_iter().map(move |fault| (id, fault.to_owned())).chain(openings).map(|(entity, fault)| {
                 let name = self.world.entity(entity).map_or("Floor plan", |entity| entity.name.as_str());
                 DiagnosticItem { path: path.to_owned(), line: 0, column: 0, length: 0, message: format!("{name}, {fault}"),
                     severity: Severity::Warning, source: "Floor plan".into() }
