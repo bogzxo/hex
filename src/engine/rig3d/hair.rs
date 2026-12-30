@@ -1687,7 +1687,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use horizon::components3d::Animator3D;
-    use horizon::render3d::hair::Groom;
+    use horizon::render3d::hair::{Follows, Groom};
 
     use super::super::super::character::{BESIDE, FIGURE, FIGURE_PLACE};
     use super::super::wearer::Written3D;
@@ -1705,13 +1705,47 @@ mod tests {
 
     /// The page for the character that a new project has, in front.
     fn page(name: &str) -> (Folder, HairPage, World, EntityId) {
+        let (_, groom) = BESIDE.iter().find(|(place, _)| *place == GROOM).unwrap();
+        page_of(name, (FIGURE_PLACE, FIGURE), groom)
+    }
+
+    /// The page for a few strands behind a triangle, for tests that read and light the hair more than once. With the hair of
+    /// the figure they went over a minute on macOS.
+    fn small_page(name: &str) -> (Folder, HairPage, World, EntityId) {
+        let mut groom = Groom {
+            points: 8,
+            low: Vec3::new(-0.1, -0.08, 0.0),
+            high: Vec3::new(0.1, 0.08, 0.09),
+            slot: "hair".into(),
+            bones: vec!["Head".into()],
+            pairs: vec![[0, 0]],
+            ..Default::default()
+        };
+        // Guides side by side across the way of the brush, and a strand for each.
+        for strand in 0..21u16 {
+            for point in 0..8u16 {
+                let place = Vec3::new(f32::from(strand) * 0.0075 - 0.075, 0.05 - f32::from(point) * 0.015, 0.05);
+                let share = (place - groom.low) / (groom.high - groom.low);
+                groom.places.push((share * 65_535.0).to_array().map(|part| part.round() as u16));
+                groom.weights.push(0);
+                groom.normals.push([128, 128]);
+                groom.openness.push(128);
+                groom.widths.push(255);
+            }
+            groom.follows.push(Follows { guides: [strand; 3], to: 255, ..Follows::default() });
+        }
+        groom.guide_places = groom.places.clone();
+        let head = b"v -0.09 0.05 0\nv 0.09 0.05 0\nv 0.0 -0.07 0\nf 1 3 2\n";
+        page_of(name, ("models/figure.obj", head), &groom.write())
+    }
+
+    fn page_of(name: &str, (model, bytes): (&str, &[u8]), groom: &[u8]) -> (Folder, HairPage, World, EntityId) {
         let folder = Folder(std::env::temp_dir().join(format!("hex-hair-{name}-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&folder.0);
         std::fs::create_dir_all(folder.0.join("models")).unwrap();
-        std::fs::write(folder.0.join(FIGURE_PLACE), FIGURE).unwrap();
-        let (_, groom) = BESIDE.iter().find(|(place, _)| *place == GROOM).unwrap();
+        std::fs::write(folder.0.join(model), bytes).unwrap();
         std::fs::write(folder.0.join(GROOM), groom).unwrap();
-        let mut page = HairPage::new(folder.0.clone(), FIGURE_PLACE);
+        let mut page = HairPage::new(folder.0.clone(), model);
         assert_eq!((page.file.as_str(), page.title().as_str()), (GROOM, "figure.groom"));
         let mut world = World::new();
         let figure = world.spawn("Model");
@@ -2005,9 +2039,32 @@ mod tests {
         assert!(!page.is_changed());
     }
 
+    /// On the hair of the figure, a few strands would say nothing about it.
+    #[test]
+    fn combing_the_hair_of_the_figure_takes_under_16_ms_a_move() {
+        let (_folder, mut page, ..) = page("comb-times");
+        let high = page.open.as_ref().unwrap().edit.groom().high.y - 0.08;
+        let within = |what: &str, began: Instant| {
+            let took = began.elapsed();
+            println!("{what} took {took:?}");
+            assert!(took <= Duration::from_millis(16), "{what} took {took:?}");
+        };
+        let began = Instant::now();
+        page.hover(Some(&look(0.03, high)));
+        within("hover", began);
+        assert!(page.grab(&look(0.03, high), Modifiers::default()));
+        for step in 0..10 {
+            let began = Instant::now();
+            page.drag(&look(0.03 + step as f32 * 0.004, high));
+            within("drag", began);
+        }
+        page.let_go(true);
+        assert!(page.is_changed());
+    }
+
     #[test]
     fn hair_is_combed_cut_undone_and_saved() {
-        let (folder, mut page, mut world, figure) = page("strokes");
+        let (folder, mut page, mut world, figure) = small_page("strokes");
         let before = std::fs::read(folder.0.join(GROOM)).unwrap();
         let groom = Groom::read(&before).unwrap();
         let high = groom.high.y - 0.08;
@@ -2017,15 +2074,11 @@ mod tests {
         assert!(page.key(Key::Number1, Modifiers::default()) && page.tool == HairTool::Comb);
         // The camera gets the click where there is no hair.
         assert!(!page.grab(&look(0.9, high), Modifiers::default()) && page.shapes(&Theme::default(), &Affine3A::IDENTITY).is_empty());
-        let began = Instant::now();
         page.hover(Some(&look(0.03, high)));
         assert_eq!(page.note().as_deref(), Some("Comb \u{b7} 3.0 cm \u{b7} 100%"));
-        assert!(began.elapsed() <= Duration::from_millis(16), "hover took {:?}", began.elapsed());
         assert!(page.grab(&look(0.03, high), Modifiers::default()));
         for step in 0..10 {
-            let began = Instant::now();
             page.drag(&look(0.03 + step as f32 * 0.004, high));
-            assert!(began.elapsed() <= Duration::from_millis(16), "drag took {:?}", began.elapsed());
         }
         let shapes = page.shapes(&Theme::default(), &Affine3A::IDENTITY);
         let arrows = shapes.iter().filter_map(|shape| match &shape.form {
@@ -2087,7 +2140,7 @@ mod tests {
 
     #[test]
     fn another_program_changes_the_file() {
-        let (folder, mut page, ..) = page("other");
+        let (folder, mut page, ..) = small_page("other");
         let file = folder.0.join(GROOM);
         let mut other = Groom::read(&std::fs::read(&file).unwrap()).unwrap();
         other.slot = "strands".into();
@@ -2134,7 +2187,7 @@ mod tests {
 
     #[test]
     fn a_step_back_brings_the_changes_again_after_the_other_file_was_taken() {
-        let (folder, mut page, ..) = page("aside");
+        let (folder, mut page, ..) = small_page("aside");
         let file = folder.0.join(GROOM);
         let mut other = Groom::read(&std::fs::read(&file).unwrap()).unwrap();
         let high = other.high.y - 0.08;
