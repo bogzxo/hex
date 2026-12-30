@@ -407,8 +407,8 @@ pub(in super::super) fn paint_items(
                     let area = Rect::new(row.x, y + space::TIGHT, row.width, height::BUTTON);
                     let (face, hit, hint) = match item {
                         Item::Rig(path) => {
-                            let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
-                            (Face::text("Edit Rig").with_icon(Icon::JOINT), Hit::EditRig(path.to_string()), hint)
+                            let hint = "Bones, ragdoll and outfit of the model";
+                            (Face::text("Edit Character").with_icon(Icon::JOINT), Hit::EditRig(path.to_string()), hint)
                         }
                         Item::Area(path) => (Face::text("Open Area"), Hit::OpenArea(path.to_string()), "Open the scene file of this area"),
                         Item::Unpack(index) => (Face::text("Unpack"), Hit::RemoveComponent(*index), "Keeps the objects and removes the Scatter3D"),

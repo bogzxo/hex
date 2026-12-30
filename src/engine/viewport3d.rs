@@ -52,7 +52,7 @@ use super::grass3d::{self, Brush, MapAsked, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
-use super::project_names::Materials;
+use super::project_names::Looks;
 use horizon_ui::look::{parts, text};
 use super::sculpt3d;
 use super::plates::Plates;
@@ -660,7 +660,7 @@ pub(super) struct Viewport3D {
     /// The presets that the shown scene knows.
     presets: Option<Presets>,
     /// The material files that the scene knows.
-    materials: Option<Materials>,
+    looks: Option<Looks>,
     /// Whatever is held here, the stage knows that something is.
     hold: Option<(Hold, Vec2)>,
     pick: Option<PickTicket>,
@@ -736,7 +736,7 @@ impl Viewport3D {
             sculpted: false,
             kept: HashMap::new(),
             presets: None,
-            materials: None,
+            looks: None,
             hold: None,
             pick: None,
             picks_also: false,
@@ -888,13 +888,13 @@ impl Viewport3D {
         self.presets = Some(presets.clone());
     }
 
-    /// Lets the scene know the material files of the project.
-    fn give_materials(&mut self, materials: &Materials) {
-        if self.materials.as_ref().is_some_and(|known| known.is(materials)) {
+    /// Lets the scene know the material files and the garments of the project.
+    fn give_looks(&mut self, looks: &Looks) {
+        if self.looks.as_ref().is_some_and(|known| known.is(looks)) {
             return;
         }
-        materials.read().clone().provide(&mut self.scene.world);
-        self.materials = Some(materials.clone());
+        looks.provide(&mut self.scene.world);
+        self.looks = Some(looks.clone());
     }
 
     /// Goes to another document of the same project, and keeps what there is of the one before.
@@ -903,7 +903,7 @@ impl Viewport3D {
             return;
         }
         self.leave_chunks();
-        (self.presets, self.materials) = (None, None);
+        (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
         self.scene.follow(&BTreeMap::new(), None);
@@ -1724,7 +1724,7 @@ impl EngineWorkspaceView {
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         view.give_presets(&self.names.index.presets, |path| self.reference(path));
-        view.give_materials(&self.names.index.materials);
+        view.give_looks(&self.names.index.looks);
         let painting = self.chosen_to_paint().is_some();
         let tried = self.preset_to_try().map(|(index, preset)| (index, &preset.values));
         view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, tried, area, card, frame);

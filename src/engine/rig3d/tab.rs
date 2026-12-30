@@ -1,6 +1,7 @@
-//! The Rig Editor in the place of the scene: a world of its own with the model in it, the camera, and which click is for whom.
-//! What there is to edit is in [`RigEditor`].
+//! The Character Editor in the place of the scene: a world of its own with the model in it, the camera, and which click is for whom.
+//! What there is to edit is in [`RigEditor`] for the page Rig, and in a [`PageModel`](super::page::PageModel) for each of the others.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,15 +16,18 @@ use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Ste
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::overlay::note_beside;
-use horizon_ui::{Action, EventCtx, Paint};
+use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
 use super::super::ROW;
 use super::super::EngineWorkspaceView;
-use super::panel::layout;
+use super::super::project_names::Index;
+use super::outfit::Outfit;
+use super::page::{Page, Paged};
+use super::panel::{layout, paint_page};
 use super::preview::Preview;
-use super::{Press, RigEditor, Spot, Stage};
+use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
 
 /// Where the one that walks is. So far away it is smaller than a pixel in the viewport, and still stands exactly.
 const ASIDE: Vec3 = Vec3::new(2000.0, 0.0, 0.0);
@@ -40,6 +44,11 @@ pub(in super::super) struct RigTab {
     asset: AssetPath,
     pub(super) library: Rc<Library3D>,
     pub(super) editor: RigEditor,
+    pub(super) page: Page,
+    /// All pages but the one of the rig.
+    pages: Vec<(Page, Paged)>,
+    /// Where it was painted last.
+    area: Rect,
     pub(super) stage: SceneView,
     pub(super) world: World,
     figure: EntityId,
@@ -82,6 +91,9 @@ impl RigTab {
         Ok(Self {
             path: path.to_owned(),
             editor: RigEditor::new(&library.root, &model),
+            page: Page::default(),
+            pages: vec![(Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone())))))],
+            area: Rect::default(),
             model,
             asset,
             library,
@@ -99,6 +111,31 @@ impl RigTab {
             is_waiting: true,
             window_in_front: true,
         })
+    }
+
+    /// The page in front, but for the one of the rig.
+    fn paged(&mut self) -> Option<&mut Paged> {
+        self.pages.iter_mut().find(|(page, _)| *page == self.page).map(|(_, paged)| paged)
+    }
+
+    fn seen_page(&self) -> Option<&Paged> {
+        self.pages.iter().find(|(page, _)| *page == self.page).map(|(_, paged)| paged)
+    }
+
+    pub(super) fn turn_to(&mut self, ctx: &mut EventCtx, page: Page) {
+        if self.page == page {
+            return;
+        }
+        self.let_go(ctx);
+        // It stands on every page but the one with the ragdoll.
+        if self.editor.is_simulating() {
+            self.editor.press(Press::Simulate, Rect::default(), 0.0);
+        }
+        if let Some((_, left)) = self.pages.iter_mut().find(|(page, _)| *page == self.page) {
+            left.leave(ctx, &mut self.world, self.figure);
+        }
+        self.page = page;
+        ctx.redraw();
     }
 
     fn place(&self) -> Affine3A {
@@ -194,7 +231,7 @@ impl RigTab {
     }
 
     fn inset(&self, view: Rect) -> Option<SecondaryView> {
-        let (low, high) = self.room.filter(|_| self.walker.is_some())?;
+        let (low, high) = self.room.filter(|_| self.walker.is_some() && self.page == Page::Rig)?;
         let area = self.preview.area(view)?;
         // Arms and legs swing out of the box that the model has at rest.
         let more = (high - low) * 0.08;
@@ -214,6 +251,12 @@ impl RigTab {
     fn press(&mut self, ctx: &mut EventCtx, press: Press, track: Rect, x: f32) {
         if press == Press::Save {
             return ctx.emit(Action::Custom("engine:shortcut-save".into()));
+        }
+        if let Press::Page(page) = press {
+            return self.turn_to(ctx, page);
+        }
+        if self.page != Page::Rig {
+            return self.history(press == Press::Redo);
         }
         self.editor.press(press, track, x);
         if self.editor.is_sliding() {
@@ -237,6 +280,8 @@ impl RigTab {
                 if let Some(spot) = self.spots.iter().rfind(|spot| spot.area.contains(p.position)) {
                     let (press, track) = (spot.press, spot.area);
                     self.press(ctx, press, track, p.position.x);
+                } else if self.page != Page::Rig {
+                    return false;
                 } else if self.preview.area(view).is_some_and(|area| area.contains(p.position)) {
                     self.preview.press();
                 } else if view.contains(p.position) && !event.modifiers.alt && !self.stage.hand && !self.stage.is_held() {
@@ -264,7 +309,7 @@ impl RigTab {
                     return false;
                 }
             }
-            InputEvent::Scroll(scroll) if !view.contains(event.mouse) && !self.stage.is_held() => {
+            InputEvent::Scroll(scroll) if self.page == Page::Rig && !view.contains(event.mouse) && !self.stage.is_held() => {
                 let pixels = match scroll.unit {
                     ScrollUnit::Lines => scroll.delta.y * ROW * 3.0,
                     _ => scroll.pixels(area.size()).y,
@@ -278,6 +323,14 @@ impl RigTab {
 
     fn key_event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect) -> bool {
         let InputEvent::Key { key, down, repeat, .. } = event.event else { return false };
+        if self.page != Page::Rig && down && event.modifiers.primary() && matches!(key, Key::Z | Key::Y) {
+            self.history(key == Key::Y || event.modifiers.shift);
+            return true;
+        }
+        if key == Key::Space && self.page != Page::Rig {
+            self.stage.hand = down;
+            return true;
+        }
         if key == Key::Space {
             // It holds the hand elsewhere, and starts the ragdoll where there is one.
             self.stage.hand = down && self.editor.stage != Stage::Ragdoll;
@@ -301,6 +354,7 @@ impl RigTab {
                 self.frame(layout(area).view.size());
                 ctx.request_smooth();
             }
+            _ if self.page != Page::Rig => return false,
             _ => {
                 let was_sliding = self.editor.is_sliding();
                 if !self.editor.key(key, event.modifiers) {
@@ -337,7 +391,7 @@ impl FileEditor for RigTab {
     }
 
     fn is_unsaved(&self) -> bool {
-        self.editor.is_changed()
+        self.editor.is_changed() || self.pages.iter().any(|(_, paged)| paged.page.borrow().is_changed())
     }
 
     fn file(&self) -> PathBuf {
@@ -345,9 +399,11 @@ impl FileEditor for RigTab {
     }
 
     fn save(&mut self) -> Result<(), String> {
+        // One that can't be written doesn't keep the other from it.
+        let pages = self.pages.iter().fold(Ok(()), |result, (_, paged)| result.and(paged.page.borrow_mut().save()));
         let files = self.editor.save()?;
         self.written(&files);
-        Ok(())
+        pages
     }
 
     fn asks(&mut self) -> bool {
@@ -369,14 +425,44 @@ impl FileEditor for RigTab {
     }
 
     fn history(&mut self, redo: bool) {
-        self.editor.press(if redo { Press::Redo } else { Press::Undo }, Rect::default(), 0.0);
+        match self.paged() {
+            Some(paged) => paged.page.borrow_mut().history(redo),
+            None => self.editor.press(if redo { Press::Redo } else { Press::Undo }, Rect::default(), 0.0),
+        }
     }
 
     fn files_changed(&mut self, files: &[PathBuf]) {
         self.editor.changed(files);
     }
 
+    fn learn(&mut self, names: &Index) {
+        self.pages.iter().for_each(|(_, paged)| paged.page.borrow_mut().learn(names));
+    }
+
+    fn stands_for(&mut self, wearer: Option<&Wearer>) -> Option<Swap> {
+        self.pages.iter().find_map(|(_, paged)| {
+            let mut page = paged.page.borrow_mut();
+            page.stands_for(wearer);
+            page.take_swap()
+        })
+    }
+
+    fn accepts_text(&self) -> bool {
+        self.seen_page().is_some_and(Paged::accepts_text)
+    }
+
+    fn wants_tab(&self) -> bool {
+        self.seen_page().is_some_and(Paged::has_keyboard)
+    }
+
+    fn cursor(&self) -> Option<Cursor> {
+        self.seen_page()?.cursor()
+    }
+
     fn tooltip_at(&self, _area: Rect, point: Vec2) -> Option<String> {
+        if let Some(says) = self.seen_page().and_then(|page| page.tooltip_at(point)) {
+            return Some(says);
+        }
         // A value that is dragged stands in the panel already. The names of bones in the viewport are painted beside the pointer.
         let spot = self.spots.iter().rfind(|spot| spot.area.contains(point)).filter(|_| !self.editor.is_sliding())?;
         Some(spot.hint.clone())
@@ -422,7 +508,11 @@ impl FileEditor for RigTab {
             ctx.redraw();
             ctx.request_smooth();
         }
-        self.walk();
+        let parts = layout(self.area);
+        match self.pages.iter_mut().find(|(page, _)| *page == self.page) {
+            Some((_, paged)) => paged.tick(ctx, dt, (&mut self.world, self.figure), [parts.left, parts.right]),
+            None => self.walk(),
+        }
         self.stage.advance(ctx, dt);
         vec![]
     }
@@ -438,6 +528,11 @@ impl FileEditor for RigTab {
             _ => {}
         }
         ctx.redraw();
+        // The panels have what they are pressed with or typed into, but not while the camera is moved.
+        let is_free = !self.stage.is_held() && !self.stage.looks_around();
+        if is_free && self.paged().is_some_and(|paged| paged.event(ctx, event)) {
+            return;
+        }
         if self.pointer_event(ctx, event, area) || self.key_event(ctx, event, area) {
             return ctx.consume();
         }
@@ -446,8 +541,14 @@ impl FileEditor for RigTab {
     }
 
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect) {
+        self.area = area;
         let view = layout(area).view;
         self.stage.paint_in(ctx, view);
+        if let Some((_, paged)) = self.pages.iter().find(|(page, _)| *page == self.page) {
+            self.spots.clear();
+            paint_page(ctx, area, self.page, &*paged.page.borrow(), &mut self.spots);
+            return paged.paint(ctx);
+        }
         let sight = self.stage.sight(view);
         let in_corner = |at: &Vec2| self.preview.area(view).is_some_and(|area| area.contains(*at));
         // The bones and colliders are where the model stands, not where it lies.

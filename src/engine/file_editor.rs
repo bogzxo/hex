@@ -11,9 +11,11 @@ use horizon::Frame;
 use horizon::graphics::Card;
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Phase};
-use horizon_ui::{EventCtx, Paint};
+use horizon_ui::{Cursor, EventCtx, Paint};
 
 use super::library3d::Library3D;
+use super::project_names::Index;
+use super::rig3d::{Swap, Wearer};
 use super::{EngineWorkspaceView, Regions};
 
 /// What such an editor has to know. It has the whole room between the toolbar and the assets.
@@ -46,6 +48,24 @@ pub(super) trait FileEditor {
         Err("This editor only writes its own file".into())
     }
     fn history(&mut self, redo: bool);
+    /// What the files of the project name, such as its materials. It is told again with every tick.
+    fn learn(&mut self, _names: &Index) {}
+    /// The selected entity of the scene behind it, if that has the file of the editor as its model, with every tick. What comes back is
+    /// written into that entity.
+    fn stands_for(&mut self, _wearer: Option<&Wearer>) -> Option<Swap> {
+        None
+    }
+    /// Whether somebody types in it, so that a letter is none of a shortcut.
+    fn accepts_text(&self) -> bool {
+        false
+    }
+    /// Whether Tab goes to its next control.
+    fn wants_tab(&self) -> bool {
+        false
+    }
+    fn cursor(&self) -> Option<Cursor> {
+        None
+    }
     /// These files of the project were written, came or went, or any of them if there are none.
     fn files_changed(&mut self, files: &[PathBuf]);
     /// Whether the window of Hex has the keyboard. Nothing needs to move behind another one.
@@ -82,6 +102,18 @@ impl FileEditors {
     /// Shows the scene again. The editor stays open with all it has.
     pub fn go_behind(&mut self) {
         self.behind.extend(self.front.take());
+    }
+
+    pub fn accepts_text(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.accepts_text())
+    }
+
+    pub fn wants_tab(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.wants_tab())
+    }
+
+    pub fn cursor(&self) -> Option<Cursor> {
+        self.front.borrow().as_ref()?.cursor()
     }
 
     /// Brings the editor of a file to the front, and makes one if there is none yet.
@@ -235,8 +267,16 @@ impl EngineWorkspaceView {
 
     pub(super) fn tick_in_front(&mut self, ctx: &mut EventCtx, dt: f32) {
         let mut says = self.tick_models(ctx);
+        let wearer = self.wearer();
+        let mut swap = None;
         if let Some(front) = self.editors.front.get_mut() {
+            front.learn(&self.names.index);
+            swap = front.stands_for(wearer.as_ref().map(|(_, wearer)| wearer));
             says.extend(front.tick(ctx, dt));
+        }
+        if let Some((swap, (id, _))) = swap.zip(wearer) {
+            self.write_wearer(id, &swap);
+            ctx.redraw();
         }
         for text in says {
             self.push_console(text, true);

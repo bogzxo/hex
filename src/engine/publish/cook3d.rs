@@ -41,8 +41,9 @@ pub(super) fn cook(
     if documents.is_empty() {
         return Ok(Cooked::default());
     }
-    // Their tables of colors come along, and the textures of materials.
-    documents.extend(entries.keys().filter(|path| horizon::hidl::documents::PresetKind::of(path).is_some()).cloned());
+    // Their tables of colors come along, the textures of materials, and the models of clothes.
+    let is_named = |path: &&String| horizon::hidl::documents::PresetKind::of(path).is_some() || path.ends_with(".garment.hor");
+    documents.extend(entries.keys().filter(is_named).cloned());
     let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
     let mut service = CookService::new(root, WorkScheduler::new(workers));
     let mut said = Instant::now();

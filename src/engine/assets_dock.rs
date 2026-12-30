@@ -84,6 +84,8 @@ pub(super) enum Category {
     Environments,
     /// Material files.
     Materials,
+    /// Clothes.
+    Garments,
     Sprites,
     Audio,
     Tilemaps,
@@ -95,13 +97,14 @@ pub(super) enum Category {
 }
 
 impl Category {
-    const ALL: [(Self, &str); 12] = [
+    const ALL: [(Self, &str); 13] = [
         (Self::All, "All types"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
         (Self::Scripts, "Scripts"),
         (Self::Environments, "Environments"),
         (Self::Materials, "Materials"),
+        (Self::Garments, "Garments"),
         (Self::Sprites, "Sprites"),
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
@@ -127,6 +130,9 @@ impl Category {
         }
         if file.ends_with(PresetKind::Material.ending()) {
             return Some(Self::Materials);
+        }
+        if file.ends_with(".garment.hor") {
+            return Some(Self::Garments);
         }
         match file.rsplit_once('.')?.1 {
             "hor" => Some(Self::Scripts),

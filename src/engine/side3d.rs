@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use horizon::components3d::{AssetPath, EnvironmentPresets3D, Materials3D};
+use horizon::components3d::{AssetPath, EnvironmentPresets3D, Garments3D, Materials3D};
 use horizon::graphics::Card;
 use horizon::scene_view::{SceneView, Steering};
 use horizon_core::Rect;
@@ -70,18 +70,23 @@ impl Side3D {
         self.scene.world.note_given();
     }
 
-    /// The material files that the document names, with all that lie beside them, since one can build on another or have it as a layer.
-    fn give_materials(&mut self, document: &Document) {
+    /// The garments and the material files that the document names. The latter come with all that lie beside them, since one can build on
+    /// another or have it as a layer.
+    fn give_looks(&mut self, document: &Document) {
         let root = &self.library.root;
-        let named = [&["material"][..], &["layer", "material"]].into_iter().flat_map(|field| named_files(document, field));
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string());
+        let (garments, _) = Garments3D::load(&named_files(document, &["garment"]), read);
+        let fabrics: Vec<_> = garments.all().map(|(_, garment)| garment.fabric.as_str().to_owned()).filter(|path| !path.is_empty()).collect();
+        let named = [&["material"][..], &["layer", "material"]].into_iter().flat_map(|field| named_files(document, field)).chain(fabrics);
         let folders: BTreeSet<_> = named.map(|path| path.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/"))).collect();
         let files = folders.iter().flat_map(|folder| {
             let entries = std::fs::read_dir(root.join(folder)).into_iter().flatten().flatten();
             entries.filter_map(move |entry| Some(format!("{folder}{}", entry.file_name().to_str()?)))
         });
         let files: Vec<_> = files.filter(|path| path.ends_with(".material.hor")).collect();
-        let (read, _) = Materials3D::load(&files, |path| std::fs::read_to_string(root.join(path)).map_err(|why| why.to_string()));
-        read.provide(&mut self.scene.world);
+        let (materials, _) = Materials3D::load(&files, read);
+        materials.provide(&mut self.scene.world);
+        garments.provide(&mut self.scene.world);
     }
 
     /// These files are others now. Prefabs are read again, and the layers of the project with its own file.
@@ -97,7 +102,7 @@ impl Side3D {
     pub fn draw(&mut self, document: &Document, chosen: Option<usize>, area: Rect, card: Option<&Card>, frame: &mut horizon::Frame) {
         if self.scene.read(document) {
             self.give_presets(document);
-            self.give_materials(document);
+            self.give_looks(document);
         }
         self.library.provide(&mut self.scene.world);
         let marked = Some((chosen, document.revision()));

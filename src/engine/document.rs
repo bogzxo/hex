@@ -980,7 +980,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-pub(super) const SEVERAL: [&str; 3] = ["Material3D", "TerrainLayer3D", "PlantKind3D"];
+pub(super) const SEVERAL: [&str; 4] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -2393,6 +2393,17 @@ impl Document {
     /// Adds components that are written already as a scene has them, all of them as one edit.
     pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
         self.as_one_edit(|document| document.preview_parts(index, parts))
+    }
+
+    /// Adds such components in place of those with these numbers. One step of undo.
+    pub(super) fn swap_parts(&mut self, index: usize, gone: &[usize], parts: &[String]) -> Result<(), String> {
+        self.as_one_edit(|document| {
+            let node = &document.entities[index];
+            let gone = gone.iter().map(|at| node.components[*at].range.clone()).collect();
+            let places = document.removals(&node.block, gone);
+            document.patch(joined(places).into_iter().map(|place| (place, String::new())).collect(), false)?;
+            document.preview_parts(index, parts)
+        })
     }
 
     /// The same without a step of undo, for a change that goes on.

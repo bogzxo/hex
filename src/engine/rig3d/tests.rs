@@ -5,7 +5,7 @@ use horizon::graphics::{Canvas, Font};
 use horizon::motion::{Finger, Side};
 use horizon::render3d::nanite::mesh3d::rig::{Bone, Joint, Placement};
 use horizon::Frame;
-use horizon::components3d::{Ragdoll3D, RagdollState3D};
+use horizon::components3d::{Garment3D, Ragdoll3D, RagdollState3D};
 use horizon_input::{Event, InputEvent, MouseButton};
 use horizon_ui::{EventCtx, Paint, Theme};
 
@@ -14,6 +14,7 @@ use horizon_ui::overlay::{Form, Shape, Shapes};
 use super::super::character::plain_figure;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
+use super::super::project_names::ProjectNames;
 use super::super::{EngineWorkspaceView, Hit, SaveNews};
 use super::panel::layout;
 use super::tab::RigTab;
@@ -947,6 +948,62 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     tab.history(false);
     assert!(!tab.is_unsaved() && !folder.file().exists());
     walks(&mut tab, true);
+}
+
+#[test]
+fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
+    let folder = Folder::new("outfit");
+    let coat = "let garment = {\n  slot: \"outer\",\n  model: \"models/coat.glb\",\n};\n";
+    let file = folder.0.join("models/coat.garment.hor");
+    std::fs::write(&file, coat).unwrap();
+    let mut names = ProjectNames::default();
+    names.read_now(&folder.0, std::slice::from_ref(&file));
+    let (mut tab, _) = tab(&folder);
+    tab.learn(&names.index);
+    let show = |tab: &mut RigTab| {
+        paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+        go_on(tab);
+        paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    };
+    let press = |tab: &mut RigTab, at: Vec2| {
+        for down in [true, false] {
+            send(tab, InputEvent::mouse(MouseButton::Left, down, at), at);
+        }
+    };
+    let button = |tab: &RigTab, press: Press| tab.spots.iter().find(|spot| spot.press == press).expect("a button").area.center();
+    show(&mut tab);
+    let to_page = button(&tab, Press::Page(Page::Outfit));
+    press(&mut tab, to_page);
+    show(&mut tab);
+    assert_eq!(tab.page, Page::Outfit);
+    let worn = |tab: &RigTab| tab.world.query::<Garment3D>().count();
+    assert_eq!(worn(&tab), 0);
+
+    // The second press right after the first puts it on. It is the line below the two heads.
+    let list = layout(WINDOW).left;
+    let lines = (0..12).map(|step| Vec2::new(list.x + 60.0, list.y + 8.0 + 12.0 * step as f32));
+    for at in lines {
+        if worn(&tab) == 0 {
+            press(&mut tab, at);
+            press(&mut tab, at);
+            show(&mut tab);
+        }
+    }
+    assert_eq!(worn(&tab), 1, "nothing in the list puts the coat on");
+    assert!(!tab.is_unsaved(), "what is tried on is in no file");
+    let undo = button(&tab, Press::Undo);
+    press(&mut tab, undo);
+    show(&mut tab);
+    assert_eq!(worn(&tab), 0);
+
+    // The figure is bare of it on the page of the rig, where the bones can be clicked again.
+    tab.history(true);
+    show(&mut tab);
+    assert_eq!(worn(&tab), 1);
+    let to_rig = button(&tab, Press::Page(Page::Rig));
+    press(&mut tab, to_rig);
+    show(&mut tab);
+    assert_eq!((worn(&tab), tab.page), (0, Page::Rig));
 }
 
 #[test]
