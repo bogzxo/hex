@@ -613,7 +613,7 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     let file = view.open_changed_rig(&folder.0);
     assert_eq!(file, folder.file());
     let asked = |view: &mut EngineWorkspaceView| {
-        view.finish_saves();
+        let _ = view.finish_saves();
         view.saves_tick().0.into_iter().filter(|news| *news == SaveNews::Changed(folder.file())).count()
     };
     let is_theirs = || std::fs::read_to_string(folder.file()).unwrap() == THEIRS;

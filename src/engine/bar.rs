@@ -469,7 +469,7 @@ impl EngineWorkspaceView {
     /// Closes a file, or asks what becomes of its changes.
     pub(super) fn close_file(&mut self, path: PathBuf) {
         if self.editors.is_open(&path) {
-            self.finish_saves();
+            let _ = self.finish_saves();
         }
         if self.is_unsaved(&path) {
             self.popup = Some(Popup::Closing(path));
@@ -491,6 +491,9 @@ impl EngineWorkspaceView {
         if self.editors.is_open(path) {
             self.editors.close(path);
             return;
+        }
+        if !save {
+            self.discard_shape_change(path);
         }
         // The one beside it takes its place.
         let next = is_shown.then(|| {

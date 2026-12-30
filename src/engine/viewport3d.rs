@@ -653,7 +653,8 @@ pub(super) struct Viewport3D {
     pub(super) plan: Option<plan::PlanPanel>,
     shape_edit: Option<shape_edit::ShapeEdit>,
     shape_target: Option<shape_edit::ShapeTarget>,
-    shape_save: Option<shape_edit::ShapeSave>,
+    shape_writing: bool,
+    shape_draft: Option<(horizon::build3d::PolygonMesh, Vec3)>,
     art: Option<art::ArtPanel>,
     kit: Option<kit::Kit>,
     art_catalogue: super::building_art::Catalogue<super::building_art::MeasuredArt>,
@@ -792,7 +793,8 @@ impl Viewport3D {
             plan: None,
             shape_edit: None,
             shape_target: None,
-            shape_save: None,
+            shape_writing: false,
+            shape_draft: None,
             art: None,
             kit: None,
             art_catalogue: Default::default(),
@@ -930,6 +932,7 @@ impl Viewport3D {
         self.leave_chunks();
         self.clear_kit();
         self.clear_shape_tools();
+        self.shape_writing = false;
         self.art = None;
         self.plan = None;
         horizon::components3d::end_building_preview(&mut self.scene.world);

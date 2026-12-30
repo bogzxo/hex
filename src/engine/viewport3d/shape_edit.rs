@@ -19,6 +19,7 @@ use super::super::block_mesh::{self, Operation};
 use super::super::document::Document;
 use super::super::file_editor::ProjectTask;
 use super::super::world3d::DocumentWorld3D;
+use super::super::saves::ShapeSave;
 use super::super::floor_plan::{self, component};
 use super::super::{Category, EngineWorkspaceView, gizmos3d, pipeline};
 use super::scattering::Offers;
@@ -60,13 +61,6 @@ impl ShapeTarget {
     fn new(of: Vec<String>) -> Self {
         Self { of, reading: None, unreadable: None }
     }
-}
-
-pub(super) struct ShapeSave {
-    path: PathBuf,
-    revision: u64,
-    open: Option<Vec<String>>,
-    task: ProjectTask<Result<String, String>>,
 }
 
 pub(super) struct ShapeEdit {
@@ -224,7 +218,7 @@ impl EngineWorkspaceView {
         else {
             return;
         };
-        if view.shape_save.is_some() {
+        if self.saves.shape_save.is_some() {
             self.result(Err("A shape change is still being saved.".into()));
             return;
         }
@@ -237,36 +231,64 @@ impl EngineWorkspaceView {
                 Ok(draft.source)
             })
         }) {
-            Ok(()) => view.shape_save = Some(ShapeSave { path, revision: document.revision(), open, task }),
+            Ok(()) => {
+                view.shape_writing = true;
+                self.saves.shape_save = Some(ShapeSave { path, revision: document.revision(), open, task, save_scene: false, discarded: false });
+            }
             Err((_, why)) => self.result(Err(why)),
         }
     }
 
     pub(in crate::engine) fn shape_saving_path(&self) -> Option<PathBuf> {
-        let view = self.view3d.borrow();
-        view.as_ref()?.shape_save.as_ref().map(|save| save.path.clone())
+        self.saves.shape_save.as_ref().filter(|save| !save.discarded).map(|save| save.path.clone())
     }
 
-    pub(in crate::engine) fn take_shape_change(&mut self, until: Option<Instant>) -> Option<Result<(), String>> {
-        let view = self.view3d.get_mut().as_mut()?;
-        let result = view.shape_save.as_mut()?.task.finish(until)?;
-        let save = view.shape_save.take().unwrap();
-        components3d::end_building_preview(&mut view.scene.world);
+    pub(in crate::engine) fn take_shape_change(&mut self, until: Option<Instant>) -> Option<(PathBuf, bool, Result<(), String>)> {
+        let result = self.saves.shape_save.as_mut()?.task.finish(until)?;
+        let save = self.saves.shape_save.take().unwrap();
+        let shown = self.document.as_ref().is_some_and(|doc| doc.path == save.path);
+        let view = self.view3d.get_mut().as_mut().filter(|_| shown);
+        let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&save.path) };
+        if save.discarded {
+            return None;
+        }
         let result = result.and_then(|written| written).and_then(|source| {
-            let document = self.document.as_mut().filter(|doc| doc.path == save.path);
-            let Some(document) = document.filter(|doc| !self.running && doc.revision() == save.revision) else {
-                return Err("The scene changed while the shape was saving. Apply the edit again.".into());
-            };
-            document.change_text(source)?;
-            if let Some(of) = save.open {
+            let document = document.filter(|doc| (!shown || !self.running) && doc.revision() == save.revision)
+                .ok_or("The scene changed while the shape was saving. Apply the edit again.")?;
+            document.change_text(source)
+        });
+        if let Some(view) = view {
+            view.shape_writing = false;
+            components3d::end_building_preview(&mut view.scene.world);
+            if let Some((draft, _)) = view.shape_draft.take()
+                && result.is_ok()
+                && let Some(edit) = view.shape_edit.as_mut()
+            {
+                edit.mesh = draft;
+                edit.selection = edit.selection.filter(|part| edit.mesh.selection(*part).is_ok());
+            }
+            if result.is_ok() && let Some(of) = save.open {
                 view.shape_target = Some(ShapeTarget::new(of));
             }
-            Ok(())
-        });
-        if let Some(edit) = &mut view.shape_edit {
-            edit.fault = result.as_ref().err().cloned();
+            if let Some(edit) = &mut view.shape_edit {
+                edit.fault = result.as_ref().err().cloned();
+            }
         }
-        Some(result)
+        Some((save.path, save.save_scene, result))
+    }
+
+    pub(in crate::engine) fn discard_shape_change(&mut self, path: &Path) {
+        if let Some(save) = self.saves.shape_save.as_mut().filter(|save| save.path == path) {
+            save.discarded = true;
+            save.save_scene = false;
+            if let Some(view) = self.view3d.get_mut().as_mut()
+                && self.document.as_ref().is_some_and(|doc| doc.path == path)
+            {
+                view.shape_writing = false;
+                view.clear_shape_tools();
+                components3d::end_building_preview(&mut view.scene.world);
+            }
+        }
     }
 
     pub(super) fn follow_shape(&mut self) -> bool {
@@ -490,7 +512,7 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
             return false;
         };
-        if view.shape_save.is_some() {
+        if self.saves.shape_save.is_some() {
             return false;
         }
         let own = view.stand(document, index).axes;
@@ -620,10 +642,14 @@ impl EngineWorkspaceView {
             return;
         };
         if keep && let Some((index, mesh)) = index.zip(drag.draft) {
+            let visual = (mesh.clone(), drag.direction * drag.distance);
             self.start_shape_change(None, move |root, document| {
                 block_mesh::save(root, document, index, &mesh)
             });
             if self.shape_saving_path().is_some() {
+                if let Some(view) = self.view3d.get_mut() {
+                    view.shape_draft = Some(visual);
+                }
                 return;
             }
             if let Some(view) = self.view3d.get_mut() {
@@ -711,11 +737,11 @@ impl Drag {
 
 impl Viewport3D {
     pub(super) fn shape_busy(&self) -> bool {
-        self.shape_save.is_some() || self.shape_target.as_ref().is_some_and(|target| target.reading.is_some())
+        self.shape_writing || self.shape_target.as_ref().is_some_and(|target| target.reading.is_some())
     }
 
     pub(super) fn shape_lines(&self) -> Option<Vec<Line>> {
-        if self.shape_save.is_some() {
+        if self.shape_writing {
             return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape…".into())]);
         }
         if let Some(edit) = &self.shape_edit {
@@ -732,6 +758,7 @@ impl Viewport3D {
 
     pub(super) fn clear_shape_tools(&mut self) {
         self.shape_target = None;
+        self.shape_draft = None;
         if self.shape_edit.take().is_some_and(|edit| edit.drag.is_some()) {
             components3d::end_building_preview(&mut self.scene.world);
         }
@@ -745,23 +772,20 @@ impl Viewport3D {
         sight: &CameraSight,
         theme: &Theme,
     ) -> Option<String> {
-        if self.shape_save.is_some() {
-            return None;
-        }
         let edit = self.shape_edit.as_ref()?;
         let mut stand = edit.stand(document.world3(index).into(), self.stand(document, index).axes)?;
         if let Some(drag) = &edit.drag {
             stand.at += drag.direction * drag.distance;
             over.held = Some(Grasp::Shape(drag.axis));
         }
+        if let Some((_, offset)) = &self.shape_draft {
+            stand.at += *offset;
+        }
         gizmos3d::move_axes(sight, &stand, edit.axes(), theme, &mut over.handles, Grasp::Shape);
         edit.drag.as_ref().map(|drag| drag.says())
     }
 
     pub(super) fn shape_outlines(&self, place: Affine3, theme: &Theme) -> Vec<Shape> {
-        if self.shape_save.is_some() {
-            return Vec::new();
-        }
         let Some(edit) = self.shape_edit.as_ref() else {
             return Vec::new();
         };
@@ -769,6 +793,7 @@ impl Viewport3D {
             .drag
             .as_ref()
             .and_then(|drag| drag.draft.as_ref())
+            .or_else(|| self.shape_draft.as_ref().map(|(mesh, _)| mesh))
             .unwrap_or(&edit.mesh);
         let world = |i: u32| place.transform_point3(mesh.vertices[i as usize]);
         let mut shapes = mesh
@@ -882,7 +907,7 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
                 selected
             });
             view.press_shape(Part::Press(part));
-            assert!(view.view3d.get_mut().as_ref().unwrap().shape_save.is_some(), "operation {part}");
+            assert!(view.saves.shape_save.is_some(), "operation {part}");
             assert_eq!(view.document.as_ref().unwrap().source, before, "no file reference before the write");
             let until = Instant::now() + Duration::from_secs(10);
             while !view.finish_shape_change() {
@@ -908,7 +933,7 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         view.press_shape(Part::Press(DELETE));
         assert_eq!(view.document.as_ref().unwrap().source, before);
         let shape = view.view3d.get_mut().as_ref().unwrap();
-        assert!(shape.shape_save.is_none());
+        assert!(view.saves.shape_save.is_none());
         assert!(shape.shape_edit.as_ref().unwrap().fault.is_some());
     }
 
@@ -990,7 +1015,7 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         let doc = view.document.as_mut().unwrap();
         let changed = format!("{}\nentity Other {{}}\n", doc.source);
         doc.change_text(changed.clone()).unwrap();
-        let result = view.take_shape_change(None).unwrap();
+        let (_, _, result) = view.take_shape_change(None).unwrap();
         assert!(result.unwrap_err().contains("The scene changed"));
         assert_eq!(view.document.as_ref().unwrap().source, changed);
     }
@@ -1067,5 +1092,70 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         assert!(viewport.kit.is_some());
         viewport.turn_to(&root.path().join("Fourth.scene.hor"));
         assert!(viewport.kit.is_none());
+    }
+
+
+    #[test]
+    fn saving_aside_then_switching_tabs_finishes_the_original_scene() {
+        let (root, mut shown) = shape();
+        open(&mut shown);
+        let view = shown.view_mut();
+        let original = view.document.as_ref().unwrap().path.clone();
+        let before = view.document.as_ref().unwrap().source.clone();
+        std::fs::write(&original, &before).unwrap();
+        view.document.as_mut().unwrap().now_on_disk(&before);
+        let other = root.path().join("Other.scene.hor");
+        let other_source = "scene 3d\nentity Other {}\n";
+        std::fs::write(&other, other_source).unwrap();
+
+        let (locked, ready) = channel();
+        let disk = std::thread::spawn(move || {
+            let _writer = EngineWorkspaceView::hold_project_writer();
+            locked.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        ready.recv().unwrap();
+        let edit = view.view3d.get_mut().as_mut().unwrap().shape_edit.as_mut().unwrap();
+        edit.selection = Some(Selection::Face(0));
+        view.press_shape(Part::Press(EXTRUDE));
+        assert!(view.save_aside());
+        assert_eq!(std::fs::read_to_string(&original).unwrap(), before);
+        view.load(other.clone());
+        view.finish_saves().unwrap();
+        let updated = std::fs::read_to_string(&original).unwrap();
+        assert_ne!(updated, before);
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), other_source);
+        assert_eq!(view.document.as_ref().unwrap().source, other_source);
+        view.load(original);
+        assert_eq!(view.document.as_ref().unwrap().source, updated);
+        disk.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_shape_write_is_reported_before_close_or_save() {
+        for close in [true, false] {
+            let (root, mut shown) = shape();
+            open(&mut shown);
+            let view = shown.view_mut();
+            let doc = view.document.as_mut().unwrap();
+            let before = doc.source.clone();
+            std::fs::write(&doc.path, &before).unwrap();
+            doc.now_on_disk(&before);
+            let shapes = root.path().join("Block.scene.hor.shapes");
+            std::fs::rename(&shapes, root.path().join("saved-shapes")).unwrap();
+            std::fs::write(&shapes, "A file where the shape folder should be.").unwrap();
+            view.view3d.get_mut().as_mut().unwrap().shape_edit.as_mut().unwrap().selection = Some(Selection::Face(0));
+            view.press_shape(Part::Press(EXTRUDE));
+            if close {
+                let error = view.finish_saves().unwrap_err();
+                assert!(error.contains(".shapes"), "{error}");
+                assert!(view.finish_saves().is_ok());
+            } else {
+                assert!(!view.save());
+            }
+            let doc = view.document.as_ref().unwrap();
+            assert_eq!(doc.source, before);
+            assert_eq!(std::fs::read_to_string(&doc.path).unwrap(), before);
+        }
     }
 }

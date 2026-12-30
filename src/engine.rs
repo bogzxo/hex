@@ -901,7 +901,7 @@ impl EngineWorkspaceView {
         }
         // The files of a project wait behind another one. Without any, only what isn't saved stays.
         if self.root.is_none() {
-            self.finish_saves();
+            let _ = self.finish_saves();
             self.open_documents.retain(|_, document| document.dirty());
             self.editors.close_saved();
         }
@@ -1068,7 +1068,7 @@ impl EngineWorkspaceView {
     /// unsaved changes. Gives the latter, whose files are left as they are.
     pub(crate) fn take_names(&mut self, names: &moved::Names) -> Vec<PathBuf> {
         let Some(root) = self.root.clone() else { return Vec::new() };
-        self.finish_saves();
+        let _ = self.finish_saves();
         let others = std::mem::take(&mut self.open_documents);
         self.open_documents = others.into_iter().map(|(path, document)| (names.of(&root, &path).unwrap_or(path), document)).collect();
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
