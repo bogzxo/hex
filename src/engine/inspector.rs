@@ -1685,3 +1685,22 @@ entity Rock { position: (-900, 0, 0), PrototypeBlock3D block {} }
         assert_eq!(rows::label_column(&font, &[], row), 128.0);
     }
 }
+
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn the_rooms_group_uses_square_metres_and_respects_the_filter() {
+        let text = "scene 3d\nentity House { FloorPlan3D plan {} }\n";
+        let document = Document::parse("House.scene.hor".into(), text.into()).unwrap();
+        let mut inspector = Inspector::default();
+        inspector.rooms.replace(Some(vec![("Kitchen".into(), 12.3)].into()));
+        let rooms = inspector.items(&document, 0, &[], None);
+        assert!(rooms.iter().any(|item| matches!(item, Item::Group { name, .. } if &**name == "Rooms")));
+        assert!(rooms.iter().any(|item| matches!(item, Item::Room { area, .. } if &**area == "12.3 m²")));
+        inspector.filter = "thickness".into();
+        assert!(!inspector.items(&document, 0, &[], None).iter().any(|item| matches!(item, Item::Room { .. })));
+    }
+}

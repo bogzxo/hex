@@ -58,6 +58,7 @@ struct Drag {
     distance: f32,
     typed: String,
     next: Option<FloorPlan>,
+    fault: Option<String>,
 }
 
 pub(in super::super) struct PlanPanel {
@@ -121,6 +122,9 @@ impl PlanPanel {
                         wall[0].distance(wall[1])
                     )));
                     lines.push(Line::Said(DELETE, "Delete Wall".into(), "Remove the wall and flag its openings"));
+                }
+                if let Some(fault) = self.drag.as_ref().and_then(|drag| drag.fault.as_ref()) {
+                    lines.push(Line::Note(fault.clone()));
                 }
                 lines.push(Line::Said(
                     EDIT_SHAPE,
@@ -372,7 +376,7 @@ impl EngineWorkspaceView {
                         index,
                         &panel.plan,
                         &next,
-                        |_, along| (i32::MAX as u32, along),
+                        |_, along| (floor_plan::MISSING_WALL, along),
                     );
                     if result.is_ok() {
                         panel.mode = 1;
@@ -506,6 +510,7 @@ impl EngineWorkspaceView {
                 distance: 0.0,
                 typed: String::new(),
                 next: None,
+                fault: None,
             });
             view.take_hold(Hold::Plan, point);
         }
@@ -552,7 +557,16 @@ impl EngineWorkspaceView {
             return;
         }
         drag.distance = metres;
-        drag.next = floor_plan::move_wall(&drag.plan, drag.wall, metres).ok();
+        match floor_plan::move_wall(&drag.plan, drag.wall, metres) {
+            Ok(next) => {
+                drag.next = Some(next);
+                drag.fault = None;
+            }
+            Err(why) => {
+                drag.next = None;
+                drag.fault = Some(why);
+            }
+        }
         if let Some((draft, id)) = drag.next.as_ref().zip(view.scene.id_of(index)) {
             components3d::preview_plan(&mut view.scene.world, id, draft.clone());
         } else {
@@ -638,7 +652,7 @@ fn remove_wall(document: &mut Document, index: usize, panel: &mut PlanPanel) -> 
     floor_plan::replace_plan(document, index, &panel.plan, &next, |old, along| {
         let old = old as usize;
         if old == wall || Some(old) == removed {
-            (i32::MAX as u32, along)
+            (floor_plan::MISSING_WALL, along)
         } else {
             (
                 (old - usize::from(old > removed.unwrap_or(wall))) as u32,

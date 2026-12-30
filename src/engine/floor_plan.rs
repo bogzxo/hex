@@ -1,3 +1,5 @@
+//! Writes outlines, walls and openings to a scene in one edit.
+
 use glam::{Vec2, Vec3, Vec4};
 use horizon::build3d::{FloorPlan, Opening};
 
@@ -5,6 +7,8 @@ use super::document::{self, Document, Write};
 
 pub(super) const PLAN: &str = "FloorPlan3D";
 pub(super) const OPENING: &str = "Opening3D";
+/// A wall that was removed while its opening remained in the scene.
+pub(super) const MISSING_WALL: u32 = i32::MAX as u32;
 const PATH: &str = "Path3D";
 
 pub(super) fn component(document: &Document, index: usize, kind: &str) -> Option<usize> {

@@ -12,7 +12,7 @@ use horizon_ui::{Cursor, Theme};
 use super::EngineWorkspaceView;
 use super::document::{self, Document};
 use super::gizmos::Tool;
-use super::viewport3d::ABOVE_GROUND;
+use super::viewport3d::{ABOVE_GROUND, Viewport3D};
 use super::ways;
 
 pub(super) const PATH: &str = "Path3D";
@@ -447,11 +447,11 @@ fn remap_plan_openings(document: &mut Document, index: usize, old: &Bend, new: &
     let before = &old.from.path.points;
     let after = &new.path.points;
     let count = before.len();
-    let missing = i32::MAX as u32;
+    let missing = super::floor_plan::MISSING_WALL;
     match old.held {
         Held::Point(at) if after.len() < count => {
             let previous = (at + count - 1) % count;
-            super::floor_plan::remap_openings(document, index, i32::MAX as usize, |wall, distance| {
+            super::floor_plan::remap_openings(document, index, missing as usize, |wall, distance| {
                 let wall = wall as usize;
                 if wall == at || wall == previous { (missing, distance) }
                 else { ((wall - usize::from(wall > at)) as u32, distance) }
@@ -460,7 +460,7 @@ fn remap_plan_openings(document: &mut Document, index: usize, old: &Bend, new: &
         Held::Between(at) if after.len() > count => {
             let edge = before[(at + 1) % count] - before[at];
             let split = (after[at + 1] - before[at]).dot(edge.normalize_or_zero()).clamp(0.0, edge.length());
-            super::floor_plan::remap_openings(document, index, i32::MAX as usize, |wall, distance| {
+            super::floor_plan::remap_openings(document, index, missing as usize, |wall, distance| {
                 let wall = wall as usize;
                 if wall == at && distance > split { ((at + 1) as u32, distance - split) }
                 else { ((wall + usize::from(wall > at)) as u32, distance) }
@@ -622,5 +622,34 @@ mod tests {
         assert_eq!((usual.path.points.len(), usual.grips(&usual.line().unwrap()).len()), (2, 7));
         let still = Path::of(&document("        points: [(1, 0, 0)],\n"), 0).unwrap();
         assert!(still.line().is_none() && still.pick(&ViewCamera::default().sight(AREA), AREA.center()).is_none());
+    }
+
+
+    #[test]
+    fn a_dragged_plan_corner_updates_the_door_while_the_preview_is_open() {
+        use super::super::script_saved_tests::Shown;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = "scene 3d\nentity House {\n    Path3D outline { points: [(0, 0, 0), (8, 0, 0), (8, 0, 5), (0, 0, 5)], closed: true, corners: sharp },\n    FloorPlan3D plan { roof: gable },\n    entity Door { Opening3D door { wall: 0, along: 2 } },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        view.follow_plan();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let eye = ViewCamera::towards(Vec3::new(-4.0, 14.0, -12.0), Vec3::new(3.0, 0.0, 2.0));
+        let sight = eye.sight(AREA);
+        viewport.stage.camera = eye;
+        let from = sight.on_screen(Vec3::ZERO).unwrap();
+        let to = sight.on_screen(Vec3::NEG_Z).unwrap();
+        assert!(view.grab_path(from, AREA));
+        assert!(view.bend_path(to, AREA, true, false));
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        horizon::components3d::show_buildings(&mut viewport.scene.world);
+        let door = viewport.scene.id_of(1).unwrap();
+        let position = viewport.scene.world.entity(door).unwrap().transform3d().unwrap().position;
+        assert!((position.z + 0.75).abs() < 0.02, "{position}");
+        assert!(view.end_bend(false));
+        assert_eq!(view.document.as_ref().unwrap().source, source);
     }
 }
