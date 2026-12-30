@@ -82,6 +82,26 @@ fn run(window: &mut Window) {
     press(window, stroke("Ctrl+Enter"));
 }
 
+#[test]
+fn a_named_unsaved_sql_tab_can_run_a_statement() {
+    let (mut window, folder, _) = with_a_shop("database-named-query", "");
+    app(&mut window).with_editor(|editor| {
+        editor.new_file_named("Query.sql");
+        editor.new_file_named("Query.sql");
+        assert_eq!(editor.active_language_id(), "sql");
+        assert!(editor.set_active_language_id(Some("plaintext")));
+        assert!(editor.set_active_language_id(None));
+        assert_eq!(editor.active_language_id(), "sql");
+    });
+    app(&mut window).browse_tabs_changed();
+    window.comes_to_rest();
+    window.types("SELECT 42");
+    run(&mut window);
+    let rows = heads(&mut window, "1 row, ");
+    assert_eq!(cells(app(&mut window), rows), [["42"]]);
+    done(folder, window);
+}
+
 fn stroke(keys: &str) -> KeyStroke {
     parse_chord(keys).expect("a shortcut").first
 }
