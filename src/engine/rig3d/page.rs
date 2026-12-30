@@ -297,7 +297,9 @@ impl Paged {
     pub fn refresh(&mut self) {
         let now = self.page.borrow().revision();
         if self.seen.replace(now) != Some(now) {
-            [&mut self.left, &mut self.cards, &mut self.right].map(|pane| pane.get_mut().touch());
+            for pane in [&mut self.left, &mut self.cards, &mut self.right] {
+                pane.get_mut().touch();
+            }
         }
     }
 

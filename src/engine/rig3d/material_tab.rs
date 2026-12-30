@@ -547,7 +547,8 @@ impl MaterialTab {
 fn eye(size: Vec2) -> ViewCamera {
     let half = (FIELD.to_radians() * 0.5).tan() * FILLS;
     let away = PREVIEW_DIAMETER * 0.5 / (half * (size.x / size.y.max(1.0)).clamp(0.1, 1.0));
-    let mut eye = ViewCamera { angles: ANGLES, fov: FIELD, speed: PREVIEW_DIAMETER, ..ViewCamera::towards(Vec3::Z * away, Vec3::ZERO) };
+    let mut eye = ViewCamera::towards(Vec3::Z * away, Vec3::ZERO);
+    (eye.angles, eye.fov, eye.speed) = (ANGLES, FIELD, PREVIEW_DIAMETER);
     eye.position = -eye.ahead() * away;
     eye
 }
