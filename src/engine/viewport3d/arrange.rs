@@ -217,7 +217,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    fn toggle_isolate(&mut self) {
+    pub(in crate::engine) fn toggle_isolate(&mut self) {
         if self.running {
             return;
         }
@@ -225,7 +225,8 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
         if view.scene.clear_isolation().is_none() && !chosen.is_empty() {
             view.read_now(document);
-            let paths = chosen.into_iter().map(|index| super::super::pipeline::path(document, index)).collect();
+            let numbered = super::super::pipeline::numbered_paths(document);
+            let paths = chosen.into_iter().filter_map(|index| numbered.get(index).cloned()).collect();
             view.scene.isolate(document, paths);
         }
         view.ground_known = false;

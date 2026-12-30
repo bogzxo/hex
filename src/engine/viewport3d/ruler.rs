@@ -5,8 +5,8 @@ use std::collections::VecDeque;
 use glam::{Vec2, Vec3};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon_core::Rect;
-use horizon_ui::overlay::{Form, Plate, PlateCorner, Shape, Sight, note, plane_meets};
-use horizon_ui::{Paint, Theme};
+use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneLabel, Shape, plane_meets, secondary_ink};
+use horizon_ui::Theme;
 
 use super::{OverScene, Viewport3D, ground};
 
@@ -32,9 +32,11 @@ impl Ruler {
         self.points.push(point);
     }
 
-    pub(super) fn clear(&mut self) {
+    pub(super) fn clear(&mut self) -> bool {
+        let had_points = !self.points.is_empty() || !self.waiting.is_empty();
         self.points.clear();
         self.waiting.clear();
+        had_points
     }
 
     pub(super) fn draw(&self, over: &mut OverScene, theme: &Theme) {
@@ -50,8 +52,9 @@ impl Ruler {
             over.shapes.push(line(self.points.clone(), 2.0, ink));
             let foot = Vec3::new(to.x, from.y, to.z);
             if (from.y - to.y).abs() >= 0.01 {
-                over.shapes.push(line(vec![*from, foot, *to], 1.0, ink.with_alpha(0.55)));
+                over.shapes.push(line(vec![*from, foot, *to], 1.0, secondary_ink(ink)));
             }
+            labels(&mut over.labels, *from, *to);
         }
         let mut plate = Plate::new(PlateCorner::BottomLeft).line("Ruler: click two points. Shift adds a segment. Escape clears.");
         if self.points.len() > 2 {
@@ -61,23 +64,16 @@ impl Ruler {
         over.plates.push(plate);
     }
 
-    pub(super) fn paint_labels(&self, ctx: &mut Paint<'_>, sight: &impl Sight, room: Rect) {
-        if !self.active {
-            return;
-        }
-        let [.., from, to] = self.points.as_slice() else { return };
-        let (distance, rise, angle) = measurements(*from, *to);
-        let mut label = |point: Vec3, by: Vec2, says: String| {
-            if let Some(at) = sight.on_screen(point).filter(|at| room.contains(*at)) {
-                note(ctx.canvas, ctx.font, ctx.theme, at + by, &says, room);
-            }
-        };
-        label(from.lerp(*to, 0.5), Vec2::new(0.0, -18.0), format!("{distance:.2} m"));
-        if rise.abs() >= 0.01 {
-            let foot = Vec3::new(to.x, from.y, to.z);
-            label(foot.lerp(*to, 0.5), Vec2::new(34.0, 0.0), format!("{rise:+.2} m"));
-            label(from.lerp(foot, 0.5), Vec2::new(0.0, 18.0), format!("{angle:.1}°"));
-        }
+}
+
+fn labels(into: &mut Vec<SceneLabel>, from: Vec3, to: Vec3) {
+    let (distance, rise, angle) = measurements(from, to);
+    let mut label = |at, offset, text| into.push(SceneLabel { at, offset, text });
+    label(from.lerp(to, 0.5), Vec2::new(0.0, -18.0), format!("{distance:.2} m"));
+    if rise.abs() >= 0.01 {
+        let foot = Vec3::new(to.x, from.y, to.z);
+        label(foot.lerp(to, 0.5), Vec2::new(34.0, 0.0), format!("{rise:+.2} m"));
+        label(from.lerp(foot, 0.5), Vec2::new(0.0, 18.0), format!("{angle:.1}°"));
     }
 }
 

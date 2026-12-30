@@ -224,7 +224,6 @@ impl Document {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     const LAMP: &str = "prefab 3d\nentity Lamp {\n    Mesh3D mesh {\n        asset: \"lamp.glb\",\n    },\n    OmniLight3D light {\n        range: 8,\n    },\n\n    \

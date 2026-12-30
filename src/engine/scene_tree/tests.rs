@@ -13,7 +13,7 @@ fn tree_of(document: &Document) -> SceneTree {
 
 fn learn(tree: &mut SceneTree, document: &Document, selected: Option<usize>, also: &[usize]) {
     let pictures: Rc<[Option<Rc<Path>>]> = Rc::from([]);
-    tree.learn(&Now { doc: Some(document), pictures: &pictures, selected, also, running: false });
+    tree.learn(&Now { doc: Some(document), pictures: &pictures, selected, also, running: false, isolated_out: None, sets: &[] });
 }
 
 /// The names from the top down, each with a dash for how far in it stands.
@@ -146,7 +146,7 @@ fn nothing_is_listed_again_while_nothing_changes() {
     let document = document(YARD);
     let mut tree = tree_of(&document);
     let pictures: Rc<[Option<Rc<Path>>]> = Rc::from([]);
-    let now = |selected, also| Now { doc: Some(&document), pictures: &pictures, selected, also, running: false };
+    let now = |selected, also| Now { doc: Some(&document), pictures: &pictures, selected, also, running: false, isolated_out: None, sets: &[] };
     tree.learn(&now(Some(1), &[]));
     let rows = Rc::clone(&tree.rows);
     assert!(!tree.is_behind(&now(Some(1), &[])));

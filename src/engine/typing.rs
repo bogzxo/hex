@@ -207,7 +207,8 @@ impl Editor {
             Edit::State(_) => "Snapshot name",
             Edit::Tag => "Find or create a tag",
             Edit::Preset => "New preset",
-            Edit::SelectionSet => "Selection set name",
+            Edit::SelectionSet | Edit::RenameSet(_) => "Selection set name",
+            Edit::SavedView(_) => "Saved view name",
             Edit::Field(_, property) => &property.key,
         }
     }
@@ -217,7 +218,8 @@ impl Editor {
         match &self.kind {
             Edit::State(_) => Some(Hit::PlayMenu),
             Edit::Preset => Some(Hit::Environment(environment3d::Press::SavePreset)),
-            Edit::SelectionSet => Some(Hit::SelectionSets),
+            Edit::SelectionSet | Edit::RenameSet(_) => Some(Hit::SelectionSets),
+            Edit::SavedView(_) => Some(Hit::View3D(super::viewport3d::Chip::Cameras)),
             _ => None,
         }
     }
@@ -241,7 +243,7 @@ impl EngineWorkspaceView {
         let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
         match &editor.kind {
             Edit::Values => find(&Hit::FindValues),
-            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset | Edit::SelectionSet => None,
+            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset | Edit::SelectionSet | Edit::RenameSet(_) | Edit::SavedView(_) => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {

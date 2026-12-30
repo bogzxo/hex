@@ -1,35 +1,34 @@
 //! Preview the navigation surface and test a route without running the scene.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use glam::{Vec2, Vec3};
 use horizon::components3d::NavMesh3D;
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
-use horizon::scene_view::CameraSight;
 use horizon::walk::Tile;
 use horizon_agent::Cancel;
-use horizon_core::{Color, Rect};
-use horizon_ui::overlay::{Form, Plate, PlateCorner, Shape};
+use horizon_core::Rect;
+use horizon_ui::Theme;
+use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneSurface, Shape};
 
 use super::super::document::Document;
 use super::super::library3d::Library3D;
 use super::measure::{Measurer, OnFoot};
 use super::{OverScene, Viewport3D};
 
-const FILL: Color = Color::rgba8(66, 163, 255, 85);
-const EDGE: Color = Color::rgba8(80, 170, 255, 193);
-const DARK: Color = Color::rgba8(18, 32, 57, 170);
-const PATH: Color = Color::rgb8(255, 208, 101);
-const MOST_DRAWN: usize = 16_000;
+const MOST_DRAWN: usize = 4_000;
 const LIFT: Vec3 = Vec3::new(0.0, 0.03, 0.0);
 
 type Request = (u64, Option<EntityId>);
 
 struct Preview {
     ground: OnFoot,
-    triangles: Vec<[Vec3; 3]>,
+    triangles: Arc<[[Vec3; 3]]>,
     tiles: usize,
     name: String,
 }
@@ -38,6 +37,38 @@ struct Working {
     request: Request,
     stop: Cancel,
     answer: Receiver<Result<Preview, String>>,
+}
+
+struct Bake {
+    path: PathBuf,
+    text: String,
+    config: Option<(NavMesh3D, Vec3)>,
+    name: String,
+    stop: Cancel,
+    reply: Sender<Result<Preview, String>>,
+}
+
+impl Bake {
+    fn run(self, library: Rc<Library3D>) {
+        let Self { path, text, config, name, stop, reply } = self;
+        let build = || {
+            let document = Document::parse(path, text)?;
+            let goes_on = || !stop.is_stopped();
+            let measured = Measurer::new(library, &document, &goes_on);
+            let ground = measured.navigation(config.as_ref(), &goes_on)?;
+            let mut triangles = Vec::new();
+            let mut tiles = BTreeSet::<Tile>::new();
+            ground.surface(|tile, triangle| {
+                tiles.insert(tile);
+                triangles.push(triangle.map(|at| at + LIFT));
+            });
+            if triangles.is_empty() {
+                return Err("The selected agent has no walkable surface here.".to_owned());
+            }
+            Ok(Preview { ground, triangles: triangles.into(), tiles: tiles.len(), name })
+        };
+        let _ = reply.send(build());
+    }
 }
 
 impl Drop for Working {
@@ -51,6 +82,7 @@ pub(super) struct Navigation {
     pub(super) shows: bool,
     pub(super) tests_path: bool,
     wanted: Option<Request>,
+    baker: Option<Sender<Bake>>,
     working: Option<Working>,
     preview: Option<Preview>,
     error: Option<String>,
@@ -60,6 +92,26 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    fn begin(&mut self, request: Request, root: PathBuf, path: PathBuf, text: String, config: Option<(NavMesh3D, Vec3)>, name: String) -> Result<(), String> {
+        if self.baker.is_none() {
+            let (baker, jobs) = channel::<Bake>();
+            std::thread::Builder::new().name("hex-navigation".into()).spawn(move || {
+                let library = Library3D::new(&root);
+                for job in jobs {
+                    job.run(Rc::clone(&library));
+                }
+            }).map_err(|why| why.to_string())?;
+            self.baker = Some(baker);
+        }
+        let stop = Cancel::default();
+        let (reply, answer) = channel();
+        let job = Bake { path, text, config, name, stop: stop.clone(), reply };
+        self.baker.as_ref().ok_or("The navigation worker couldn't start.")?.send(job)
+            .map_err(|_| "The navigation worker ended.".to_owned())?;
+        self.working = Some(Working { request, stop, answer });
+        Ok(())
+    }
+
     pub(super) fn toggle(&mut self) {
         if self.shows {
             *self = Self::default();
@@ -68,44 +120,40 @@ impl Navigation {
         }
     }
 
-    pub(super) fn clear_path(&mut self) {
+    pub(super) fn clear_path(&mut self) -> bool {
+        let had_path = !self.points.is_empty() || !self.waiting.is_empty();
         self.waiting.clear();
         self.points.clear();
         self.route = None;
+        had_path
     }
 
-    pub(super) fn draw(&self, over: &mut OverScene, sight: &CameraSight) {
+    pub(super) fn draw(&self, over: &mut OverScene, theme: &Theme) {
         if !self.shows {
             return;
         }
         let mut plate = Plate::new(PlateCorner::BottomLeft);
         if let Some(preview) = &self.preview {
-            let room = sight.area();
-            let visible = preview.triangles.iter().filter(|triangle| {
-                let [min, max] = [Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)];
-                let (min, max) = triangle.iter().filter_map(|at| sight.on_screen(*at))
-                    .fold((min, max), |(min, max), at| (min.min(at), max.max(at)));
-                min.cmple(room.max()).all() && max.cmpge(room.min()).all()
-            });
-            for triangle in visible.take(MOST_DRAWN) {
-                over.shapes.push(Shape::new(Form::Area(triangle.to_vec())).filled(FILL).lined(1.8, DARK));
-                over.shapes.push(Shape::new(Form::Line { places: triangle.to_vec(), is_closed: true }).lined(0.8, EDGE));
-            }
+            over.surface = Some(SceneSurface { triangles: Arc::clone(&preview.triangles), ink: theme.info(), limit: MOST_DRAWN });
             plate = plate.line(format!("Navigation mesh · {} triangles in {} tiles", preview.triangles.len(), preview.tiles));
+            if preview.triangles.len() > MOST_DRAWN {
+                plate = plate.line(format!("Preview shows up to {MOST_DRAWN} visible triangles"));
+            }
             plate = plate.line(format!("{} · {}", preview.name, preview.ground.says()));
         } else {
             plate = plate.line(self.error.as_deref().unwrap_or("Building navigation mesh…"));
         }
         if self.tests_path {
+            let ink = theme.warning();
             for at in &self.points {
-                over.shapes.push(Shape::new(Form::Dot { at: *at + LIFT, size: 5.0 }).filled(PATH));
+                over.shapes.push(Shape::new(Form::Dot { at: *at + LIFT, size: 5.0 }).filled(ink));
             }
             let how = match self.route.as_ref() {
                 Some((route, complete)) => {
                     let places: Vec<_> = route.iter().map(|at| *at + LIFT).collect();
-                    over.shapes.push(Shape::new(Form::Line { places, is_closed: false }).lined(3.0, PATH));
+                    over.shapes.push(Shape::new(Form::Line { places, is_closed: false }).lined(3.0, ink));
                     if !complete && let Some(end) = route.last() {
-                        over.shapes.push(Shape::new(Form::Dot { at: *end + LIFT, size: 6.0 }).filled(PATH));
+                        over.shapes.push(Shape::new(Form::Dot { at: *end + LIFT, size: 6.0 }).filled(ink));
                     }
                     if *complete { "Route found" } else { "The route ends short of the goal" }
                 }
@@ -177,34 +225,8 @@ impl Viewport3D {
             });
             let name = area.and_then(|id| world.entity(id)).map_or("Default agent".to_owned(), |node| node.name.clone());
             let (root, path, text) = (self.library.root.clone(), document.path.clone(), document.source.clone());
-            let stop = Cancel::default();
-            let cancel = stop.clone();
-            let (reply, answer) = channel();
-            let started = std::thread::Builder::new().name("hex-navigation".into()).spawn(move || {
-                let build = || {
-                    let document = Document::parse(path, text)?;
-                    let goes_on = || !cancel.is_stopped();
-                    let measured = Measurer::new(Library3D::new(&root), &document, &goes_on);
-                    let ground = measured.navigation(config.as_ref(), &goes_on).ok_or_else(|| {
-                        "No navigation mesh here. Add a NavMesh3D around a walkable part of the scene.".to_owned()
-                    })?;
-                    let mut triangles = Vec::new();
-                    let mut tiles = BTreeSet::<Tile>::new();
-                    ground.surface(|tile, triangle| {
-                        tiles.insert(tile);
-                        triangles.push(triangle.map(|at| at + LIFT));
-                    });
-                    if triangles.is_empty() {
-                        return Err("The selected agent has no walkable surface here.".to_owned());
-                    }
-                    Ok(Preview { ground, triangles, tiles: tiles.len(), name })
-                };
-                let _ = reply.send(build());
-            });
-            if let Err(why) = started {
-                nav.error = Some(why.to_string());
-            } else {
-                nav.working = Some(Working { request, stop, answer });
+            if let Err(why) = nav.begin(request, root, path, text, config, name) {
+                nav.error = Some(why);
             }
         }
         let mut changed = before != (nav.preview.is_some(), nav.error.is_some());

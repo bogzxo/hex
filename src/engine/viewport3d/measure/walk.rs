@@ -45,15 +45,20 @@ impl Measurer {
     }
 
     /// Preview an authored navigation area with its configured agent dimensions.
-    pub fn navigation(&self, area: Option<&(NavMesh3D, Vec3)>, goes_on: &dyn Fn() -> bool) -> Option<OnFoot> {
+    pub fn navigation(&self, area: Option<&(NavMesh3D, Vec3)>, goes_on: &dyn Fn() -> bool) -> Result<OnFoot, String> {
         let shores = self.shores();
-        if let Some((own, middle)) = area {
+        let default = NavMesh3D::default();
+        let (low, high, own) = if let Some((own, middle)) = area {
             let half = own.size * 0.5;
-            self.make_ground(*middle - half, *middle + half, own, &shores, goes_on)
+            (*middle - half, *middle + half, own)
         } else {
-            let (low, high) = self.reaches()?;
-            self.make_ground(low - Vec3::Y * ABOVE, high + Vec3::Y * ABOVE, &NavMesh3D::default(), &shores, goes_on)
+            let (low, high) = self.reaches().ok_or("There is no walkable geometry in this scene.")?;
+            (low - Vec3::Y * ABOVE, high + Vec3::Y * ABOVE, &default)
+        };
+        if (high - low).with_y(0.0).max_element() > MOST {
+            return Err(format!("The navigation preview covers up to {MOST:.0} m on either horizontal side. Select a smaller NavMesh3D."));
         }
+        self.make_ground(low, high, own, &shores, goes_on).ok_or_else(|| "The navigation mesh could not be built in this area.".to_owned())
     }
 
     fn make_ground(&self, low: Vec3, high: Vec3, own: &NavMesh3D, shores: &Shores3D, goes_on: &dyn Fn() -> bool) -> Option<OnFoot> {

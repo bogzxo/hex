@@ -104,7 +104,6 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
-use horizon_ui::look::parts;
 use assets_dock::{AssetsDock, Category, Tab};
 use color_value::Picking;
 use curve_popover::Popover;
@@ -165,6 +164,9 @@ enum Hit {
     /// An entry of a list of the panel for scattering.
     Scatter(viewport3d::Offers, String),
     Replace(String),
+    RenameSet(String),
+    ConfirmDeleteSet(String),
+    DeleteSet(String),
     /// The icon of an entity in the 3D view.
     Mark(usize),
     /// Puts down markers, of the kind with this name or of the last one.
@@ -504,6 +506,8 @@ enum Edit {
     /// What a new preset of the environment is called.
     Preset,
     SelectionSet,
+    RenameSet(String),
+    SavedView(usize),
 }
 
 struct Pictures {
@@ -531,11 +535,13 @@ enum Popup {
     Qualities,
     Lights,
     Cameras,
+    ManageViews(viewport3d::ViewMenu),
     MoreTools,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
     Replace(Rc<[String]>),
     SelectionSets,
+    ManageSets(viewport3d::SetMenu),
     /// The tags of the project, for the field that they are in.
     Tags(Property, Vec<String>),
     /// The kinds of markers.
@@ -588,10 +594,10 @@ impl Popup {
             Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
             Self::Qualities => Some(Hit::View3D(viewport3d::Chip::Qualities)),
             Self::Lights => Some(Hit::View3D(viewport3d::Chip::Lights)),
-            Self::Cameras => Some(Hit::View3D(viewport3d::Chip::Cameras)),
+            Self::Cameras | Self::ManageViews(_) => Some(Hit::View3D(viewport3d::Chip::Cameras)),
             Self::MoreTools => Some(Hit::View3D(viewport3d::Chip::MoreTools)),
             Self::Arrange | Self::Replace(_) => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
-            Self::SelectionSets => Some(Hit::SelectionSets),
+            Self::SelectionSets | Self::ManageSets(_) => Some(Hit::SelectionSets),
             Self::Create => Some(Hit::AddEntity),
             Self::Components => Some(Hit::AddComponent),
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
@@ -1227,8 +1233,11 @@ impl EngineWorkspaceView {
 
     pub(crate) fn set_runtime(&mut self, running: bool, paused: bool) {
         if running && !self.running {
-            if let Some(view) = self.view3d.get_mut().as_mut() && view.scene.clear_isolation().is_some() {
-                view.scene.read_again();
+            if let Some(view) = self.view3d.get_mut().as_mut() {
+                view.forget_fall();
+                if view.scene.clear_isolation().is_some() {
+                    view.scene.read_again();
+                }
             }
             self.editors.go_behind();
             self.play_document = self.document.clone();
@@ -1965,6 +1974,7 @@ impl EngineWorkspaceView {
             Popup::Qualities => self.quality_menu(),
             Popup::Lights => self.light_menu(),
             Popup::Cameras => self.camera_menu(),
+            Popup::ManageViews(menu) => self.manage_views_menu(*menu),
             Popup::MoreTools => self.more_tools_3d(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Replace(files) => {
@@ -1973,6 +1983,7 @@ impl EngineWorkspaceView {
                 best_first(all, &filter).into_iter().take(MOST_FILES).collect()
             }
             Popup::SelectionSets => self.selection_sets_menu(),
+            Popup::ManageSets(menu) => self.manage_sets_menu(menu),
             Popup::Tags(_, names) => self.tag_menu(names),
             Popup::Kinds => self.kind_menu(),
             Popup::Scatter(offers, all) => {
@@ -2143,6 +2154,20 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
+            Edit::SavedView(slot) => {
+                if let Err(why) = self.rename_view(slot, editor.text()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::RenameSet(ref name) => {
+                if let Err(why) = self.rename_set(name.clone(), editor.text()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
             Edit::Values => {}
         }
         self.popup = None;
@@ -2224,6 +2249,9 @@ impl EngineWorkspaceView {
             Some(Hit::AddEntity) => self.toggle_create(),
             Some(Hit::SelectionSets) => self.show_selection_sets(),
             Some(Hit::SelectionSet(at)) => self.recall_selection_set(at),
+            Some(Hit::RenameSet(name)) => self.begin_rename_set(name),
+            Some(Hit::ConfirmDeleteSet(name)) => self.popup = Some(Popup::ManageSets(viewport3d::SetMenu::ConfirmDelete(name))),
+            Some(Hit::DeleteSet(name)) => self.delete_set(name),
             Some(Hit::PlaceMarks) => self.place_marks(),
             Some(Hit::PlaceKind(kind)) => self.place_kind(&kind),
             Some(Hit::NewKind) => self.new_kind(),
@@ -2618,6 +2646,7 @@ impl EngineWorkspaceView {
         if self.shows_environment() {
             self.paint_environment(ctx, layout.inspect, hits);
         } else {
+            let isolated = self.view3d.borrow().as_ref().is_some_and(|view| view.scene.isolation_counts().is_some());
             self.inspector.paint(
                 ctx,
                 (layout.inspect, self.side_room(layout.inspect)),
@@ -2626,7 +2655,7 @@ impl EngineWorkspaceView {
                 &self.also(),
                 self.project.as_deref(),
                 &self.thumbs,
-                self.pointer(),
+                (self.pointer(), isolated),
                 hits,
             );
         }

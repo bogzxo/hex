@@ -2,6 +2,7 @@
 
 use glam::{Affine3A, Quat, Vec3};
 use horizon::components3d::Mesh3D;
+use horizon::core::diagnostics::SlowRender;
 use horizon::physics3d::{Ground3D, Settling};
 use horizon::scene::{EntityId, Transform3D};
 use horizon_ui::overlay::Span;
@@ -158,6 +159,7 @@ impl Falling {
 impl Viewport3D {
     /// The points of a block or a model in the world that its convex hull is made of.
     fn hull_points(&self, id: EntityId) -> Vec<Vec3> {
+        let _slow = SlowRender::scope("the model hull", "prepare drop");
         let world = &self.scene.world;
         let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
         match (mesh, world.world_matrix(id)) {
@@ -171,6 +173,7 @@ impl Viewport3D {
 
     /// The ground in some regions: whatever carries and isn't `without`, and the terrain.
     fn ground_in(&self, regions: &[Span], without: &std::collections::HashSet<EntityId>) -> Vec<[Vec3; 3]> {
+        let _slow = SlowRender::scope("the ground", "prepare drop");
         let mut ground = Vec::new();
         for id in self.grounds().into_iter().filter(|id| !without.contains(id)) {
             let Some(own) = self.box_of(id) else { continue };
@@ -200,8 +203,10 @@ impl Viewport3D {
 
     /// Everything that is chosen, ready to fall.
     fn begin_fall(&self, document: &Document, chosen: &[usize]) -> Result<Falling, String> {
+        let _slow = SlowRender::scope("the selection", "prepare drop");
         let goes = selection::tops(document, chosen);
         let family = self.families(&goes);
+        let solids = self.solids();
         let (mut things, mut parts, mut spans) = (vec![], vec![], vec![]);
         for index in goes {
             let node = &document.entities[index];
@@ -210,12 +215,12 @@ impl Viewport3D {
                 continue;
             }
             let own = self.families(&[index]);
-            let solids: Vec<_> = self.solids().into_iter().filter(|id| own.contains(id)).collect();
+            let solids = || solids.iter().copied().filter(|id| own.contains(id));
             let waits = |id: &EntityId| self.scene.world.get::<Mesh3D>(*id).is_some() && self.box_of(*id).is_none();
-            if solids.iter().any(waits) {
+            if solids().any(|id| waits(&id)) {
                 return Err(format!("The model of {} is still loading", node.name));
             }
-            let corners: Vec<_> = solids.into_iter().map(|id| self.hull_points(id)).filter(|corners| !corners.is_empty()).collect();
+            let corners: Vec<_> = solids().map(|id| self.hull_points(id)).filter(|corners| !corners.is_empty()).collect();
             // A lamp or a mark has nothing that could lie on something.
             let Some(span) = span_of(corners.iter().flatten().copied()) else { continue };
             things.push(Thing { index, place: node.place(&document.source), parent, world: document.world3(index) });
@@ -258,7 +263,7 @@ impl Viewport3D {
     }
 
     /// Everything is where it was before it fell.
-    pub(super) fn forget_fall(&mut self) {
+    pub(in crate::engine) fn forget_fall(&mut self) {
         if self.falling.take().is_some() {
             self.scene.read_again();
         }
@@ -268,6 +273,10 @@ impl Viewport3D {
 impl EngineWorkspaceView {
     /// Lets everything that is chosen fall in the viewport. The places are written when it lies still.
     pub(super) fn drop_chosen(&mut self) {
+        if self.running {
+            self.result(Err("Stop Play before dropping the selection.".to_owned()));
+            return;
+        }
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
         if view.drags() || view.is_falling() {
@@ -276,7 +285,13 @@ impl EngineWorkspaceView {
         if !view.scene.is_up_to_date(document) {
             view.scene.read(document);
         }
-        match view.begin_fall(document, &chosen) {
+        // Isolation changes the picture. The hidden floor still carries.
+        let isolated = view.scene.clear_isolation();
+        let falling = view.begin_fall(document, &chosen);
+        if let Some(paths) = isolated {
+            view.scene.isolate(document, paths);
+        }
+        match falling {
             Ok(falling) => view.falling = Some(falling),
             Err(why) => self.result(Err(why)),
         }
@@ -376,6 +391,33 @@ mod tests {
         fall(&mut shown);
         let height = place(&shown, "High").position.y;
         assert!((height - 3.5).abs() < 0.04, "High should rest on the mirrored floor, so its centre is at 3.5 m. Got {height} m.");
+    }
+
+    #[test]
+    fn play_cancels_a_fall_and_refuses_another_drop() {
+        let mut shown = Shown::new(SCENE);
+        shown.look();
+        shown.view_mut().choose(vec![1]);
+        shown.view_mut().drop_chosen();
+        assert!(shown.view_mut().follow_fall(STEP));
+        shown.view_mut().set_runtime(true, false);
+        assert!(!shown.view_mut().follow_fall(STEP));
+        shown.view_mut().drop_chosen();
+        assert!(!shown.view_mut().follow_fall(STEP));
+        shown.view_mut().set_runtime(false, false);
+        assert_eq!(shown.source(), SCENE);
+    }
+
+    #[test]
+    fn an_isolated_box_still_drops_onto_the_hidden_floor() {
+        let source = SCENE.replace("position: (0, -0.5, 0),", "position: (0, 2.5, 0),");
+        let mut shown = Shown::new(&source);
+        shown.look();
+        shown.view_mut().choose(vec![2]);
+        assert!(shown.view_mut().arrange_action("isolate"));
+        fall(&mut shown);
+        let height = place(&shown, "High").position.y;
+        assert!((height - 3.5).abs() < 0.04, "High fell to {height} m");
     }
 
     #[test]

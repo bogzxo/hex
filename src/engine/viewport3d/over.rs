@@ -55,17 +55,17 @@ const TOOLS: &[ToolbarTool] = &[
         face: |view, _| Face::text(if view.own_axes { "Local" } else { "World" }), shown: |_, view| Some(view.own_axes),
     },
     ToolbarTool {
+        name: "Ruler", group: "Measure", hit: Hit::View3D(Chip::Ruler), hint: "Ruler: measure between points",
+        face: |_, _| Face::icon(Icon::MEASURE), shown: |_, view| Some(view.ruler.active),
+    },
+    ToolbarTool {
         name: "Arrange", group: "Arrange", hit: Hit::Arrange(Arrange::Menu),
         hint: "Align, distribute or group what is selected",
         face: |_, _| Face::text("Arrange").that_opens(), shown: |editor, _| (editor.chosen().len() > 1).then_some(false),
     },
     ToolbarTool {
-        name: "Ruler", group: "Measure", hit: Hit::View3D(Chip::Ruler), hint: "Ruler: measure between points",
-        face: |_, _| Face::icon(Icon::MEASURE), shown: |_, view| Some(view.ruler.active),
-    },
-    ToolbarTool {
         name: "Isolate", group: "View", hit: Hit::Arrange(Arrange::Isolate), hint: "Isolate selection (Shift+H)",
-        face: |_, _| Face::icon(Icon::EYE),
+        face: |view, _| if view.scene.isolation_counts().is_some() { Face::text("Exit Isolate") } else { Face::icon(Icon::EYE) },
         shown: |editor, view| {
             (!editor.running && (editor.selected().is_some() || view.scene.isolation_counts().is_some())).then_some(view.scene.isolation_counts().is_some())
         },
@@ -231,7 +231,7 @@ impl EngineWorkspaceView {
         let culls = [heading("Culling"), entry("Freeze Culling", Chip::Freeze)].into_iter().chain(culls);
         let mut entries: Vec<_> = views.chain(culls).chain([heading("Motion"), entry("Realtime", Chip::Wind)]).collect();
         if !self.running {
-            entries.extend([heading("Show"), entry("Navigation Mesh", Chip::Navigation)]);
+            entries.extend([heading("Show"), entry("Grid Snap", Chip::Grid), entry("Navigation Mesh", Chip::Navigation)]);
             if self.view3d.borrow().as_ref().is_some_and(|view| view.navigation.shows) {
                 entries.push(entry("Test Navigation Path", Chip::NavigationPath));
             }
@@ -273,9 +273,11 @@ impl EngineWorkspaceView {
         match chip {
             Chip::Frame(false) => "F",
             Chip::Frame(true) => "Shift+F",
+            Chip::Grid => "G",
             Chip::Flat => "Num 5",
             Chip::Look(axis, is_ahead) => SIDES.iter().find(|(side, ..)| *side == (axis, is_ahead)).map_or("", |(.., key)| key),
             Chip::SavedView(slot) => saved_views::NUMBERS.get(slot).copied().unwrap_or(""),
+            Chip::ManageViews(ViewMenu::Slot(slot)) => saved_views::NUMBERS.get(slot).copied().unwrap_or(""),
             Chip::SaveView(slot) => saved_views::SAVE_KEYS.get(slot).copied().unwrap_or(""),
             Chip::AsTheScene => self.view3d.borrow().as_ref().map_or("", |view| name_of(view.quality(Quality3D::Auto))),
             _ => "",
@@ -321,7 +323,7 @@ impl EngineWorkspaceView {
         over.plates.extend([numbers(view), legend(view.stage.debug, &view.stats)]);
         view.ruler.draw(over, theme);
         if !self.running {
-            view.navigation.draw(over, sight);
+            view.navigation.draw(over, theme);
         }
         if let Some((shown, total)) = view.scene.isolation_counts() {
             over.plates.push(Plate::new(PlateCorner::BottomLeft).line(format!("Isolated {shown} of {total} entities. Shift+H to exit.")));
@@ -395,7 +397,8 @@ impl EngineWorkspaceView {
         if dragged.is_none() && bend.is_none() && !view.ruler.active {
             self.lay_ranges(view, sight, over);
         }
-        over.held = dragged.map(|dragged| Grasp::Tool(dragged.pull.grip)).or(bend.map(|bend| Grasp::Path(bend.held)));
+        over.held = dragged.map(|dragged| Grasp::Tool(dragged.pull.grip)).or(bend.map(|bend| Grasp::Path(bend.held)))
+            .or(view.range_drag.as_ref().and_then(|drag| drag.grip()).map(Grasp::Range));
         let says = dragged.map(|dragged| &dragged.says).or(bend.map(|bend| &bend.says))
             .or(view.range_drag.as_ref().map(|drag| &drag.says));
         over.note = self.hover.zip(says.cloned());

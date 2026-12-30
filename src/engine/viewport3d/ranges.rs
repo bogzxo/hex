@@ -6,10 +6,11 @@ use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::{AudioArea3D, AudioSource3D, OmniLight3D, SpotLight3D};
 use horizon::scene_view::CameraSight;
 use horizon_core::{Color, Rect};
-use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, Shape, plane_meets, stepped};
+use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, SceneLabel, Shape, plane_meets, secondary_ink, stepped};
 use horizon_ui::Cursor;
 
 use super::{EngineWorkspaceView, Grasp, OverScene, Viewport3D};
+use super::super::{document, markers3d};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine) struct Grip {
@@ -25,25 +26,47 @@ enum Value {
     Size { size: Vec3, axis: usize, metres_per_unit: f32 },
 }
 
+#[derive(Clone, Copy)]
+enum Preview {
+    Number(f32),
+    Size(Vec3),
+}
+
+impl Preview {
+    fn text(self) -> String {
+        match self {
+            Self::Number(value) => format!("{value:.2}"),
+            Self::Size(size) => document::triple(size),
+        }
+    }
+
+    fn number(self) -> Option<f32> {
+        match self {
+            Self::Number(value) => Some(value),
+            Self::Size(_) => None,
+        }
+    }
+}
+
 impl Value {
-    fn read(self, amount: f32, grid: Option<f32>) -> Option<(String, String)> {
+    fn read(self, amount: f32, grid: Option<f32>) -> Option<(Preview, String)> {
         if !amount.is_finite() {
             return None;
         }
         Some(match self {
             Self::Distance { least, most } => {
                 let metres = stepped(amount, grid).clamp(least, most);
-                (format!("{metres:.2}"), format!("{metres:.2} m"))
+                (Preview::Number(metres), format!("{metres:.2} m"))
             }
             Self::Angle { reach, least } => {
                 let angle = (amount / reach).clamp(0.0, 1.0).asin().to_degrees();
                 let angle = stepped(angle, grid.map(|_| 1.0)).clamp(least, 89.0);
-                (format!("{angle:.2}"), format!("{angle:.2}°"))
+                (Preview::Number(angle), format!("{angle:.2}°"))
             }
             Self::Size { mut size, axis, metres_per_unit } => {
                 let metres = stepped(amount * 2.0, grid).max(0.01);
                 size[axis] = metres / metres_per_unit;
-                (super::document::triple(size), format!("{metres:.2} m"))
+                (Preview::Size(size), format!("{metres:.2} m"))
             }
         })
     }
@@ -80,11 +103,17 @@ impl Range {
 pub(super) struct Drag {
     index: usize,
     range: Range,
-    before: String,
     revision: u64,
     offset: f32,
     plane: Vec3,
+    preview: Option<Preview>,
     pub(super) says: String,
+}
+
+impl Drag {
+    pub(super) fn grip(&self) -> Option<Grip> {
+        self.range.grip
+    }
 }
 
 fn circle(at: Vec3, across: Vec3, up: Vec3, radius: f32, ink: Color) -> Shape {
@@ -115,8 +144,14 @@ impl EngineWorkspaceView {
         let (_, turn, at) = place.to_scale_rotation_translation();
         let (ahead, right, up) = (turn * Vec3::NEG_Z, turn * Vec3::X, turn * Vec3::Y);
         let (camera_right, camera_up) = (sight.camera().rotation() * Vec3::X, sight.camera().rotation() * Vec3::Y);
-        let bulb = Color::rgb8(255, 210, 122);
-        let sound = Color::rgb8(92, 207, 203);
+        let bulb = markers3d::light_ink();
+        let sound = markers3d::sound_ink();
+        let preview = |kind: &str, field| {
+            let drag = view.range_drag.as_ref().filter(|drag| drag.index == index && drag.revision == document.revision())?;
+            let grip = drag.grip()?;
+            (grip.field == field && node.components.get(grip.component)?.kind == kind).then_some(drag.preview).flatten()
+        };
+        let number = |kind, field, usual| preview(kind, field).and_then(Preview::number).unwrap_or(usual);
         let mut ranges = Vec::new();
         let mut add = |kind: &str, field, label, at, along, value: f32, edit, ink| {
             if !value.is_finite() {
@@ -130,43 +165,55 @@ impl EngineWorkspaceView {
         let metres = |least, most| Value::Distance { least, most };
         let outline = |reach, ink| Shape::new(Form::Ellipsoid { place: Affine3A::from_translation(at), half: Vec3::splat(reach) }).lined(1.5, ink);
         if let Some(light) = world.get::<OmniLight3D>(entity).filter(|light| light.range.is_finite() && light.range > 0.0) {
-            into.push(outline(light.range, bulb));
-            add("OmniLight3D", "range", "Light Range", at, camera_right, light.range, metres(0.01, f32::MAX), bulb);
+            let range = number("OmniLight3D", "range", light.range);
+            into.push(outline(range, bulb));
+            add("OmniLight3D", "range", "Light Range", at, camera_right, range, metres(0.01, f32::MAX), bulb);
         }
         if let Some(light) = world.get::<SpotLight3D>(entity).filter(|light| light.range.is_finite() && light.range > 0.0) {
-            let outer = light.outer_angle.clamp(0.1, 89.0);
+            let range = number("SpotLight3D", "range", light.range);
+            let outer = number("SpotLight3D", "outer_angle", light.outer_angle).clamp(0.1, 89.0);
             if outer.is_finite() {
-                cone(at, ahead, right, up, light.range, outer, bulb, into);
-                add("SpotLight3D", "range", "Light Range", at, ahead, light.range, metres(0.01, f32::MAX), bulb);
-                let base = at + ahead * light.range * outer.to_radians().cos();
+                cone(at, ahead, right, up, range, outer, bulb, into);
+                add("SpotLight3D", "range", "Light Range", at, ahead, range, metres(0.01, f32::MAX), bulb);
+                let base = at + ahead * range * outer.to_radians().cos();
                 let least = if light.inner_angle.is_finite() { light.inner_angle.clamp(0.1, 89.0) } else { 0.1 };
-                add("SpotLight3D", "outer_angle", "Outer Cone Angle", base, right, light.range * outer.to_radians().sin(),
-                    Value::Angle { reach: light.range, least }, bulb);
+                add("SpotLight3D", "outer_angle", "Outer Cone Angle", base, right, range * outer.to_radians().sin(),
+                    Value::Angle { reach: range, least }, bulb);
             }
         }
         if let Some(source) = world.get::<AudioSource3D>(entity).filter(|source| source.spatialize) {
-            let near = source.min_distance.max(0.0);
-            let far = source.max_distance.max(near);
+            let near = number("AudioSource3D", "min_distance", source.min_distance).max(0.0);
+            let far = number("AudioSource3D", "max_distance", source.max_distance).max(near);
             if far.is_finite() {
                 if source.cone_angle.is_finite() && source.cone_angle < 360.0 {
                     let half = (source.cone_angle * 0.5).max(0.1);
                     cone(at, ahead, right, up, far, half, sound, into);
-                    cone(at, ahead, right, up, near, half, sound.with_alpha(0.55), into);
+                    cone(at, ahead, right, up, near, half, secondary_ink(sound), into);
                     add("AudioSource3D", "max_distance", "Maximum Sound Distance", at, ahead, far, metres(near, f32::MAX), sound);
                     add("AudioSource3D", "min_distance", "Full Volume Distance", at, ahead, near, metres(0.0, far), sound);
                 } else {
                     into.push(outline(far, sound));
                     if near > 0.0 {
-                        into.push(outline(near, sound.with_alpha(0.55)));
+                        into.push(outline(near, secondary_ink(sound)));
                     }
                     add("AudioSource3D", "max_distance", "Maximum Sound Distance", at, camera_up, far, metres(near, f32::MAX), sound);
                     add("AudioSource3D", "min_distance", "Full Volume Distance", at, camera_right, near, metres(0.0, far), sound);
                 }
             }
         }
-        if let Some(area) = world.get::<AudioArea3D>(entity)
-            && let Some((pose, half)) = area.outline(place)
-        {
+        if let Some(mut area) = world.get::<AudioArea3D>(entity).cloned() {
+            let size = preview("AudioArea3D", "size");
+            if let Some(Preview::Size(size)) = size {
+                area.size = size;
+            }
+            let fade = preview("AudioArea3D", "fade");
+            if let Some(Preview::Number(fade)) = fade {
+                area.fade = fade;
+            }
+            if size.is_some() || fade.is_some() {
+                into.extend(markers3d::audio_area_shapes(&area, place.into(), sound, true));
+            }
+            let Some((pose, half)) = area.outline(place) else { return ranges };
             for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
                 let along = pose.transform_vector3(direction);
                 let size = area.size.abs();
@@ -185,6 +232,9 @@ impl EngineWorkspaceView {
         let mut shapes = Vec::new();
         for range in self.ranges(view, sight, &mut shapes) {
             range.handle(sight, &mut over.handles, Grasp::Range);
+            if let Some((_, text)) = range.edit.read(range.value, None) {
+                over.labels.push(SceneLabel { at: range.end(), offset: Vec2::new(0.0, -14.0), text });
+            }
         }
         for shape in shapes {
             over.shapes.push(shape);
@@ -211,41 +261,38 @@ impl EngineWorkspaceView {
         let Some((range, ray)) = found else { return false };
         let Some(plane) = (ray.1 - range.along * ray.1.dot(range.along)).try_normalize() else { return false };
         let Some(start) = plane_meets(ray, range.end(), plane) else { return false };
-        let (revision, before) = (document.revision(), document.source.clone());
+        let revision = document.revision();
         let offset = (start - range.end()).dot(range.along);
         if let Some(view) = self.view3d.get_mut() {
-            view.range_drag = Some(Drag { index, range, before, revision, offset, plane, says: String::new() });
+            view.range_drag = Some(Drag { index, range, revision, offset, plane, preview: None, says: String::new() });
         }
         true
     }
 
     pub(super) fn pull_range(&mut self, point: Vec2, area: Rect, free: bool) -> bool {
-        let Some((document, view)) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()) else { return false };
+        let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(drag) = &mut view.range_drag else { return false };
         if document.revision() != drag.revision {
             view.range_drag = None;
             return true;
         }
         let range = drag.range;
-        let Some(grip) = range.grip else { return true };
         let Some(to) = plane_meets(view.stage.ray(point, area), range.end(), drag.plane) else { return true };
         let value = (to - range.at).dot(range.along) - drag.offset;
         let Some((value, says)) = range.edit.read(value, view.grid.filter(|_| !free)) else { return true };
-        let result = document.preview_field(drag.index, Some(grip.component), grip.field, value);
-        (drag.revision, drag.says) = (document.revision(), says);
+        (drag.preview, drag.says) = (Some(value), says);
         self.hover = Some(point);
-        self.result(result);
         true
     }
 
     pub(super) fn end_range(&mut self, keep: bool) -> bool {
         let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.range_drag.take()) else { return false };
-        if let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision) {
-            if keep {
-                document.finish_edit(drag.before);
-            } else {
-                document.cancel_edit(drag.before);
-            }
+        if keep
+            && let Some((grip, value)) = drag.grip().zip(drag.preview)
+            && let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision)
+        {
+            let result = document.write_field(drag.index, Some(grip.component), grip.field, value.text());
+            self.result(result);
         }
         true
     }
@@ -254,7 +301,6 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::super::super::script_saved_tests::Shown;
-    use super::*;
 
     #[test]
     fn dragging_a_light_range_is_one_step_of_undo() {

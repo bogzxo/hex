@@ -1,15 +1,20 @@
 //! A 3D document as a world the engine can draw. The engine's own parser and registry read it, so prefabs,
 //! overrides and defaults mean here what they mean in the game. No script runs in it and nothing falls.
 
+use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentNames, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
-use horizon::components3d::{DirectionalLight3D, Environment3D, FieldSet3D, OmniLight3D, SpotLight3D};
+use horizon::components3d::{
+    Camera3D, DirectionalLight3D, Environment3D, EnvironmentVolume3D, FieldSet3D, Landscape3D, LightProbeVolume3D, OmniLight3D,
+    ReflectionProbe3D, SpotLight3D, Terrain3D, TerrainHole3D, TerrainLayer3D,
+};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
 use horizon::core::diagnostics::SlowRender;
@@ -176,6 +181,16 @@ struct Isolation {
     entities: Vec<EntityId>,
     components: Vec<ComponentId>,
     counts: (usize, usize),
+    hidden: Rc<HashSet<usize>>,
+}
+
+/// What the editor still needs to see a selection in context.
+fn isolation_context(kind: TypeId) -> bool {
+    [
+        TypeId::of::<Camera3D>(), TypeId::of::<DirectionalLight3D>(), TypeId::of::<OmniLight3D>(), TypeId::of::<SpotLight3D>(),
+        TypeId::of::<Environment3D>(), TypeId::of::<EnvironmentVolume3D>(), TypeId::of::<ReflectionProbe3D>(), TypeId::of::<LightProbeVolume3D>(),
+        TypeId::of::<Landscape3D>(), TypeId::of::<Terrain3D>(), TypeId::of::<TerrainLayer3D>(), TypeId::of::<TerrainHole3D>(), TypeId::of::<Weather>(),
+    ].contains(&kind)
 }
 
 pub(super) struct DocumentWorld3D {
@@ -608,28 +623,41 @@ impl DocumentWorld3D {
     /// Leaves only these entities and their children active in the editor's world.
     pub fn isolate(&mut self, document: &Document, paths: Vec<Vec<String>>) {
         self.clear_isolation();
-        let Some(indices) = paths.iter().map(|path| document.at_path(path)).collect::<Option<Vec<_>>>() else { return };
-        let kept: HashSet<_> = indices.iter().flat_map(|&index| self.family(index)).collect();
+        let numbered = super::pipeline::numbered_paths(document);
+        let wanted: HashSet<_> = paths.iter().collect();
+        let mut kept_paths = Vec::new();
+        let mut kept = HashSet::new();
+        for (index, path) in numbered.into_iter().enumerate().filter(|(_, path)| wanted.contains(path)) {
+            let family = self.family(index);
+            if !family.is_empty() {
+                kept_paths.push(path);
+                kept.extend(family);
+            }
+        }
         if kept.is_empty() {
             return;
         }
+        let mut ids = Vec::new();
+        self.each(&mut |node| ids.push(node.id));
+        let context: HashSet<_> = ids.iter().copied().filter(|id| {
+            self.world.entity(*id).is_some_and(|entity| entity.component_infos().any(|info| info.enabled && isolation_context(info.type_id)))
+        }).collect();
         let mut parents = HashSet::new();
-        for id in &kept {
+        for id in kept.union(&context) {
             let mut above = self.world.parent_of(*id).flatten();
             while let Some(id) = above.filter(|id| !kept.contains(id) && parents.insert(*id)) {
                 above = self.world.parent_of(id).flatten();
             }
         }
-        let mut ids = Vec::new();
-        self.each(&mut |node| ids.push(node.id));
+        let hidden = ids.iter().filter(|id| !kept.contains(id) && !context.contains(id)).filter_map(|id| self.indices.get(id).copied()).collect();
         let mut entities = Vec::new();
         let mut components = Vec::new();
         for id in ids.into_iter().filter(|id| !kept.contains(id)) {
-            if parents.contains(&id) {
+            if parents.contains(&id) || context.contains(&id) {
                 if let Some(entity) = self.world.entity(id) {
-                    components.extend(entity.component_infos().filter(|info| info.enabled).map(|info| info.id));
+                    components.extend(entity.component_infos().filter(|info| info.enabled && !isolation_context(info.type_id)).map(|info| info.id));
                 }
-            } else if self.world.parent_of(id).flatten().is_none_or(|parent| kept.contains(&parent) || parents.contains(&parent))
+            } else if self.world.parent_of(id).flatten().is_none_or(|parent| kept.contains(&parent) || parents.contains(&parent) || context.contains(&parent))
                 && self.world.entity(id).is_some_and(|entity| entity.enabled)
             {
                 // Switching off the root of an excluded subtree hides its children too.
@@ -649,11 +677,15 @@ impl DocumentWorld3D {
             }
         }
         let counts = (kept.iter().filter(|id| self.indices.contains_key(*id)).count(), document.entities.len());
-        self.isolation = Some(Isolation { paths, entities, components, counts });
+        self.isolation = Some(Isolation { paths: kept_paths, entities, components, counts, hidden: Rc::new(hidden) });
     }
 
     pub fn isolation_counts(&self) -> Option<(usize, usize)> {
         self.isolation.as_ref().map(|isolation| isolation.counts)
+    }
+
+    pub fn isolated_out(&self) -> Option<&Rc<HashSet<usize>>> {
+        self.isolation.as_ref().map(|isolation| &isolation.hidden)
     }
 
     pub fn clear_isolation(&mut self) -> Option<Vec<Vec<String>>> {
@@ -1055,6 +1087,28 @@ mod tests {
         assert_eq!(world.isolation_counts(), None);
         assert_eq!(shown(&world), 1);
         assert!(world.world.hierarchy_enabled(other));
+    }
+
+    #[test]
+    fn isolate_keeps_scene_lighting_terrain_and_the_selected_sibling() {
+        let text = "scene 3d\n\
+            entity Block { PrototypeBlock3D box {} }\n\
+            entity Block { PrototypeBlock3D box {} }\n\
+            entity Other { PrototypeBlock3D box {} }\n\
+            entity Sun { DirectionalLight3D light {} }\n\
+            entity Sky { Environment3D sky {} }\n\
+            entity Camera { Camera3D camera {} }\n\
+            entity Land { Terrain3D ground { size: (32, 32) } }\n";
+        let (mut world, mut document) = open(text.to_owned());
+        let paths = super::super::pipeline::numbered_paths(&document);
+        world.isolate(&document, vec![paths[1].clone(), paths[2].clone()]);
+        let enabled = |world: &DocumentWorld3D, index| world.world.hierarchy_enabled(world.id_of(index).unwrap());
+        assert!(!enabled(&world, 0) && enabled(&world, 1));
+        assert!((3..7).all(|id| enabled(&world, id)));
+        document.delete_all(&[2]).unwrap();
+        assert!(world.read(&document));
+        assert_eq!(world.isolation_counts(), Some((1, 6)));
+        assert!(enabled(&world, 1) && !enabled(&world, 0));
     }
 
     /// Without them a road isn't painted, since it says which layer by its name.

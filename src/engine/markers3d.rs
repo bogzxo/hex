@@ -50,16 +50,26 @@ pub(super) const COLORS: [(&str, u32); 8] = [
 /// What the engine's own components without a look get, in the order that counts when an entity has several.
 const OF_ENGINE: &[(&str, &str, u32)] = &[
     ("Camera3D", "camera", 0xC9C4DA),
-    ("DirectionalLight3D", "light", 0xE9D35B),
-    ("OmniLight3D", "light", 0xE9D35B),
-    ("SpotLight3D", "light", 0xE9D35B),
-    ("AudioSource3D", "sound", 0x5CCFCB),
-    ("AudioArea3D", "sound", 0x5CCFCB),
-    ("AudioListener3D", "radio", 0x5CCFCB),
+    ("DirectionalLight3D", "light", LIGHT_INK),
+    ("OmniLight3D", "light", LIGHT_INK),
+    ("SpotLight3D", "light", LIGHT_INK),
+    ("AudioSource3D", "sound", SOUND_INK),
+    ("AudioArea3D", "sound", SOUND_INK),
+    ("AudioListener3D", "radio", SOUND_INK),
     (VOLUME, CLOUD, 0x5CCFCB),
     (FOG, CLOUD, 0xC9C4DA),
 ];
 
+const LIGHT_INK: u32 = 0xE9D35B;
+const SOUND_INK: u32 = 0x5CCFCB;
+
+pub(super) fn light_ink() -> Color {
+    color_of(LIGHT_INK)
+}
+
+pub(super) fn sound_ink() -> Color {
+    color_of(SOUND_INK)
+}
 /// The icon of a place with fog and colors of its own. No kind of marker can have it.
 const CLOUD: &str = "cloud";
 
@@ -395,7 +405,7 @@ fn fog_shapes(fog: &FogVolume3D, place: Affine3A, color: Color, is_marked: bool)
     [whole].into_iter().chain(inner)
 }
 
-fn audio_area_shapes(area: &AudioArea3D, place: Affine3A, color: Color, is_marked: bool) -> impl Iterator<Item = overlay::Shape> + use<> {
+pub(super) fn audio_area_shapes(area: &AudioArea3D, place: Affine3A, color: Color, is_marked: bool) -> impl Iterator<Item = overlay::Shape> + use<> {
     let shapes = area.outline(place.into()).map(|(pose, half)| {
         let place = Affine3A::from(pose);
         let form = |half| match area.shape {

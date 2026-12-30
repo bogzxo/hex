@@ -6,17 +6,19 @@ mod breaking;
 mod drop;
 mod ground;
 pub(super) mod measure;
-mod over;
-mod repeat;
 mod navigation;
+mod over;
 mod ranges;
+mod repeat;
 mod ruler;
 mod saved_views;
 pub(super) mod scatter;
 mod scattering;
-mod wayside;
 pub(super) mod surface;
 mod tool_panel;
+mod wayside;
+
+pub(super) use saved_views::{SelectionSet, SetMenu, ViewMenu};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -124,6 +126,9 @@ pub(super) enum Chip {
     NavigationPath,
     SavedView(usize),
     SaveView(usize),
+    ManageViews(ViewMenu),
+    RenameView(usize),
+    DeleteView(usize),
     /// Goes to where what is selected fills the view, or everything.
     Frame(bool),
     /// Looks from an end of an axis: which one, and whether it is the end that the axis points to.
@@ -660,6 +665,7 @@ pub(super) struct Viewport3D {
     navigation: navigation::Navigation,
     range_drag: Option<ranges::Drag>,
     saved_views: saved_views::SavedViews,
+    view_saves: saved_views::ViewSaves,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
     /// Where the panel of these two is.
@@ -744,7 +750,7 @@ const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
     pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
-        let saved_views = saved_views::SavedViews::read(&library.root);
+        let saved_views = saved_views::SavedViews::read(&library.root).unwrap_or_default();
         Self {
             path: path.to_owned(),
             scene: DocumentWorld3D::new(&library.root),
@@ -799,6 +805,7 @@ impl Viewport3D {
             navigation: navigation::Navigation::default(),
             range_drag: None,
             saved_views,
+            view_saves: saved_views::ViewSaves::default(),
             baking: None,
             tool_stands: tool_panel::Stands::default(),
         }
@@ -1581,7 +1588,6 @@ impl EngineWorkspaceView {
             over.lay(ctx.font, area);
             self.foot.set(area.bottom() - over.foot(PlateCorner::BottomLeft));
             over.paint(ctx, &sight, pointer.filter(|_| !view.stage.is_held()));
-            view.ruler.paint_labels(ctx, &sight, view.under_the_plates(area));
         }
         // Over the handles, which would lie across the buttons.
         self.paint_plates(ctx, &plates, hits);
@@ -1625,13 +1631,25 @@ impl EngineWorkspaceView {
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
+            Chip::ManageViews(menu) if !self.running => {
+                self.popup = Some(Popup::ManageViews(menu));
+                return;
+            }
+            Chip::RenameView(slot) => {
+                self.popup = None;
+                return self.begin_rename_view(slot);
+            }
+            Chip::DeleteView(slot) => {
+                self.popup = None;
+                return self.delete_view(slot);
+            }
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
         }
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools => {}
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools | Chip::ManageViews(_) | Chip::RenameView(_) | Chip::DeleteView(_) => {}
             Chip::Ruler => {
                 view.ruler.active = !view.ruler.active;
                 view.ruler.clear();
@@ -1928,6 +1946,21 @@ impl EngineWorkspaceView {
         if self.sculpt(self.view_area.get(), dt) {
             ctx.redraw();
             ctx.request_smooth();
+        }
+        let Some(view) = self.view3d.get_mut() else { return };
+        let mut saved = Vec::new();
+        while let Some(result) = view.view_saves.poll() {
+            saved.push(match result {
+                Ok((views, notice)) => {
+                    view.saved_views = views;
+                    (notice, false)
+                }
+                Err(why) => (why, true),
+            });
+        }
+        for (notice, failed) in saved {
+            self.push_console(notice, failed);
+            ctx.redraw();
         }
         let Some(view) = self.view3d.get_mut() else { return };
         let (picked, also) = (view.picked(), view.picks_also);
@@ -2953,11 +2986,15 @@ impl EngineWorkspaceView {
                     ctx.redraw();
                     true
                 } else if *key == Key::Escape && *down && !open && view.ruler.active {
-                    view.ruler.clear();
+                    if !view.ruler.clear() {
+                        view.ruler.active = false;
+                    }
                     ctx.redraw();
                     true
                 } else if *key == Key::Escape && *down && !open && view.navigation.tests_path {
-                    view.navigation.clear_path();
+                    if !view.navigation.clear_path() {
+                        view.navigation.tests_path = false;
+                    }
                     ctx.redraw();
                     true
                 } else if *key == Key::Escape && *down && !open && view.trial.is_some() {
