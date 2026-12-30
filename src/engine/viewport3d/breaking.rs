@@ -859,6 +859,64 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_cut_restores_the_import_without_editing_it() {
+        let source = "scene 3d\nentity Crate { Mesh3D mesh { asset: \"crate.obj\" } }\n";
+        let (folder, mut shown) = shown(source);
+        let model = format!("{OPEN}f 8 7 3 4\n");
+        let file = folder.path().join("crate.obj");
+        std::fs::write(&file, &model).unwrap();
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_imported_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        shown.view_mut().finish_saves().unwrap();
+        assert!(shown.source().contains("asset: \"ruins/"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), model);
+
+        shown.frame();
+        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
+        shown.view_mut().press_break(Part::Press(region::REMOVE));
+        shown.view_mut().finish_saves().unwrap();
+        assert!(shown.source().contains("asset: \"crate.obj\""));
+        assert!(!shown.source().contains("Cut3D "));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), model);
+    }
+
+    #[test]
+    fn a_cut_can_finish_on_its_scene_while_a_2d_tab_is_open() {
+        for close in [false, true] {
+            let (folder, mut shown) = shown(WALL);
+            let path = folder.path().join("Wall.scene.hor");
+            let other = folder.path().join("Hud.scene.hor");
+            std::fs::write(folder.path().join("project.hor"), "project { name: \"Cut Test\", namespace: CutTest }").unwrap();
+            std::fs::write(&path, WALL).unwrap();
+            std::fs::write(&other, "scene 2d\nentity Hud {}\n").unwrap();
+            shown.view_mut().load(path.clone());
+            shown.look();
+            shown.view_mut().choose(vec![0]);
+            shown.view_mut().begin_region();
+            shown.frame();
+            region::test_cut(open(&mut shown));
+            shown.view_mut().press_break(Part::Press(region::ADD));
+            shown.view_mut().load(other.clone());
+            if close {
+                shown.view_mut().close_now(&path, false);
+            }
+
+            shown.view_mut().finish_saves().unwrap();
+            assert_eq!(shown.view().document.as_ref().unwrap().path, other);
+            if close {
+                let ruins = folder.path().join("ruins");
+                assert!(!ruins.is_dir() || std::fs::read_dir(ruins).unwrap().next().is_none());
+                assert!(!shown.view().open_documents.contains_key(&path));
+            } else {
+                assert!(shown.view().open_documents.get(&path).unwrap().source.contains("Cut3D "));
+            }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), WALL);
+        }
+    }
+
+    #[test]
     fn cancelling_a_region_keeps_the_original_and_leaves_no_file() {
         let (folder, mut shown) = shown(WALL);
         let before = shown.source();

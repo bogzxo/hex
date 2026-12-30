@@ -2,6 +2,7 @@
 
 use std::cell::OnceCell;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
@@ -9,6 +10,7 @@ use glam::{Affine3A, Vec2, Vec3};
 use horizon::assets3d::{AssetPath, BakeState, cut_state};
 use horizon::blockout3d::pieces::RegionShape;
 use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, cuts_of};
+use horizon::render3d::nanite::CollisionMesh;
 use horizon::scene::EntityId;
 use horizon_core::Rect;
 use horizon_ui::Theme;
@@ -65,6 +67,7 @@ pub(super) struct Regions {
     placed: bool,
     picking: bool,
     stroke_started: bool,
+    mesh: Option<Arc<CollisionMesh>>,
     triangles: Vec<[Vec3; 3]>,
     saved: Vec<(String, Cut3D)>,
     selected: Option<String>,
@@ -82,6 +85,7 @@ pub(super) fn area(region: bool) -> Line {
 
 impl Regions {
     pub(super) fn read(&mut self, document: &Document, index: usize, scene: &DocumentWorld3D) {
+        self.mesh = None;
         self.triangles.clear();
         self.bake = None;
         self.checking = None;
@@ -461,10 +465,13 @@ impl EngineWorkspaceView {
         let Some(place) = view.scene.world.world_matrix(id).filter(|place| place.matrix3.determinant().abs() > 1e-8) else {
             return true;
         };
-        let mesh = view.scene.world.get::<Mesh3D>(id).and_then(|mesh| view.library.models.borrow().mesh(mesh.asset.as_str()));
+        let mesh = region.mesh.clone().or_else(|| {
+            view.scene.world.get::<Mesh3D>(id).and_then(|mesh| view.library.models.borrow().mesh(mesh.asset.as_str()))
+        });
         let triangles = (mesh.is_none() && region.triangles.is_empty()).then(|| view.triangles(id, Vec3::ZERO));
         let Some(open) = &mut view.breaking else { return true };
         let state = &mut open.region;
+        state.mesh = mesh;
         if let Some(triangles) = triangles {
             state.triangles = triangles;
         }
@@ -472,7 +479,7 @@ impl EngineWorkspaceView {
         let local = place.inverse();
         let local_from = local.transform_point3(from);
         let local_along = local.transform_vector3(along);
-        let away = if let Some(mesh) = mesh {
+        let away = if let Some(mesh) = &state.mesh {
             mesh.indices.iter().filter_map(|face| {
                 let triangle = face.map(|point| Vec3::from(mesh.positions[point as usize]));
                 meets(local_from, local_along, &triangle)
@@ -512,6 +519,7 @@ impl EngineWorkspaceView {
     pub(in crate::engine::viewport3d) fn end_region_drag(&mut self) {
         if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) {
             open.region.picking = false;
+            open.region.mesh = None;
         }
     }
 
@@ -623,6 +631,13 @@ pub(super) fn test_cut(open: &mut Breaking) {
         ..Default::default()
     };
     open.region.placed = true;
+}
+
+#[cfg(test)]
+pub(super) fn test_imported_cut(open: &mut Breaking) {
+    test_cut(open);
+    open.region.draft.center = Vec3::new(0.85, 0.85, 0.5);
+    open.region.draft.removed = CutRemoved3D::Vanish;
 }
 
 #[cfg(test)]
