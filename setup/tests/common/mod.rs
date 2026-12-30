@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::{fs, io};
 
-use hexrs_setup::earlier::{INSTALLER, RECORD};
+use hexrs_setup::earlier::{ARCHIVE, ARCHIVE_PROGRAM, INSTALLER, RECORD};
 use hexrs_setup::list::{List, Module, Notes, Trust};
 use hexrs_setup::make::{Item, Recipe, make};
 use hexrs_setup::names::{Digest, Name};
@@ -26,6 +26,8 @@ pub const EXE: &str = std::env::consts::EXE_SUFFIX;
 /// The folder of the earlier Hex and the name of its program.
 pub const EARLIER: &str = "Hex";
 pub use hexrs_setup::earlier::PROGRAM;
+/// The folder of the settings, as Hex calls it on this system.
+pub const SETTINGS: &str = if cfg!(target_os = "linux") { "hexrs" } else { "HexRS" };
 
 pub fn name(text: &str) -> Name {
     Name::new(text).unwrap()
@@ -164,6 +166,7 @@ impl World {
             (module, paths.iter().map(|path| item(&path.replace(".exe", EXE))).collect())
         };
         let recipe = Recipe {
+            platform: hexrs_setup::list::PLATFORM.into(),
             serial,
             version: name(version),
             date: "2027-01-03".into(),
@@ -422,7 +425,7 @@ impl Person {
     pub fn with(world: &World, folder: &str, from: String) -> Self {
         let place = tempfile::tempdir().unwrap();
         let root = place.path().join(folder);
-        fs::create_dir_all(place.path().join("profile/Local/HexRS/local_history")).unwrap();
+        fs::create_dir_all(place.path().join("profile/Local").join(SETTINGS).join("local_history")).unwrap();
         let person = Self { place, root, from, key: world.key.public(), small: world.small };
         fs::write(person.settings().join("settings.hor"), "of the user").unwrap();
         fs::write(person.settings().join("local_history/old.txt"), "an older text").unwrap();
@@ -434,7 +437,7 @@ impl Person {
     }
 
     pub fn settings(&self) -> PathBuf {
-        self.home().join("Local/HexRS")
+        self.home().join("Local").join(SETTINGS)
     }
 
     /// A program that knows only this profile.
@@ -639,7 +642,46 @@ fn write_all<'f>(folder: &Path, files: impl IntoIterator<Item = (&'f str, &'f [u
     for (name, bytes) in files {
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        fs::write(&path, bytes).unwrap();
+        runnable(&path);
+    }
+}
+
+/// Linux and macOS start only what is marked as a program.
+pub fn runnable(path: &Path) {
+    #[cfg(unix)]
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let _ = path;
+}
+
+/// What an archive for Linux up to 5.1 has in it, without the file that names the others.
+const ARCHIVED: [(&str, &str); 5] = [("Assets/hex/extensions/changes.json", "of 5.1"), ("share/hex-ide.svg", "a sun"), ("LICENSE", "MIT"), ("hidl", "a compiler"), ("licences/Crates.txt", "crates")];
+
+/// A Hex from an archive for Linux, in any folder.
+impl Person {
+    pub fn has_archive(&self, root: &Path) {
+        write_all(root, ARCHIVED.map(|(name, text)| (name, text.as_bytes())));
+        fs::copy(STAND_IN, root.join(ARCHIVE_PROGRAM)).unwrap();
+        fs::write(root.join("my notes.txt"), "mine").unwrap();
+        let names: Vec<_> = ARCHIVED.iter().map(|(name, _)| *name).chain([ARCHIVE_PROGRAM]).collect();
+        fs::write(root.join(ARCHIVE), names.join("\n") + "\n").unwrap();
+    }
+
+    #[track_caller]
+    pub fn archive_is_whole(&self, root: &Path) {
+        for (name, text) in ARCHIVED {
+            assert!(fs::read_to_string(root.join(name)).is_ok_and(|there| there == text), "{name} is gone or changed");
+        }
+        assert!(root.join(ARCHIVE).is_file() && fs::read(root.join(ARCHIVE_PROGRAM)).unwrap() == fs::read(STAND_IN).unwrap());
+    }
+
+    #[track_caller]
+    pub fn archive_is_gone(&self, root: &Path) {
+        for name in ARCHIVED.iter().map(|(name, _)| *name).chain([ARCHIVE_PROGRAM, ARCHIVE, "Assets", "share", "licences"]) {
+            assert!(fs::symlink_metadata(root.join(name)).is_err(), "{name} is left");
+        }
+        assert_eq!(fs::read_to_string(root.join("my notes.txt")).unwrap(), "mine");
+        assert!(self.settings().join("settings.hor").is_file() && self.recycled().is_empty(), "{:?}", self.recycled());
     }
 }
 

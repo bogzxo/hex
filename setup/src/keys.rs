@@ -12,7 +12,7 @@ use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI
 use windows::core::PCWSTR;
 
 use crate::list::{CHANGES, KEYS, List, Trust, change};
-use crate::release::{comment, is_public, newest, published, refused};
+use crate::release::{comment, is_public, list_in, newest, refused};
 
 /// The one that signs, and the one for the day on which that is lost.
 pub const NAMES: [&str; 2] = ["main", "spare"];
@@ -130,7 +130,7 @@ fn with_password(key: &SecretKey, about: &str, password: &str) -> io::Result<Str
 /// Signs the list of a release and gives back what was signed. For the public only a key counts that is built in, and for a trial only one
 /// that isn't.
 pub fn sign(to: &Path, kept: &Path, keys: &Path, name: &str) -> io::Result<List> {
-    let path = to.join(published());
+    let path = list_in(to)?;
     let bytes = fs::read(&path)?;
     let list: List = serde_json::from_slice(&bytes)?;
     list.is_sound().or_else(refused)?;
@@ -144,7 +144,7 @@ pub fn sign(to: &Path, kept: &Path, keys: &Path, name: &str) -> io::Result<List>
     let signature = minisign::sign(None, &key, &bytes[..], Some(&comment(&list)), Some("signature of Hex")).map_err(io::Error::other)?.into_string();
     let signature = if is_public { signature + CHANGES } else { signature };
     if is_public {
-        Trust::ours().and_then(|trust| trust.open(bytes, signature.clone().into_bytes())).map_err(|fault| io::Error::other(format!("the programs of this release wouldn't take this key: {fault}")))?;
+        Trust::ours().and_then(|trust| trust.on(&list.platform).open(bytes, signature.clone().into_bytes())).map_err(|fault| io::Error::other(format!("the programs of this release wouldn't take this key: {fault}")))?;
     }
     fs::write(format!("{}.minisig", path.display()), signature)?;
     Ok(list)

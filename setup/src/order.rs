@@ -238,7 +238,17 @@ pub fn list_for(order: &Order, trust: &Trust) -> Result<List> {
 /// Starts Hex in this folder and doesn't wait for it.
 pub fn start_hex(root: &Path) -> Result<()> {
     let hex = Home::new(root)?.starter("HexRS");
-    process::launch(&mut std::process::Command::new(&hex)).map_err(|error| disk::fault(&hex, error))
+    process::launch(&mut hex_command(&hex)).map_err(|error| disk::fault(&hex, error))
+}
+
+/// What starts Hex with a window. On macOS an app is opened, or it would have no icon and no name.
+fn hex_command(hex: &Path) -> std::process::Command {
+    if cfg!(all(target_os = "macos", not(feature = "testing"))) {
+        let mut command = std::process::Command::new("/usr/bin/open");
+        command.arg("-n").arg(hex.with_file_name(earlier::APP));
+        return command;
+    }
+    std::process::Command::new(hex)
 }
 
 /// An installation can't be removed by a program in it. If this one is in one, a copy of it goes on with the same arguments.

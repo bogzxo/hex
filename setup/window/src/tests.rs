@@ -220,11 +220,12 @@ fn a_module_brings_what_it_needs_and_takes_what_needs_it() {
 fn the_switches_are_part_of_the_order() {
     let mut window = Window::first();
     window.press("Options");
-    window.press("Desktop shortcut");
+    let (_, commands, _) = crate::texts::HERE.switches.iter().find(|(option, ..)| *option == "command").unwrap();
+    window.press(commands);
     window.press("Check for updates at every third start");
     window.enter();
     let options = window.order().options;
-    assert!(options.contains(&("desktop", true)) && options.contains(&("look", false)) && options.contains(&("start-menu", true)));
+    assert!(options.contains(&("command", false)) && options.contains(&("look", false)) && options.contains(&("start-menu", true)));
 }
 
 #[test]
@@ -411,9 +412,9 @@ fn the_settings_are_asked_about_when_they_are_measured() {
     let mut window = Window::new(&["--uninstall"], None);
     window.say(Say::Looked(Ok(Box::new(overview(&["hexrs", "hidl"])))));
     assert!(matches!(window.asked(), Some(Job::Settings(_))));
-    assert!(window.setup().shown.named("Move to Recycle Bin").is_none());
+    assert!(window.setup().shown.named(crate::texts::HERE.trash.0).is_none());
     window.say(Say::Settings(Some((std::env::temp_dir(), 64 * MEGA))));
-    assert!(window.setup().shown.named("Move to Recycle Bin").is_some());
+    assert!(window.setup().shown.named(crate::texts::HERE.trash.0).is_some());
     let ui = &window.setup().ui;
     let cancel = window.setup().shown.control(&Act::Keep);
     assert!(ui.focused() == cancel && ui.focus_visible(), "the ring shows what Enter does");

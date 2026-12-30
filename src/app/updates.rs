@@ -39,8 +39,8 @@ const AGAIN: &str = "HEXRS_STARTED_AGAIN";
 /// Where releases are published when no installer manages updates.
 const RELEASES_URL: &str = "https://github.com/bogzxo/hex/releases";
 
-/// Only Windows has the installer. Elsewhere a new version is a new download.
-const HAS_INSTALLER: bool = cfg!(windows);
+/// The starter that the installer puts among the apps on macOS, see `setup/src/system/macos.rs`.
+const APP: &str = "HexRS.app";
 
 fn release_message(page: &str) -> String {
     if page == "modules" {
@@ -117,6 +117,7 @@ enum Look {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Programs {
     installer: PathBuf,
+    /// On macOS it is an app.
     hex: PathBuf,
 }
 
@@ -126,8 +127,25 @@ impl Programs {
         let versions = own.parent()?.parent()?;
         let root = versions.parent().filter(|_| versions.file_name().is_some_and(|name| name == "versions"))?;
         let program = |name: &str| root.join(format!("{name}{suffix}"));
-        let found = Self { installer: program("HexRS-Setup"), hex: program("HexRS") };
-        (found.installer.is_file() && found.hex.is_file()).then_some(found)
+        let app = Some(root.join(APP)).filter(|app| cfg!(target_os = "macos") && app.is_dir());
+        let found = Self { installer: program("HexRS-Setup"), hex: app.unwrap_or_else(|| program("HexRS")) };
+        (found.installer.is_file() && found.hex.exists()).then_some(found)
+    }
+
+    /// Starts Hex once more. The starter waits until this one is closed.
+    fn restart(&self) -> Command {
+        if !self.hex.ends_with(APP) {
+            let mut command = Self::command(&self.hex);
+            command.env(RESTART, "1");
+            return command;
+        }
+        // The app among the others is the one in the Dock. The one beside the versions is only what it was copied from.
+        let home = std::env::home_dir().map(|home| home.join("Applications"));
+        let mut places = [Some(PathBuf::from("/Applications")), home].into_iter().flatten().map(|place| place.join(APP));
+        let app = places.find(|app| app.join("Contents/MacOS/HexRS").is_file()).unwrap_or_else(|| self.hex.clone());
+        let mut command = Self::command(Path::new("/usr/bin/open"));
+        command.args(["-n", "--env", &format!("{RESTART}=1")]).arg(app);
+        command
     }
 
     /// Without a console window.
@@ -267,7 +285,7 @@ impl Updates {
 
     fn programs(&mut self) -> Option<&Programs> {
         if self.programs.is_none() {
-            self.programs = Some(if HAS_INSTALLER { self.installation() } else { None });
+            self.programs = Some(self.installation());
         }
         self.programs.as_ref()?.as_ref()
     }
@@ -593,16 +611,16 @@ impl HexApp {
             return;
         }
         if let Some(programs) = self.updates.programs() {
-            let _ = Programs::command(&programs.hex).env(RESTART, "1").spawn();
+            let _ = programs.restart().spawn();
         }
     }
 
     fn updates_open_installer(&mut self, page: &str) {
-        if !HAS_INSTALLER {
-            self.set_status(release_message(page), false);
-            return;
-        }
         let Some(programs) = self.updates.programs() else {
+            if !cfg!(windows) {
+                self.set_status(release_message(page), false);
+                return;
+            }
             self.set_status("Modules and updates are only available if Hex was installed with the installer", true);
             return;
         };
@@ -648,7 +666,7 @@ impl HexApp {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use std::fs;
     use std::time::Instant;
@@ -661,13 +679,36 @@ mod tests {
     /// Puts a Hex into `folder` whose installer writes down what it is asked and answers with a file. It is there before Hex starts, as
     /// the first frame is already the one that looks for it.
     fn installs(folder: &Path, status: &str) -> Package {
-        let program = folder.join("versions/5.1.0/hex-ide.exe");
+        let program = folder.join("versions/5.1.0").join(format!("hex-ide{}", std::env::consts::EXE_SUFFIX));
         fs::create_dir_all(program.parent().expect("a folder")).expect("a folder");
+        fs::write(folder.join("answer.txt"), format!("browser is in place\r\n{status}\r\n")).expect("written");
+        write_programs(folder);
+        Package { program, suffix: if cfg!(windows) { ".cmd" } else { ".sh" }, looks: |own| own }
+    }
+
+    #[cfg(unix)]
+    fn write_programs(folder: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let programs = [
+            ("HexRS-Setup.sh", "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$*\" >> \"$here/asked.txt\"\ncat \"$here/answer.txt\"\n"),
+            ("HexRS.sh", "#!/bin/sh\nhere=$(dirname \"$0\")\necho \"$HEXRS_RESTART\" > \"$here/started.new\"\nmv \"$here/started.new\" \"$here/started.txt\"\n"),
+        ];
+        for (name, text) in programs {
+            let path = folder.join(name);
+            // A program that is being written can't be started, and another test may start one at this moment.
+            if path.exists() {
+                continue;
+            }
+            fs::write(&path, text).expect("written");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("a program");
+        }
+    }
+
+    #[cfg(windows)]
+    fn write_programs(folder: &Path) {
         fs::write(folder.join("HexRS-Setup.cmd"), "@echo off\r\necho %*>>\"%~dp0asked.txt\"\r\ntype \"%~dp0answer.txt\"\r\n").expect("written");
         // The file comes first, because `echo 1>file` is an empty echo whose output number 1 goes into the file.
         fs::write(folder.join("HexRS.cmd"), "@echo off\r\n>\"%~dp0started.new\" echo %HEXRS_RESTART%\r\nren \"%~dp0started.new\" started.txt\r\n").expect("written");
-        fs::write(folder.join("answer.txt"), format!("browser is in place\r\n{status}\r\n")).expect("written");
-        Package { program, suffix: ".cmd", looks: |own| own }
     }
 
     /// A window of an installed Hex.
@@ -758,15 +799,17 @@ mod tests {
     #[test]
     fn only_a_hex_beside_its_installer_is_installed() {
         let folder = std::env::temp_dir().join(format!("hex-updates-{}", std::process::id()));
-        let own = folder.join("versions/5.0.0/hex-ide.exe");
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let own = folder.join(format!("versions/5.0.0/hex-ide{suffix}"));
         fs::create_dir_all(own.parent().expect("a folder")).expect("a folder");
-        let around = |own: &Path| Programs::around(own, std::env::consts::EXE_SUFFIX);
+        let around = |own: &Path| Programs::around(own, suffix);
         assert_eq!(around(&own), None);
-        for name in ["HexRS-Setup.exe", "HexRS.exe"] {
-            fs::write(folder.join(name), "").expect("written");
-        }
-        assert_eq!(around(&own).map(|programs| programs.hex), Some(folder.join("HexRS.exe")));
-        assert_eq!(around(&folder.join("target/debug/hex-ide.exe")), None);
+        fs::write(folder.join(format!("HexRS-Setup{suffix}")), "").expect("written");
+        assert_eq!(around(&own), None);
+        let hex = if cfg!(target_os = "macos") { APP.to_owned() } else { format!("HexRS{suffix}") };
+        if cfg!(target_os = "macos") { fs::create_dir(folder.join(&hex)) } else { fs::write(folder.join(&hex), "") }.expect("written");
+        assert_eq!(around(&own).map(|programs| programs.hex), Some(folder.join(hex)));
+        assert_eq!(around(&folder.join(format!("target/debug/hex-ide{suffix}"))), None);
         let _ = fs::remove_dir_all(folder);
     }
 
@@ -889,7 +932,8 @@ mod tests {
         for command in ["help.check_updates", "help.modules"] {
             app(&mut window).status.message.clear();
             app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
-            assert!(app(&mut window).status.message.contains("installed with the installer"), "{command}");
+            let says = if cfg!(windows) { "installed with the installer" } else { RELEASES_URL };
+            assert!(app(&mut window).status.message.contains(says), "{command}");
         }
         assert!(app(&mut window).updates.asked.is_none());
         drop(window);
