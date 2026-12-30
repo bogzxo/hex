@@ -656,7 +656,7 @@ pub(super) struct Viewport3D {
     shape_save: Option<shape_edit::ShapeSave>,
     art: Option<art::ArtPanel>,
     kit: Option<kit::Kit>,
-    art_catalogue: super::building_art::Catalogue<Result<super::document::Bounds, String>>,
+    art_catalogue: super::building_art::Catalogue<super::building_art::MeasuredArt>,
     kit_catalogue: super::building_art::Catalogue<horizon::components3d::KitPiece3D>,
     breaking: Option<breaking::Breaking>,
     /// Chunks or rubble that are being written.
@@ -2047,8 +2047,9 @@ impl EngineWorkspaceView {
             self.dock_mut().look_for_clips();
         }
         self.dock_mut().models_changed(files);
+        let names = files.iter().map(|file| self.reference(file)).collect::<Vec<_>>();
         if let Some(view) = self.view3d.get_mut() {
-            view.art_catalogue.invalidate();
+            view.art_catalogue.invalidate(&names, |asset, file| asset.sources.contains(file));
         }
         if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
@@ -2060,10 +2061,11 @@ impl EngineWorkspaceView {
         if prefabs.is_empty() && !layers {
             return;
         }
+        let names = prefabs.iter().map(|file| self.reference(file)).collect::<Vec<_>>();
         if let Some(view) = self.view3d.get_mut() {
-            if !prefabs.is_empty() {
-                view.kit_catalogue.invalidate();
-                view.art_catalogue.invalidate();
+            if !names.is_empty() {
+                view.kit_catalogue.invalidate(&names, |_, _| false);
+                view.art_catalogue.invalidate(&names, |asset, file| asset.sources.contains(file));
             }
             for scene in view.kept.values_mut().map(|kept| &mut kept.scene).chain([&mut view.scene]) {
                 scene.files_changed(prefabs, layers);

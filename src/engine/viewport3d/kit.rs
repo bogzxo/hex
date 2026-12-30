@@ -252,7 +252,7 @@ impl EngineWorkspaceView {
             .map(|kit| &kit.file)
             .filter(|asset| !asset.is_empty())
             .and_then(|asset| Path::new(asset).parent());
-        let mut files: Vec<_> = view.kit_catalogue.entries().keys().cloned().collect();
+        let mut files: Vec<_> = view.kit_catalogue.entries().iter().filter(|(_, piece)| piece.is_some()).map(|(file, _)| file.clone()).collect();
         files.sort_by_key(|file| {
             (
                 folder.is_some_and(|folder| Path::new(file).parent() != Some(folder)),
@@ -264,7 +264,7 @@ impl EngineWorkspaceView {
 
     pub(super) fn take_kit(&mut self, file: &str) {
         let Some(view) = self.view3d.get_mut() else { return };
-        let result = view.kit_catalogue.entries().get(file).cloned()
+        let result = view.kit_catalogue.get(file).cloned()
             .ok_or_else(|| "This prefab is no longer in the kit list.".to_owned())
             .and_then(|piece| {
             let ghost = view.scene.preview_prefab(file)?;
@@ -409,7 +409,7 @@ impl EngineWorkspaceView {
 
 impl Viewport3D {
     pub(super) fn kit_lines(&self) -> Option<Vec<Line>> {
-        self.kit.as_ref().map(|kit| kit.lines(self.kit_catalogue.busy(), self.kit_catalogue.entries().is_empty()))
+        self.kit.as_ref().map(|kit| kit.lines(self.kit_catalogue.busy(), !self.kit_catalogue.entries().values().any(Option::is_some)))
     }
 
     pub(super) fn clear_kit(&mut self) {
@@ -532,13 +532,59 @@ mod tests {
         view.dock_mut().set_files(Some(root.path()), files);
         let began = std::time::Instant::now();
         view.begin_kit();
-        eprintln!("Opening the palette of 500 prefabs took {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        let open_ms = began.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("Opening the palette of 500 prefabs took {open_ms:.2} ms");
+        assert!(open_ms < 16.0);
         let viewport = view.view3d.get_mut().as_mut().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !viewport.kit_catalogue.poll() {
+        while viewport.kit_catalogue.busy() {
+            viewport.kit_catalogue.poll();
             assert!(std::time::Instant::now() < deadline, "the kit did not index its prefabs");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        assert_eq!(viewport.kit_catalogue.entries().len(), 500);
+        eprintln!("Reading the 500 kit pieces finished in {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(viewport.kit_catalogue.entries().values().flatten().count(), 500);
+    }
+
+
+    #[test]
+    fn a_pointer_can_start_a_row_on_the_second_storey_and_undo_the_whole_row() {
+        use crate::engine::script_saved_tests::Shown;
+        use horizon::scene_view::ViewCamera;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("project.hor"), "project { name: \"Kit Test\", namespace: Kit.Test }").unwrap();
+        std::fs::create_dir(root.path().join("prefabs")).unwrap();
+        std::fs::write(root.path().join("prefabs/wall.prefab.hor"), "prefab 3d\nentity Wall { KitPiece3D kit { size: (2, 2.7, 0.25), sides: [\"\", \"\", \"wall\", \"wall\"] } }\n").unwrap();
+        let source = "scene 3d\nentity Base {\n    position: (0, 1, 0),\n    KitPiece3D kit { size: (2, 2.7, 0.25), sides: [\"\", \"\", \"wall\", \"wall\"] },\n    entity Solid { position: (0, 1.35, 0), PrototypeBlock3D block { size: (2, 2.7, 0.25) } },\n}\n";
+        let mut shown = Shown::new(source);
+        let view = shown.view_mut();
+        view.project = Some(root.path().to_path_buf());
+        view.document = Some(Document::parse(root.path().join("Wall.scene.hor"), source.into()).unwrap());
+        shown.look();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let view = shown.view_mut();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let top = Vec3::Y * 3.7;
+        let eye = ViewCamera::towards(Vec3::new(6.0, 10.0, 10.0), top);
+        let sight = eye.sight(area);
+        viewport.stage.camera = eye;
+        let file = "prefabs/wall.prefab.hor";
+        viewport.kit = Some(Kit {
+            file: file.into(),
+            piece: Some(piece(root.path(), file).unwrap()),
+            layout: Layout::Row,
+            ..Default::default()
+        });
+        assert!(view.begin_kit_place(sight.on_screen(top).unwrap(), area));
+        let kit = view.view3d.get_mut().as_ref().unwrap().kit.as_ref().unwrap();
+        assert!(kit.first.unwrap().distance(top) < 0.01);
+        assert!(kit.snapped.unwrap().distance(top) < 0.01);
+        assert!(view.move_kit(sight.on_screen(top + Vec3::X * 6.0).unwrap(), area));
+        view.end_kit(true);
+        let document = view.document.as_mut().unwrap();
+        assert_eq!(document.source.matches(": prefabs.wall").count(), 4);
+        document.undo();
+        assert_eq!(document.source, source);
     }
 }

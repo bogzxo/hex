@@ -7,6 +7,7 @@ use horizon_ui::EventCtx;
 use super::super::building_art;
 use super::super::document::{Art, Bounds, Document, Fit, With, stem_of};
 use super::super::world3d::DocumentWorld3D;
+use super::super::file_editor::project_file;
 use super::super::{Category, EngineWorkspaceView, Popup};
 use super::scattering::Offers;
 use super::tool_panel::{Line, Part};
@@ -112,23 +113,31 @@ impl EngineWorkspaceView {
     }
 
     pub(in super::super) fn restore_art(&mut self) {
-        let selection = self.chosen();
+        let chosen = self.chosen();
+        self.restore_art_targets(&chosen);
+    }
+
+    fn restore_art_targets(&mut self, chosen: &[usize]) {
+        if self.running {
+            return;
+        }
         let Some(document) = &mut self.document else { return };
-        let view = self.view3d.get_mut();
-        let chosen = if let Some(panel) = view.as_ref().and_then(|view| view.art.as_ref()) {
-            if panel.revision != document.revision() {
-                self.result(Err("The scene changed. Open Replace with Art again.".into()));
-                return;
-            }
-            &panel.chosen
-        } else {
-            &selection
-        };
         let result = document.swap_all(chosen, With::RestoreBlocks).map(|_| ());
-        if result.is_ok() && let Some(view) = view {
+        if result.is_ok() && let Some(view) = self.view3d.get_mut() {
             view.art = None;
         }
         self.result(result);
+    }
+
+    fn restore_art_panel(&mut self) {
+        let Some(document) = &self.document else { return };
+        let Some(panel) = self.view3d.get_mut().as_ref().and_then(|view| view.art.as_ref()) else { return };
+        if document.revision() != panel.revision {
+            self.result(Err("The scene changed. Open Replace with Art again.".into()));
+            return;
+        }
+        let chosen = panel.chosen.clone();
+        self.restore_art_targets(&chosen);
     }
 
     pub(super) fn press_art(&mut self, action: Part) {
@@ -136,9 +145,9 @@ impl EngineWorkspaceView {
             return self.offer(Offers::Art);
         }
         if action == Part::Press(RESTORE) {
-            return self.restore_art();
+            return self.restore_art_panel();
         }
-        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else {
+        let (Some(root), Some(document), Some(view)) = (&self.project, &mut self.document, self.view3d.get_mut()) else {
             return;
         };
         let Some(panel) = &mut view.art else { return };
@@ -155,10 +164,16 @@ impl EngineWorkspaceView {
                     if panel.asset.is_empty() {
                         return Err("Choose a model or prefab first.".into());
                     }
-                    let named = view.art_catalogue.entries().get(&panel.asset)
-                        .ok_or("The asset isn't ready. Choose it from the list again.")?;
+                    if view.art_catalogue.files().binary_search(&panel.asset).is_err() {
+                        return Err("Choose a model or prefab in this project.".into());
+                    }
+                    let model = horizon::components3d::AssetPath::new(&panel.asset);
+                    if !project_file(root, std::path::Path::new(model.file()))?.is_file() {
+                        return Err("The asset was moved or removed.".into());
+                    }
+                    let named = view.art_catalogue.get(&panel.asset);
                     let bounds = if panel.fit == Fit::None {
-                        named.as_ref().ok().copied()
+                        named.and_then(|asset| asset.bounds.as_ref().ok().copied())
                     } else {
                         if panel.reading.is_some() {
                             return Err("The blocks are still being measured.".into());
@@ -166,7 +181,8 @@ impl EngineWorkspaceView {
                         if let Some(fault) = &panel.fault {
                             return Err(fault.clone());
                         }
-                        Some(named.as_ref().copied().map_err(Clone::clone)?)
+                        let asset = named.ok_or("The asset is still being measured.")?;
+                        Some(asset.bounds.as_ref().copied().map_err(Clone::clone)?)
                     };
                     let art = Art {
                         file: &panel.asset,
@@ -191,8 +207,9 @@ impl EngineWorkspaceView {
         let Some(view) = held.as_ref() else { return Vec::new() };
         let Some(art) = &view.art else { return Vec::new() };
         let wanted = art.bounds.first().copied().flatten();
-        let mut files: Vec<_> = view.art_catalogue.entries().iter().map(|(file, actual)| {
-            let distance = actual.as_ref().ok().copied().zip(wanted)
+        let mut files: Vec<_> = view.art_catalogue.files().iter().map(|file| {
+            let actual = view.art_catalogue.get(file).and_then(|asset| asset.bounds.as_ref().ok().copied());
+            let distance = actual.zip(wanted)
                 .map_or(f32::INFINITY, |(actual, wanted)| building_art::size_error(wanted, actual));
             (distance, file)
         }).collect();
@@ -201,8 +218,11 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn take_art(&mut self, asset: &str) {
-        if let Some(panel) = self.view3d.get_mut().as_mut().and_then(|view| view.art.as_mut()) {
+        if let Some(view) = self.view3d.get_mut()
+            && let Some(panel) = &mut view.art
+        {
             panel.asset = asset.into();
+            view.art_catalogue.prioritise(asset);
         }
     }
 
@@ -224,15 +244,13 @@ impl EngineWorkspaceView {
         };
         let Some(view) = self.view3d.get_mut() else { return };
         let result = if offers == Offers::Art {
-            view.art_catalogue.start(files, move |files| files.into_iter().map(|file| {
-                let bounds = building_art::asset_bounds(&root, &file, None);
-                (file, bounds)
-            }).collect())
+            let result = view.art_catalogue.start(files, move |file| Some(building_art::MeasuredArt::read(&root, file)));
+            if let Some(art) = &view.art {
+                view.art_catalogue.prioritise(&art.asset);
+            }
+            result
         } else {
-            view.kit_catalogue.start(files, move |files| files.into_iter().filter_map(|file| {
-                let piece = super::kit::piece(&root, &file).ok()?;
-                Some((file, piece))
-            }).collect())
+            view.kit_catalogue.start(files, move |file| super::kit::piece(&root, file).ok())
         };
         if let Err(why) = result {
             self.result(Err(why));
@@ -240,6 +258,16 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn tick_building_assets(&mut self, ctx: &mut EventCtx) {
+        let (kit, art) = self.view3d.get_mut().as_ref().map_or((false, false), |view| (
+            view.kit.is_some() && view.kit_catalogue.needs_refresh(),
+            view.art.is_some() && view.art_catalogue.needs_refresh(),
+        ));
+        if kit {
+            self.start_building_catalogue(Offers::Kit);
+        }
+        if art {
+            self.start_building_catalogue(Offers::Art);
+        }
         let Some(view) = self.view3d.get_mut() else { return };
         let kit_ready = view.kit_catalogue.poll();
         let mut art_ready = view.art_catalogue.poll();
@@ -282,5 +310,91 @@ impl EngineWorkspaceView {
 impl Viewport3D {
     pub(super) fn art_lines(&self) -> Option<Vec<Line>> {
         self.art.as_ref().map(|art| art.lines(self.art_catalogue.busy()))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::script_saved_tests::Shown;
+    use glam::Vec3;
+
+    #[test]
+    fn the_panel_restores_its_targets_and_the_context_menu_restores_the_current_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let scene = "scene 3d\nentity First { PrototypeBlock3D block {} }\nentity Second { PrototypeBlock3D block {} }\n";
+        for panel in [false, true] {
+            let mut doc = Document::parse(root.path().join("Art.scene.hor"), scene.into()).unwrap();
+            let bounds = [Some([Vec3::ZERO, Vec3::ONE]); 2];
+            let art = Art { file: "model.glb", prefab: false, fit: Fit::None, bounds: None, targets: &bounds };
+            let swapped = doc.swap_all(&[0, 1], With::Art(art)).unwrap();
+            let [first, second] = [swapped.entities[0], swapped.entities[1]];
+            let mut shown = Shown::new(&doc.source);
+            shown.view_mut().document = Some(doc);
+            shown.view_mut().project = Some(root.path().to_path_buf());
+            shown.look();
+            let view = shown.view_mut();
+            view.choose(vec![first]);
+            view.begin_art();
+            view.choose(vec![second]);
+            if panel {
+                view.press_art(Part::Press(RESTORE));
+            } else {
+                view.restore_art();
+            }
+            let doc = view.document.as_ref().unwrap();
+            let which = |name| doc.entities.iter().position(|node| node.name == name).unwrap();
+            assert_eq!(doc.art_replacement(which("First")).is_some(), !panel);
+            assert_eq!(doc.art_replacement(which("Second")).is_some(), panel);
+        }
+    }
+
+
+    #[test]
+    fn the_art_panel_measures_applies_and_undoes_a_fit_but_refuses_a_changed_scene() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Blocks.scene.hor");
+        let source = "scene 3d\nentity Block { PrototypeBlock3D block { size: (2, 2, 2) } }\n";
+        let model = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+        let art = root.path().join("Art.obj");
+        std::fs::write(&art, model).unwrap();
+        let mut shown = Shown::new(source);
+        let view = shown.view_mut();
+        view.document = Some(Document::parse(path, source.into()).unwrap());
+        view.project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        view.choose(vec![0]);
+        view.dock_mut().set_files(Some(root.path()), vec![art]);
+        view.begin_art();
+        assert_eq!(view.art_offers().first().unwrap().0, "Art.obj", "the name is present while the bounds load");
+        view.take_art("Art.obj");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        {
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            while viewport.art_catalogue.busy() {
+                viewport.art_catalogue.poll();
+                assert!(std::time::Instant::now() < until, "model bounds did not arrive");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let art = viewport.art.as_mut().unwrap();
+            let measured = art.reading.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            art.bounds = measured.unwrap();
+        }
+        view.press_art(Part::Press(REPLACE));
+        let doc = view.document.as_mut().unwrap();
+        assert!(doc.art_replacement(0).is_some());
+        assert!(doc.source.contains("scale: (2, 2, 2)"));
+        doc.undo();
+        assert_eq!(doc.source, source);
+
+        view.begin_art();
+        view.take_art("Art.obj");
+        let doc = view.document.as_mut().unwrap();
+        let changed = format!("{source}\nentity Other {{}}\n");
+        doc.change_text(changed.clone()).unwrap();
+        view.press_art(Part::Press(REPLACE));
+        assert_eq!(view.document.as_ref().unwrap().source, changed);
     }
 }

@@ -1,8 +1,8 @@
 //! Bounds shared by block replacement in the viewport and scene edits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use glam::{Affine3A, Vec3};
 use horizon::components3d::{self, AssetPath, BlockMesh3D, Mesh3D, MeshShapes3D, PrototypeBlock3D};
@@ -14,57 +14,124 @@ use super::document::{Bounds, Document};
 use super::world3d::DocumentWorld3D;
 
 pub(super) struct Catalogue<T> {
-    files: Option<Vec<String>>,
-    entries: HashMap<String, T>,
-    reading: Option<Receiver<HashMap<String, T>>>,
+    files: Vec<String>,
+    entries: HashMap<String, Option<T>>,
+    reading: Option<Reading<T>>,
+    refresh: bool,
+}
+
+struct Reading<T> {
+    next: Sender<String>,
+    entries: Receiver<(String, Option<T>)>,
 }
 
 impl<T> Default for Catalogue<T> {
     fn default() -> Self {
-        Self { files: None, entries: HashMap::new(), reading: None }
+        Self { files: Vec::new(), entries: HashMap::new(), reading: None, refresh: false }
     }
 }
 
 impl<T: Send + 'static> Catalogue<T> {
     pub fn start(
         &mut self,
-        files: Vec<String>,
-        read: impl FnOnce(Vec<String>) -> HashMap<String, T> + Send + 'static,
+        mut files: Vec<String>,
+        read: impl Fn(&str) -> Option<T> + Send + 'static,
     ) -> Result<(), String> {
-        if self.files.as_ref() == Some(&files) {
+        files.sort_unstable();
+        files.dedup();
+        if !self.refresh && self.files == files {
             return Ok(());
         }
-        let (send, receive) = channel();
-        let names = files.clone();
+        self.entries.retain(|file, _| files.binary_search(file).is_ok());
+        let mut remaining: VecDeque<_> = files.iter().filter(|file| !self.entries.contains_key(*file)).cloned().collect();
+        self.files = files;
+        self.refresh = false;
+        self.reading = None;
+        if remaining.is_empty() {
+            return Ok(());
+        }
+
+        let (send, entries) = channel();
+        let (next, priority) = channel::<String>();
         std::thread::Builder::new().name("hex-building-assets".into()).spawn(move || {
-            let _ = send.send(read(names));
+            while !remaining.is_empty() {
+                let preferred = priority.try_iter().last()
+                    .and_then(|file| remaining.iter().position(|known| *known == file));
+                let file = preferred.and_then(|at| remaining.remove(at)).or_else(|| remaining.pop_front()).unwrap();
+                let result = read(&file);
+                if send.send((file, result)).is_err() {
+                    break;
+                }
+            }
         }).map_err(|why| format!("Can't start reading project assets. {why}"))?;
-        self.files = Some(files);
-        self.reading = Some(receive);
+        self.reading = Some(Reading { next, entries });
         Ok(())
+    }
+
+    pub fn prioritise(&self, file: &str) {
+        if let Some(reading) = &self.reading && !self.entries.contains_key(file) {
+            let _ = reading.next.send(file.into());
+        }
     }
 
     pub fn poll(&mut self) -> bool {
         let Some(reading) = &self.reading else { return false };
-        match reading.try_recv() {
-            Ok(entries) => self.entries = entries,
-            Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => self.files = None,
+        let mut changed = false;
+        loop {
+            match reading.entries.try_recv() {
+                Ok((file, entry)) => {
+                    self.entries.insert(file, entry);
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => return changed,
+                Err(TryRecvError::Disconnected) => break,
+            }
         }
         self.reading = None;
         true
     }
 
     pub fn busy(&self) -> bool {
-        self.reading.is_some()
+        self.reading.is_some() || self.refresh
     }
 
-    pub fn entries(&self) -> &HashMap<String, T> {
+    pub fn needs_refresh(&self) -> bool {
+        self.refresh
+    }
+
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    pub fn entries(&self) -> &HashMap<String, Option<T>> {
         &self.entries
     }
 
-    pub fn invalidate(&mut self) {
-        *self = Self::default();
+    pub fn get(&self, file: &str) -> Option<&T> {
+        self.entries.get(file)?.as_ref()
+    }
+
+    pub fn invalidate(&mut self, files: &[String], depends_on: impl Fn(&T, &str) -> bool) {
+        self.entries.retain(|name, entry| {
+            !files.iter().any(|file| name == file || entry.as_ref().is_some_and(|entry| depends_on(entry, file)))
+        });
+        self.reading = None;
+        self.refresh = true;
+    }
+}
+
+pub(super) struct MeasuredArt {
+    pub bounds: Result<Bounds, String>,
+    pub sources: HashSet<String>,
+}
+
+impl MeasuredArt {
+    pub fn read(root: &Path, file: &str) -> Self {
+        let mut sources = HashSet::new();
+        let bounds = asset_bounds_using(root, file, None, |path| {
+            sources.insert(path.into());
+        });
+        Self { bounds, sources }
     }
 }
 
@@ -113,6 +180,15 @@ pub(super) fn asset_bounds(
     asset: &str,
     cached: Option<&MeshShapes3D>,
 ) -> Result<Bounds, String> {
+    asset_bounds_using(root, asset, cached, |_| {})
+}
+
+fn asset_bounds_using(
+    root: &Path,
+    asset: &str,
+    cached: Option<&MeshShapes3D>,
+    mut uses: impl FnMut(&str),
+) -> Result<Bounds, String> {
     let file = AssetPath::new(asset);
     if file.file().ends_with(".prefab.hor") {
         let reader = FolderFiles::in_project(root, file.file()).map_err(|why| why.to_string())?;
@@ -135,6 +211,9 @@ pub(super) fn asset_bounds(
                 continue;
             };
             let place = inverse * Affine3A::from(place);
+            if let Some(block) = entity.enabled_components::<BlockMesh3D>().next() {
+                uses(block.mesh.file());
+            }
             if let Some(at) = block_bounds(root, world, id) {
                 widen(&mut corners, at, place);
             }
@@ -142,6 +221,7 @@ pub(super) fn asset_bounds(
                 .enabled_components::<Mesh3D>()
                 .filter(|mesh| !mesh.asset.is_empty())
             {
+                uses(mesh.asset.file());
                 widen(
                     &mut corners,
                     model_bounds(root, &mesh.asset, cached)?,
@@ -197,4 +277,43 @@ fn model_bounds(
         }
     }
     bounds(corners).ok_or_else(|| "The model has no geometry to fit.".into())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_asset_index_shows_names_immediately_and_reloads_only_changed_entries() {
+        let files = vec!["one.obj".to_owned(), "two.obj".to_owned()];
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let record = |log: Arc<Mutex<Vec<String>>>| move |file: &str| {
+            log.lock().unwrap().push(file.into());
+            Some(file.len())
+        };
+        let mut entries = Catalogue::default();
+        let finish = |entries: &mut Catalogue<usize>| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while entries.busy() {
+                entries.poll();
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        entries.start(files.clone(), record(read.clone())).unwrap();
+        assert_eq!(entries.files(), files);
+        finish(&mut entries);
+        assert_eq!(*read.lock().unwrap(), files);
+        read.lock().unwrap().clear();
+
+        entries.invalidate(&["two.obj".into()], |_, _| false);
+        entries.start(files, record(read.clone())).unwrap();
+        assert!(entries.get("one.obj").is_some());
+        finish(&mut entries);
+        assert_eq!(*read.lock().unwrap(), ["two.obj"]);
+    }
 }
