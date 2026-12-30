@@ -26,7 +26,7 @@ use horizon_ui::menus::MenuEntries;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Cards, Field, Parts, Rows, Said};
 
-use super::super::file_editor::{ProjectSave, project_file, save_project_copy, save_project_file};
+use super::super::file_editor::{ProjectSave, project_file, same_project_text, save_confirmed_project_copy, save_project_file};
 use super::super::material3d::file::{ENDING as MATERIALS, Texts, name_of};
 use super::super::material3d::shots::{Shots, Shown};
 use super::super::material3d::{Bench, Done, User};
@@ -201,7 +201,7 @@ impl Outfit {
         let original = self.saved_texts.get(garment).map(|text| text.as_bytes());
         let other = self.conflicts.get(garment).filter(|_| confirmed);
         let written = save_project_file(&self.root, Path::new(garment.as_str()), text.as_bytes(), |disk| {
-            disk == original || other.is_some_and(|version| disk == version.as_deref())
+            same_project_text(disk, original) || other.is_some_and(|version| same_project_text(disk, version.as_deref()))
         })?;
         if let ProjectSave::Changed(disk) = written {
             self.conflicts.insert(garment.clone(), disk);
@@ -744,7 +744,12 @@ impl PageModel for Outfit {
         if !is_known {
             self.bench.learn(materials, &mut self.now.materials);
         }
-        if is_known && files == self.saved && saved_texts == self.saved_texts {
+        if is_known && files == self.saved {
+            for (path, text) in saved_texts {
+                if self.now.files.get(&path) == self.saved.get(&path) {
+                    self.saved_texts.insert(path, text);
+                }
+            }
             return;
         }
         // What was changed here and isn't saved stays, and is still known by what the file had before. If that is something else now, it
@@ -955,7 +960,7 @@ impl PageModel for Outfit {
             Some(material) => self.now.materials[&material].to_string(),
             None => self.now.files[&self.garment_in(file)?].write()?,
         };
-        save_project_copy(&self.root, target, text.as_bytes())?;
+        save_confirmed_project_copy(&self.root, target, text.as_bytes())?;
         self.take_other(file)
     }
 }

@@ -23,7 +23,7 @@ use horizon_ui::look::parts::Variant;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Field, Parts, Rows, Said};
 
-use super::file_editor::{ProjectSave, project_file, save_project_file};
+use super::file_editor::{ProjectSave, project_file, same_project_text, save_project_file};
 use super::schema3d;
 use super::thumbs::Shot;
 use crate::words::counted;
@@ -268,7 +268,7 @@ impl Bench {
         let original = self.saved.get(material).map(|text| text.as_bytes());
         let other = self.conflicts.get(material).filter(|_| confirmed);
         let saved = save_project_file(&self.root, relative, now[material].as_bytes(), |disk| {
-            disk == original || other.is_some_and(|version| disk == version.as_deref())
+            same_project_text(disk, original) || other.is_some_and(|version| same_project_text(disk, version.as_deref()))
         })?;
         if let ProjectSave::Changed(disk) = saved {
             self.conflicts.insert(material.clone(), disk);
@@ -323,7 +323,6 @@ impl Bench {
         self.read_again(now);
         Ok(())
     }
-
 }
 
 /// The left panel: the family of the material, and who has it.

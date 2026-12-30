@@ -74,16 +74,65 @@ pub(super) fn save_project_file(
     Ok(if written { ProjectSave::Written } else { ProjectSave::Changed(on_disk) })
 }
 
+/// Finds the path chosen in the dialog relative to the project, even when the two use different names for the root.
+fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
+    let outside = || format!("{} is outside the project. Choose a file in the project.", target.display());
+    if target.components().any(|part| part == Component::ParentDir) {
+        return Err(outside());
+    }
+    if !target.is_absolute() {
+        return Ok(target.to_owned());
+    }
+    if let Ok(relative) = target.strip_prefix(root) {
+        return Ok(relative.to_owned());
+    }
+    let canonical_root = root.canonicalize().map_err(|why| format!("Can't open project {}: {why}", root.display()))?;
+    for folder in target.ancestors().skip(1) {
+        match folder.canonicalize() {
+            Ok(canonical_folder) => {
+                let relative = canonical_folder.strip_prefix(&canonical_root).map_err(|_| outside())?;
+                let tail = target.strip_prefix(folder).map_err(|_| outside())?;
+                return Ok(relative.join(tail));
+            }
+            Err(why) if why.kind() == ErrorKind::NotFound => {}
+            Err(why) => return Err(format!("Can't open folder {}: {why}", folder.display())),
+        }
+    }
+    Err(outside())
+}
+
 /// Saves a copy into a new file inside the project.
 pub(super) fn save_project_copy(root: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let relative = if target.is_absolute() {
-        target.strip_prefix(root).map_err(|_| format!("{} is outside the project. Choose a file in the project.", target.display()))?
-    } else {
-        target
-    };
-    match save_project_file(root, relative, bytes, |on_disk| on_disk.is_none())? {
+    let relative = copy_relative(root, target)?;
+    match save_project_file(root, &relative, bytes, |on_disk| on_disk.is_none())? {
         ProjectSave::Written => Ok(()),
         ProjectSave::Changed(_) => Err(format!("{} already exists. Choose another name.", relative.display())),
+    }
+}
+
+/// Saves a copy to the file chosen in a dialog that already asked whether to replace it.
+pub(super) fn save_confirmed_project_copy(root: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let relative = copy_relative(root, target)?;
+    let file = project_file(root, &relative)?;
+    let before = match std::fs::read(&file) {
+        Ok(bytes) => Some(bytes),
+        Err(why) if why.kind() == ErrorKind::NotFound => None,
+        Err(why) => return Err(format!("Can't read {}: {why}", relative.display())),
+    };
+    match save_project_file(root, &relative, bytes, |on_disk| on_disk == before.as_deref())? {
+        ProjectSave::Written => Ok(()),
+        ProjectSave::Changed(_) => Err(format!("{} changed before it could be saved. Choose the destination again.", relative.display())),
+    }
+}
+
+/// Accepts line-ending changes from Git in otherwise identical text files.
+pub(super) fn same_project_text(one: Option<&[u8]>, other: Option<&[u8]>) -> bool {
+    if one == other {
+        return true;
+    }
+    match (one.and_then(|raw| std::str::from_utf8(raw).ok()), other.and_then(|raw| std::str::from_utf8(raw).ok())) {
+        (Some(one), Some(other)) => one.lines().eq(other.lines()),
+        _ => false,
     }
 }
 
@@ -104,6 +153,45 @@ mod project_save_tests {
         save_project_copy(root.path(), &copy, b"copy").unwrap();
         assert!(save_project_copy(root.path(), &copy, b"overwrite").is_err());
         assert_eq!(std::fs::read(copy).unwrap(), b"copy");
+    }
+
+    #[test]
+    fn save_as_uses_the_resolved_project_root() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = folder.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        #[cfg(unix)]
+        let root = {
+            let alias = folder.path().join("alias");
+            std::os::unix::fs::symlink(&real, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let root = real.clone();
+        let target = real.canonicalize().unwrap().join("subfolder/brick.material.hor");
+        save_project_copy(&root, &target, b"mine").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+        save_confirmed_project_copy(&root, &target, b"replacement").unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), b"replacement");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_external_link_is_outside_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), root.path().join("external")).unwrap();
+        let relative = Path::new("external/brick.material.hor");
+        assert!(project_file(root.path(), relative).is_err());
+        assert!(save_project_copy(root.path(), relative, b"outside").is_err());
+        assert!(!other.path().join("brick.material.hor").exists());
+    }
+
+    #[test]
+    fn text_versions_can_have_different_line_endings() {
+        assert!(same_project_text(Some(b"one\ntwo\n"), Some(b"one\r\ntwo\r\n")));
+        assert!(!same_project_text(Some(b"one"), Some(b"two")));
+        assert!(!same_project_text(None, Some(b"")));
     }
 
     #[test]

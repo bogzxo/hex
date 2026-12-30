@@ -21,7 +21,7 @@ use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::EngineWorkspaceView;
-use super::super::file_editor::{FileEditor, save_project_copy};
+use super::super::file_editor::{FileEditor, save_confirmed_project_copy};
 use super::super::library3d::Library3D;
 use super::super::material3d::file::{ENDING, Texts, name_of};
 use super::super::material3d::shots::Shots;
@@ -301,7 +301,7 @@ impl PageModel for MaterialPage {
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        save_project_copy(&self.root, target, self.now[&material].as_bytes())?;
+        save_confirmed_project_copy(&self.root, target, self.now[&material].as_bytes())?;
         self.take_other(file)
     }
 

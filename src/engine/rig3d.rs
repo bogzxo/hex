@@ -20,7 +20,7 @@ use horizon_input::{Key, Modifiers};
 use horizon_ui::overlay::Clicks;
 
 use super::clips::{rig_of_text, rig_text};
-use super::file_editor::{ProjectSave, project_file, save_project_copy, save_project_file};
+use super::file_editor::{ProjectSave, project_file, save_confirmed_project_copy, save_project_file};
 pub(super) use wearer::{Swap, Wearer};
 
 mod bones;
@@ -785,7 +785,7 @@ impl RigEditor {
     pub fn save_as(&mut self, target: &Path) -> Result<(), String> {
         self.let_go();
         let Some(edit) = &self.edit else { return Ok(()) };
-        save_project_copy(&self.root, target, edit.file().write()?.as_bytes())?;
+        save_confirmed_project_copy(&self.root, target, edit.file().write()?.as_bytes())?;
         self.take_other()
     }
 
