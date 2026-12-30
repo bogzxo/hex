@@ -27,6 +27,12 @@ Changes in Hex, by version.
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
 - **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, detect which parts of the body they cover, and apply the outfit to the selected entity.
 
+### 3D scene editing
+
+- **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.
+- **Ruler** measures one segment or a chain in metres. The camera menu saves up to nine views per scene. **Selection Sets** recall groups of entities, and `uses:asset` searches the scene tree for authored references.
+- The viewport shows editable light and spatial sound ranges and can preview the navigation mesh or test a route. **Audio Area 3D** plays a sound within a box or ellipsoid with a configurable fade and reverb.
+
 ### Databases
 
 - **SQLite files** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) open as a list of tables and views with their rows. Hex only reads them here.

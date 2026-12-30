@@ -663,15 +663,8 @@ impl EngineWorkspaceView {
         let entry = |name: String| (name.clone(), name);
         match offers {
             Offers::Things => {
-                let dock = self.dock();
-                let is_one = |path: &&PathBuf| match Category::path(path) {
-                    Some(Category::Models) => !dock.is_animation(path),
-                    Some(Category::Prefabs) => self.document.as_ref().is_some_and(|document| document.path != **path) && is_solid(path),
-                    _ => false,
-                };
-                let files = dock.files.iter().filter(is_one).map(|path| self.reference(path));
                 let is_in = |file: &String| open.recipe.models.iter().any(|model| model.split('#').next() == Some(file));
-                files.filter(|file| !is_in(file)).map(entry).collect()
+                self.models_and_prefabs().into_iter().filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
             Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors => vec![],
@@ -690,6 +683,16 @@ impl EngineWorkspaceView {
                 none.into_iter().chain(all.map(entry)).collect()
             }
         }
+    }
+
+    pub(super) fn models_and_prefabs(&self) -> Vec<String> {
+        let dock = self.dock();
+        let can_use = |path: &&PathBuf| match Category::path(path) {
+            Some(Category::Models) => !dock.is_animation(path),
+            Some(Category::Prefabs) => self.document.as_ref().is_some_and(|document| document.path != **path) && is_solid(path),
+            _ => false,
+        };
+        dock.files.iter().filter(can_use).map(|path| self.reference(path)).collect()
     }
 
     /// An entry of these lists was chosen.

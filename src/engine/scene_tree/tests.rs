@@ -13,7 +13,7 @@ fn tree_of(document: &Document) -> SceneTree {
 
 fn learn(tree: &mut SceneTree, document: &Document, selected: Option<usize>, also: &[usize]) {
     let pictures: Rc<[Option<Rc<Path>>]> = Rc::from([]);
-    tree.learn(&Now { doc: Some(document), pictures: &pictures, selected, also, running: false });
+    tree.learn(&Now { doc: Some(document), pictures: &pictures, selected, also, running: false, isolated_out: None, sets: &[] });
 }
 
 /// The names from the top down, each with a dash for how far in it stands.
@@ -40,6 +40,27 @@ fn the_filter_finds_an_entity_by_each_of_its_tags() {
         "scene 3d\nentity Hero {\n    tags: [player, Night],\n}\nentity Coin {\n    tags: [pickup],\n}\nentity Night {\n}\n",
     );
     for (filter, wanted) in [("tag:player", vec!["Hero"]), ("tag:night", vec!["Hero"]), ("tag:pickup", vec!["Coin"]), ("tag:play", vec![])] {
+        let mut tree = tree_of(&document);
+        tree.filter = filter.into();
+        tree.forget();
+        learn(&mut tree, &document, Some(0), &[]);
+        assert_eq!(names(&tree), wanted, "{filter}");
+    }
+}
+
+#[test]
+fn the_filter_finds_assets_that_entities_use() {
+    let document = document(
+        "scene 3d\nentity Cargo {\n    tags: [props],\n    Mesh3D mesh { asset: \"models/Crate Box.glb\" },\n}\n\
+        entity Room: prefabs.hall {\n}\nentity Crate {\n}\n",
+    );
+    for (filter, wanted) in [
+        ("uses:crate", vec!["Cargo"]),
+        ("uses:models/crate tag:props", vec!["Cargo"]),
+        ("uses:\"models/Crate Box.glb\" tag:props", vec!["Cargo"]),
+        ("uses:prefabs/hall", vec!["Room"]),
+        ("Crate uses:crate", vec![]),
+    ] {
         let mut tree = tree_of(&document);
         tree.filter = filter.into();
         tree.forget();
@@ -125,7 +146,7 @@ fn nothing_is_listed_again_while_nothing_changes() {
     let document = document(YARD);
     let mut tree = tree_of(&document);
     let pictures: Rc<[Option<Rc<Path>>]> = Rc::from([]);
-    let now = |selected, also| Now { doc: Some(&document), pictures: &pictures, selected, also, running: false };
+    let now = |selected, also| Now { doc: Some(&document), pictures: &pictures, selected, also, running: false, isolated_out: None, sets: &[] };
     tree.learn(&now(Some(1), &[]));
     let rows = Rc::clone(&tree.rows);
     assert!(!tree.is_behind(&now(Some(1), &[])));
@@ -133,4 +154,35 @@ fn nothing_is_listed_again_while_nothing_changes() {
     tree.learn(&now(Some(1), &[2]));
     assert!(Rc::ptr_eq(&rows, &tree.rows), "only who is chosen is new");
     assert!(!tree.is_behind(&now(Some(1), &[2])));
+}
+
+#[test]
+fn the_isolated_tree_dims_hidden_entities_and_their_eye_exits_isolation() {
+    let document = document(YARD);
+    let mut tree = tree_of(&document);
+    let pictures = Rc::from([]);
+    let hidden = Rc::new(HashSet::from([3]));
+    let now = Now { doc: Some(&document), pictures: &pictures, selected: Some(0), also: &[], running: false, isolated_out: Some(&hidden), sets: &[] };
+    assert!(tree.is_behind(&now));
+    tree.learn(&now);
+    let lamp = tree.lines.line(3);
+    assert!(matches!(lamp.strength, LineInk::Off));
+    assert_eq!(lamp.tools[0].icon, Some(Icon::EYE_OFF));
+    let mut ctx = EventCtx::new(horizon_core::Rect::ZERO, horizon_core::Rect::ZERO, true, true, false, true, horizon_graphics::Font::ui());
+    tree.heard(TREE, Said::Tool(3, 0), &mut ctx);
+    assert_eq!(tree.take_wishes(), [Wish::ExitIsolate]);
+}
+
+#[test]
+fn selection_sets_show_their_names_and_counts_and_can_be_recalled() {
+    let document = document(YARD);
+    let mut tree = tree_of(&document);
+    let pictures = Rc::from([]);
+    let sets = [SelectionSet { name: "Fixtures".into(), paths: vec![vec!["Lamp".into()], vec!["Yard".into(), "Gate".into()]] }];
+    tree.learn(&Now { doc: Some(&document), pictures: &pictures, selected: Some(0), also: &[], running: false, isolated_out: None, sets: &sets });
+    let row = SetLines(tree.sets.clone()).line(0);
+    assert_eq!((row.name.as_str(), row.note.as_str()), ("Fixtures", "2"));
+    let mut ctx = EventCtx::new(horizon_core::Rect::ZERO, horizon_core::Rect::ZERO, true, true, false, true, horizon_graphics::Font::ui());
+    tree.heard(SET_ROWS, Said::Took(0, Taken::Pressed), &mut ctx);
+    assert_eq!(tree.take_wishes(), [Wish::RecallSet(0)]);
 }

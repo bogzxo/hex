@@ -524,7 +524,7 @@ mod tests {
         assert_eq!((items.quoted().as_str(), items.key.as_slice()), ("\"hex_pages\".\"items\"", ["id".to_owned()].as_slice()));
         assert_eq!(items.query(None), "SELECT * FROM \"hex_pages\".\"items\" ORDER BY \"id\"");
         let fields: Vec<String> = reads.fields().expect("columns").iter().filter(|field| field.schema == "hex_pages").map(|field| format!("{} {}", field.name, field.about())).collect();
-        assert_eq!(fields, ["id integer, primary key", "name text", "photo bytea", "price numeric"]);
+        assert_eq!(fields, ["id integer, primary key", "name text", "photo bytea", "price numeric(10,2)"]);
         assert!(reads.about().program.starts_with("PostgreSQL 1") && reads.about().is_mighty);
         run(&mut server, "DROP SCHEMA hex_pages CASCADE");
     }

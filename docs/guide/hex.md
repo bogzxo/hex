@@ -21,6 +21,20 @@ Switch workspaces from the top bar; all four share the active project:
 
 Saving a script in **Code** hot-reloads the running game in **Engine**. On compile errors, the previous script keeps running and diagnostics appear in **Problems**. In **Code**, **Preview** at the right of the tab bar opens a side-by-side 2D/3D scene preview (off by default, remembered per project).
 
+### 3D scene tools
+
+- Use **Arrange** in the Inspector to replace selected objects, drop them onto their surroundings, isolate them, or save the selection. **Replace** reports any overrides it could not carry over. The scene tree opens **Selection Sets** and accepts searches such as `uses:"models/street lamp.glb"`.
+- Choose **Ruler** in the viewport toolbar and click two surface points. Shift-click adds a segment. Escape clears the measurement and a second Escape closes the ruler.
+- Open the viewport camera menu to save, recall, rename, or delete a view. Views and selection sets are saved with the project in `.hex/viewport.json`.
+- In the viewport display menu, enable **Navigation Mesh** to inspect walkable ground. Enable **Test Navigation Path** and click a start and destination. Select a local light, spatial sound, or Audio Area 3D to see and edit its range in the viewport.
+
+| Shortcut | 3D viewport action |
+|---|---|
+| `Shift+H` | Toggle Isolate |
+| `1`–`9` | Recall a saved view |
+| `Shift+1`–`Shift+9` | Save the current view in that slot |
+| `G` | Cycle grid snap sizes |
+
 ## Navigation
 
 ### Search and symbols
