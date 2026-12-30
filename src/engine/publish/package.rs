@@ -285,10 +285,12 @@ pub(super) fn add_compiler(folder: &Path, player: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Puts the license texts of what the game has into its folder `licenses`, such as `models/figure.license.txt` that lies beside
-/// `models/figure.glb` in the project. Gives back how many there are.
+/// Copies the license texts and credits beside kept assets into the game's `licenses` folder.
+/// Returns the number of files copied.
 pub(super) fn add_licenses(folder: &Path, root: &Path, kept: &BTreeSet<String>) -> io::Result<usize> {
-    let texts: BTreeSet<_> = kept.iter().map(|path| Path::new(path).with_extension("license.txt")).collect();
+    let texts: BTreeSet<_> = kept.iter().flat_map(|path| {
+        ["license.txt", "credits.json"].map(|extension| Path::new(path).with_extension(extension))
+    }).collect();
     let mut count = 0;
     for text in texts.iter().filter(|text| root.join(text).is_file()) {
         let to = folder.join("licenses").join(text);

@@ -487,7 +487,7 @@ impl super::HexApp {
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
             command(
                 "engine.duplicate_character",
-                "Engine: Add 3D Player with Script",
+                "Engine: Add 3D Player...",
                 "",
             ),
             command(
@@ -1490,7 +1490,8 @@ impl super::HexApp {
                 self.engine_enter();
                 if let Some(view) = workspace_mut!(self)
                 {
-                    view.add_character();
+                    view.choose_character();
+                    engine_ui!(self).request_redraw();
                 }
             }
             // Somebody may have keys of their own for the names from before both were one window.
@@ -2674,6 +2675,7 @@ impl super::HexApp {
         }
         let (mut open, mut asked_map) = (Vec::new(), None);
         let mut editor_dialog = None;
+        let mut install_characters = false;
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_workspace_bounds();
         // A name that changes in every file leaves those alone.
@@ -2720,6 +2722,7 @@ impl super::HexApp {
             open = view.drain_open();
             asked_map = view.take_asked_map();
             editor_dialog = view.take_editor_file_dialog();
+            install_characters = view.take_character_install_request();
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {
@@ -2757,6 +2760,9 @@ impl super::HexApp {
         self.engine_send_camera();
         if let Some(asked) = asked_map {
             self.engine_ask_for_map(asked);
+        }
+        if install_characters {
+            self.updates_run_command("help.modules");
         }
         if let Some(dialog) = editor_dialog {
             let picked = dialog.picked;

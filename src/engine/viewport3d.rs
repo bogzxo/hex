@@ -2496,8 +2496,8 @@ impl EngineWorkspaceView {
         let lands = sculpt3d::LANDS.iter().map(|(name, _)| makes("Terrain", name));
         let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let fogs = environment3d::FOGS.iter().map(|(name, ..)| makes(environment3d::FOG_MENU, name));
-        let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
-        let blocks = [player, super::heading("Terrain")].into_iter().chain(lands);
+        let blocks = [super::heading("Player Templates")].into_iter()
+            .chain(Self::character_choices()).chain([super::heading("Terrain")]).chain(lands);
         let blocks = blocks.chain([super::heading("Block")]).chain(shapes);
         let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
@@ -2510,10 +2510,6 @@ impl EngineWorkspaceView {
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
     pub(super) fn create_blocks(&mut self, entry: &str) -> bool {
-        if entry == PLAYER {
-            self.add_character();
-            return true;
-        }
         let Some((what, name)) = entry.split_once(": ") else { return false };
         if what == "Building" && name == "Kit" { self.begin_kit(); return true; }
         if what == "Building" && name == "Floor Plan" {
@@ -2712,8 +2708,59 @@ impl EngineWorkspaceView {
         true
     }
 
-    /// Copies the default character into the project and puts it into the open 3D scene, or into a new one.
-    pub(crate) fn add_character(&mut self) {
+    pub(super) fn character_choices() -> [(String, Hit); 2] {
+        let entry = |label: &str, id: &str| (label.to_owned(), Hit::Create(Some(id.to_owned())));
+        let woman = super::character::woman::ENTRY;
+        [entry("Player", PLAYER), entry(woman, woman)]
+    }
+
+    pub(crate) fn choose_character(&mut self) {
+        self.leave_edit();
+        self.woman_installed_for_menu.set(None);
+        self.popup = Some(super::Popup::Characters);
+        self.menu_at.set(Some(0));
+    }
+
+    pub(crate) fn take_character_install_request(&mut self) -> bool {
+        std::mem::take(&mut self.install_characters)
+    }
+
+    fn woman_is_installed(&self) -> bool {
+        self.woman_module.as_deref().is_some_and(super::character::woman::installed)
+    }
+
+    pub(super) fn woman_is_installed_for_menu(&self) -> bool {
+        self.woman_installed_for_menu.get().unwrap_or_else(|| {
+            let installed = self.woman_is_installed();
+            self.woman_installed_for_menu.set(Some(installed));
+            installed
+        })
+    }
+
+    pub(super) fn create_character(&mut self, entry: &str) -> bool {
+        match entry {
+            PLAYER => self.add_character(),
+            super::character::woman::ENTRY => self.add_woman(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn add_character(&mut self) {
+        self.add_character_from(None);
+    }
+
+    fn add_woman(&mut self) {
+        let module = self.woman_module.clone().filter(|folder| super::character::woman::installed(folder));
+        if let Some(module) = module {
+            self.add_character_from(Some(&module));
+        } else {
+            self.install_characters = true;
+        }
+    }
+
+    /// Copies the chosen character and puts it in the open 3D scene, or in a new one.
+    fn add_character_from(&mut self, woman: Option<&Path>) {
         self.is_behind = true;
         if self.running {
             self.push_console("Stop the preview before adding a player".into(), true);
@@ -2723,7 +2770,11 @@ impl EngineWorkspaceView {
             self.push_console("Open a project first".into(), true);
             return;
         };
-        let made = match super::character::duplicate(&root) {
+        let made = match woman {
+            Some(module) => super::character::duplicate_woman(&root, module),
+            None => super::character::duplicate(&root),
+        };
+        let made = match made {
             Ok(made) => made,
             Err(error) => return self.push_console(error, true),
         };
@@ -4485,7 +4536,7 @@ mod tests {
             if name.starts_with("Tube: ") {
                 view.select(None);
             }
-            assert!(name == PLAYER || view.create_blocks(&name), "{name}");
+            assert!(matches!(name.as_str(), PLAYER | super::super::character::woman::ENTRY) || view.create_blocks(&name), "{name}");
         }
         let document = view.document.as_ref().unwrap();
         let mut world = DocumentWorld3D::new(Path::new("."));
