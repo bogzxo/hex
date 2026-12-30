@@ -438,6 +438,7 @@ impl EngineWorkspaceView {
 mod tests {
     use super::*;
     use crate::engine::library3d::Library3D;
+    use crate::engine::script_saved_tests::Shown;
 
     #[test]
     fn saved_views_are_read_again_for_their_scene() {
@@ -536,5 +537,18 @@ mod tests {
         let saved = SavedViews::read(folder.path()).unwrap();
         let names = saved.selections["Yard.scene.hor"].iter().map(|set| set.name.as_str()).collect::<Vec<_>>();
         assert_eq!(names, ["Lamp", "Bench"]);
+    }
+
+    #[test]
+    fn an_incomplete_selection_set_recalls_what_is_left_and_says_how_many_are_missing() {
+        let mut shown = Shown::new("scene 3d\nentity Lamp {}\nentity Bench {}\n");
+        shown.look();
+        let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+        view.saved_views.selections.insert(view.view_key(), vec![SelectionSet {
+            name: "Fixtures".into(), paths: vec![vec!["Bench".into()], vec!["Removed".into()], vec!["Gone".into()]],
+        }]);
+        shown.view_mut().recall_selection_set(0);
+        assert_eq!(shown.view().chosen(), [1]);
+        assert!(shown.view().said().iter().any(|line| line.contains("Entities missing from the selection set (2)")));
     }
 }

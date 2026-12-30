@@ -238,6 +238,10 @@ impl Navigation {
     }
 }
 impl Viewport3D {
+    pub(in crate::engine) fn pause_navigation(&mut self) {
+        self.navigation.invalidate();
+    }
+
     fn navigation_agent(&self, selected: Option<usize>) -> Option<EntityId> {
         let world = &self.scene.world;
         let selected = selected.and_then(|index| self.scene.id_of(index))

@@ -1234,8 +1234,10 @@ impl EngineWorkspaceView {
 
     pub(crate) fn set_runtime(&mut self, running: bool, paused: bool) {
         if running && !self.running {
+            self.end_range(false);
             if let Some(view) = self.view3d.get_mut().as_mut() {
                 view.forget_fall();
+                view.pause_navigation();
                 if view.scene.clear_isolation().is_some() {
                     view.scene.read_again();
                 }

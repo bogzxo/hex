@@ -308,7 +308,7 @@ impl EngineWorkspaceView {
         true
     }
 
-    pub(super) fn end_range(&mut self, keep: bool) -> bool {
+    pub(in crate::engine) fn end_range(&mut self, keep: bool) -> bool {
         let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.range_drag.take()) else { return false };
         if let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision) {
             if keep {
