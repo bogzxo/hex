@@ -3,8 +3,10 @@
 use std::path::Path;
 
 use glam::{Affine3A, Vec2, Vec3};
+use hidl_compiler::gameplay::schema;
 use hidl_compiler::markers::{self, Shape};
 use horizon::assets2d::Loading;
+use horizon::components3d::WearEffect3D;
 use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -14,7 +16,7 @@ use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
-use super::values::{Takes, flat};
+use super::values::{Takes, blocks, flat};
 use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
@@ -579,8 +581,11 @@ impl Scene {
             let twin = if schema3d::all_fields(&twin).is_some() { format!(" {twin} is the one for {other}.") } else { String::new() };
             return Err(format!("{kind} is for {wrong}, and this is {other}.{twin}"));
         }
-        if is_engine || self.project().scripts.iter().any(|script| script.name == last_word(kind)) {
+        if self.project().scripts.iter().any(|script| script.name == last_word(kind)) {
             return Ok(());
+        }
+        if is_engine {
+            return schema::not_yet(kind).map_or(Ok(()), Err);
         }
         let own = self.project().scripts.iter().map(|script| script.name.as_str());
         let solid = schema3d::components();
@@ -603,6 +608,9 @@ impl Scene {
             let Some(field) = fields.iter().find(|field| field.name == name) else {
                 return Err(self.no_field(kind, name, &fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>()));
             };
+            if kind == MATERIAL && name == "wear.effects" {
+                return blocks(value, &WearEffect3D::FIELDS).map_err(wrong);
+            }
             return Takes::Engine(field.kind).written(value, &field.value).map_err(wrong);
         }
         let short = last_word(kind);
@@ -1079,8 +1087,13 @@ mod tests {
         assert_eq!(text.matches("bulb.intensity: 500").count(), 2, "{text}");
         assert!(text.contains("size: (60, 1, 60)") && text.contains("enabled: false") && text.contains("position: (0, -1, 0)"), "{text}");
         assert!(text.contains("Door door {\n        speed: 3,\n    }"), "{text}");
-        // What was set on a copy goes back to what the prefab says.
+        // The wear of a material is a list of blocks.
         let mut scene = scene;
+        let wear = json!({ "wear": { "amount": 0.5, "effects": [{ "effect": "scratches", "preset": "old" }, { "effect": "dust", "amount": 0.3 }] } });
+        scene.change(&steps(json!([{ "do": "material", "entity": "Ground", "fields": wear }]))).expect("worn");
+        let text = scene.text();
+        assert!(text.contains("wear.amount: 0.5") && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"), "{text}");
+        // What was set on a copy goes back to what the prefab says.
         scene.change(&steps(json!([{ "do": "set", "entity": "Lamps/Lamp", "fields": { "intensity": null } }]))).expect("taken away");
         assert_eq!(scene.text().matches("bulb.intensity: 500").count(), 1);
     }
@@ -1115,6 +1128,9 @@ mod tests {
         assert!(with(json!({ "do": "add", "prefab": "lapm" })).contains("Near it: lamp."));
         assert!(with(json!({ "do": "add", "component": "OmniLight2D" })).contains("There is no component OmniLight2D"));
         assert!(with(json!({ "do": "add", "component": "Collider2D" })).contains("Collider3D is the one for 3D."));
+        for &kind in schema::NOT_YET {
+            assert!(with(json!({ "do": "add", "component": kind })).contains(&format!("`{kind}` isn't supported by the engine yet.")));
+        }
         assert!(with(json!({ "do": "detach", "entity": "Lamps/Lamp", "component": "OmniLight3D" })).contains("comes from the prefab"));
         assert!(with(json!({ "do": "rename", "entity": "Lamps/Lamp", "name": "Lamp" })).contains("already"));
         assert!(with(json!({ "do": "add", "component": "Door", "fields": { "speed": "fast" } })).contains("speed of Door takes a number"));

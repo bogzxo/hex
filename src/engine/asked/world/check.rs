@@ -193,7 +193,7 @@ impl Known {
     /// Things that leave too little of a road.
     fn blocked(&self, bodies: &[Body], ways: &[Way], part: Option<&Part>) -> Vec<String> {
         let mut all = Vec::new();
-        for way in ways.iter().filter(|way| way.width[1] >= 1.0 && !way.kinds.iter().any(|kind| kind == "River3D" || kind == "Fence3D")) {
+        for way in ways.iter().filter(|way| way.width[1] >= 1.0 && !way.kinds.iter().any(|kind| kind == "River3D" || kind == "PathMesh3D")) {
             let ground = |at: Vec3| self.measurer.levels(at, None).into_iter().map(|level| level.height).find(|height| *height <= at.y + ON_GROUND);
             // The way of a camera or a bird is none to walk on.
             let on_ground = way.line.iter().filter(|at| ground(**at).is_some_and(|height| at.y - height <= ON_GROUND)).count();

@@ -795,8 +795,20 @@ fn the_shell_keeps_its_keys_and_the_rest_works_from_the_terminal() {
 #[test]
 fn the_palette_has_what_the_menus_offer() {
     let (mut window, folder) = with_a_file("palette-of-menus");
+    if app(&mut window).extensions.get("snippets").is_none() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
+        app(&mut window).discover_extensions(Some(&root), None);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while app(&mut window).extensions_still_start() {
+        assert!(std::time::Instant::now() < deadline, "waiting for bundled extensions to start");
+        window.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let app = app(&mut window);
     let (rows, _) = app.shell_all_commands();
+    assert!(rows.iter().any(|row| row.id == "snippets.insert"));
+    assert!(app.extensions.commands().iter().any(|command| command.extension_id == "snippets" && command.title.starts_with("Insert")));
     let state = app.shell_menu_state();
     let offered = crate::menus::palette_commands(&state, &app.shell_menu_keys());
     assert!(offered.len() > 150, "{}", offered.len());

@@ -3997,6 +3997,9 @@ impl HexApp {
         if let Some(wait) = self.whole_file_due() {
             c.commands.request_redraw_after(wait.max(std::time::Duration::from_millis(1)));
         }
+        if let Some(wait) = self.convert_all_due() {
+            c.commands.request_redraw_after(wait);
+        }
         if let Some(after) = self.checked_asks_again() {
             c.commands.request_redraw_after(after);
         }
