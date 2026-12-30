@@ -349,7 +349,11 @@ impl DocumentWorld3D {
             self.assets.invalidate(&stale);
         }
         self.assets.invalidate(&path);
-        let entities = match self.assets.entities_there_are(&path) {
+        let resolved = {
+            let _slow = SlowRender::scope("scene assets and prefabs", "resolve");
+            self.assets.entities_there_are(&path)
+        };
+        let entities = match resolved {
             Ok((entities, mut without)) => {
                 // Inside of the project everybody knows where that is.
                 let root = format!("{}/", self.root.to_string_lossy().replace('\\', "/"));
@@ -400,7 +404,11 @@ impl DocumentWorld3D {
             report: SpawnReport::default(),
             touched: 0,
         };
-        edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        {
+            let _slow = SlowRender::scope("resolved scene entities", "apply to the world");
+            edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        }
+        let _slow = SlowRender::scope("scene parts, links and lighting", "refresh");
         let part = self.part.clone();
         cut_grounds(edit.world, &self.nodes, &part);
         #[cfg(test)]
