@@ -17,7 +17,7 @@ use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::{Shapes, note_beside};
+use horizon_ui::overlay::SceneOverlay;
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
@@ -1071,17 +1071,21 @@ impl FileEditor for RigTab {
         self.stage.paint_in(ctx, view);
         self.spots.clear();
         if let Some(paged) = self.seen_page() {
-            let model = self.place();
+            let page = paged.page.borrow();
+            let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {
-                let shapes: Shapes = paged.page.borrow().shapes(ctx.theme, &model).into_iter().collect();
-                shapes.paint_in(ctx.canvas, view, &self.stage.sight(view));
+                overlay.shapes = page.shapes(ctx.theme, &self.place()).into_iter().collect();
             }
+            let held = paged.held();
+            if held.is_none() {
+                overlay.note = self.pointer.filter(|point| view.contains(*point)).zip(page.note());
+            }
+            overlay.lay(ctx.font, view);
+            overlay.paint(ctx, &self.stage.sight(view), None);
             paint_lines(ctx, &room);
             self.keys.paint(ctx, &self.all_panes());
-            if let Some((at, card)) = paged.held() {
+            if let Some((at, card)) = held {
                 card.paint(ctx, at, (view, self.on_screen(view)));
-            } else if let Some((at, name)) = self.pointer.zip(paged.page.borrow().note()) {
-                note_beside(ctx.canvas, ctx.font, ctx.theme, at, &name, view);
             }
             return;
         }
@@ -1095,7 +1099,10 @@ impl FileEditor for RigTab {
         }
         self.preview.paint(ctx, view);
         if let Some((at, name)) = pointer.and_then(|at| Some((at, self.editor.hint_at(at, &sight, &self.place())?))) {
-            note_beside(ctx.canvas, ctx.font, ctx.theme, at, &name, view);
+            let mut overlay = SceneOverlay::<u32>::default();
+            overlay.note = Some((at, name));
+            overlay.lay(ctx.font, view);
+            overlay.paint(ctx, &sight, None);
         }
         self.editor.paint(ctx, area, &mut self.spots);
         paint_lines(ctx, &room);

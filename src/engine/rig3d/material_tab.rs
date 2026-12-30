@@ -37,7 +37,7 @@ use crate::words::counted;
 
 const MOST_STEPS: usize = 200;
 /// The size of what has the material on it, in metres.
-const SIZE: f32 = 0.5;
+const PREVIEW_DIAMETER: f32 = 0.5;
 const FIELD: f32 = 32.0;
 /// How much of the viewport's height it fills.
 const FILLS: f32 = 0.72;
@@ -340,7 +340,7 @@ pub(in super::super) struct MaterialTab {
 
 /// The block that shows the material. A plane stands upright, as thin as a sheet.
 fn block(shape: BlockKind3D) -> PrototypeBlock3D {
-    let size = if shape == BlockKind3D::Box { Vec3::splat(SIZE * 0.8) } else { Vec3::splat(SIZE) };
+    let size = if shape == BlockKind3D::Box { Vec3::splat(PREVIEW_DIAMETER * 0.8) } else { Vec3::splat(PREVIEW_DIAMETER) };
     PrototypeBlock3D { shape, size, sides: 64, collision: false, ..PrototypeBlock3D::default() }
 }
 
@@ -360,12 +360,12 @@ impl MaterialTab {
             entity
         };
         let (sun, sky, body) = (spawn("Sun", Vec3::ZERO), spawn("Sky", Vec3::ZERO), spawn("Material", Vec3::ZERO));
-        let floor = spawn("Floor", Vec3::NEG_Y * (SIZE * 0.5 + 0.01));
+        let floor = spawn("Floor", Vec3::NEG_Y * (PREVIEW_DIAMETER * 0.5 + 0.01));
         world.add(sun, DirectionalLight3D::default());
         world.add(sky, Environment3D::default());
         let shape = BlockKind3D::Sphere;
         world.add(body, block(shape));
-        let size = Vec3::new(SIZE * 8.0, 0.02, SIZE * 8.0);
+        let size = Vec3::new(PREVIEW_DIAMETER * 8.0, 0.02, PREVIEW_DIAMETER * 8.0);
         world.add(floor, PrototypeBlock3D { size, material: "slate".into(), collision: false, ..PrototypeBlock3D::default() });
         let mut stage = SceneView::new(&library.meshes).with_steering(Steering::EXPLORE);
         stage.camera = eye(Vec2::ONE);
@@ -529,8 +529,8 @@ impl MaterialTab {
 /// The eye that sees the whole shape in a viewport of this size.
 fn eye(size: Vec2) -> ViewCamera {
     let half = (FIELD.to_radians() * 0.5).tan() * FILLS;
-    let away = SIZE * 0.5 / (half * (size.x / size.y.max(1.0)).clamp(0.1, 1.0));
-    let mut eye = ViewCamera { angles: ANGLES, fov: FIELD, speed: SIZE, ..ViewCamera::towards(Vec3::Z * away, Vec3::ZERO) };
+    let away = PREVIEW_DIAMETER * 0.5 / (half * (size.x / size.y.max(1.0)).clamp(0.1, 1.0));
+    let mut eye = ViewCamera { angles: ANGLES, fov: FIELD, speed: PREVIEW_DIAMETER, ..ViewCamera::towards(Vec3::Z * away, Vec3::ZERO) };
     eye.position = -eye.ahead() * away;
     eye
 }
@@ -707,7 +707,7 @@ mod tests {
             let view = Rect::from_min_size(Vec2::ZERO, size);
             let sight = eye(size).sight(view);
             for side in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
-                let at = sight.on_screen(side * SIZE * 0.5).unwrap();
+                let at = sight.on_screen(side * PREVIEW_DIAMETER * 0.5).unwrap();
                 assert!(view.contains(at), "{side} at {at} in {size}");
             }
         }

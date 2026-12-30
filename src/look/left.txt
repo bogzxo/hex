@@ -51,7 +51,6 @@
 1 0 0 engine/rig3d/colliders.rs
 0 2 24 engine/rig3d/panel.rs
 0 0 3 engine/rig3d/preview.rs
-0 0 1 engine/rig3d/tab.rs
 4 0 1 engine/rig3d/view.rs
 0 1 0 engine/snap3d.rs
 0 0 10 engine/tags.rs
