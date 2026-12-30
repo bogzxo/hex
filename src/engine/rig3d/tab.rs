@@ -13,7 +13,7 @@ use horizon::assets3d::AssetPath;
 use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
 use horizon::graphics::Card;
 use horizon::nature::Weather;
-use horizon::render3d::{Pick3D, PickAnswer, PickTicket};
+use horizon::render3d::{Pick3D, PickAnswer, PickTicket, Stats3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
@@ -128,6 +128,7 @@ pub(in super::super) struct RigTab {
     asked: Option<(PickTicket, bool)>,
     asks_at: Option<(Vec2, bool)>,
     hair_pointer: HairPointer,
+    hair_stats: Stats3D,
     is_waiting: bool,
     window_in_front: bool,
 }
@@ -203,6 +204,7 @@ impl RigTab {
             asked: None,
             asks_at: None,
             hair_pointer: HairPointer::default(),
+            hair_stats: Stats3D::default(),
             is_waiting: true,
             window_in_front: true,
         })
@@ -1274,6 +1276,12 @@ impl FileEditor for RigTab {
             ctx.request_smooth();
         }
         if self.page == Page::Hair {
+            self.stage.extractor.read_stats(&mut self.hair_stats);
+            let strands = self.hair_stats.hair_strands;
+            let gpu_ms = self.hair_stats.gpu_ms.iter().find(|(name, _)| *name == "hair").map(|(_, ms)| *ms);
+            if let Some(paged) = self.paged() {
+                paged.page.borrow_mut().hair_view_stats(strands, gpu_ms);
+            }
             self.hover(room.view);
         }
         self.look_under(ctx, room.view);

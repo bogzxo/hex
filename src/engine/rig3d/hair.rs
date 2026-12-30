@@ -163,6 +163,7 @@ pub(super) struct HairPage {
     handle_strand: Option<u32>,
     handle_index: Option<usize>,
     handle_drag: Option<HandleDrag>,
+    view_stats: (u32, Option<u32>),
     /// Where the pointer is on the hair, and the way the camera looks there.
     over: Option<Over>,
     /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
@@ -318,6 +319,16 @@ impl HairPage {
             open.edit.end_stroke();
             self.revision += u64::from(changed);
         }
+    }
+
+    fn view_stats_text(&self) -> Option<String> {
+        self.open.as_ref()?;
+        let (strands, time) = self.view_stats;
+        let mut text = format!("{strands} strands drawn");
+        if let Some(tenths) = time {
+            text.push_str(&format!(" ? {:.1} ms GPU", tenths as f32 / 10.0));
+        }
+        Some(text)
     }
 
     fn choose_tool(&mut self, index: usize) -> bool {
@@ -638,6 +649,9 @@ impl PageModel for HairPage {
                     parts.list(REGIONS, Rows::new(Rc::new(lines)).chosen(self.region.map(|region| region as usize)));
                 }
                 parts.details(PAGE, self.page());
+                if let Some(stats) = self.view_stats_text() {
+                    parts.words("hair-timing", stats, Tone::Neutral);
+                }
             }
         }
     }
@@ -1002,6 +1016,14 @@ impl PageModel for HairPage {
         Some(format!("{} ? {:.1} cm ? {:.0}%", tool.name(), self.brush.radius * 100.0, self.brush.strength * 100.0))
     }
 
+    fn hair_view_stats(&mut self, strands: u32, gpu_ms: Option<f32>) {
+        let stats = (strands, gpu_ms.filter(|ms| ms.is_finite() && *ms >= 0.0).map(|ms| (ms * 10.0).round() as u32));
+        if stats != self.view_stats {
+            self.view_stats = stats;
+            self.revision += 1;
+        }
+    }
+
     fn guide_handles(&self) -> Vec<GuideHandle> {
         self.handle_strand.filter(|_| self.uses_handles && !self.shows_saved)
             .map_or_else(Vec::new, |strand| self.handle_options(strand))
@@ -1177,6 +1199,15 @@ mod tests {
         page.history(false);
         assert_eq!(page.style().unwrap().places, original);
         assert!(!page.is_changed());
+    }
+
+    #[test]
+    fn hair_stats_use_the_drawn_count_and_the_measured_gpu_time() {
+        let (_, mut page, ..) = page("view-stats");
+        page.hair_view_stats(2480, Some(1.94));
+        assert_eq!(page.view_stats_text().as_deref(), Some("2480 strands drawn ? 1.9 ms GPU"));
+        page.hair_view_stats(2500, None);
+        assert_eq!(page.view_stats_text().as_deref(), Some("2500 strands drawn"));
     }
 
     #[test]

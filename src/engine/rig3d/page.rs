@@ -221,6 +221,7 @@ pub(super) trait PageModel {
     fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
     fn guide_handles(&self) -> Vec<GuideHandle> { vec![] }
     fn held_strand(&self) -> Option<horizon::render3d::StrandAt> { None }
+    fn hair_view_stats(&mut self, _strands: u32, _gpu_ms: Option<f32>) {}
     /// Scalp points of the selected hair region, with their strands for the preview pose.
     fn region_roots(&self) -> Vec<(horizon::render3d::StrandAt, Vec3)> { vec![] }
     /// What is drawn over the viewport.
