@@ -1,5 +1,5 @@
 use glam::{Vec2, Vec3};
-use horizon::build3d::{Opening, Selection};
+use horizon::build3d::{Opening, PolygonMesh, Selection};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -186,15 +186,23 @@ impl Scene {
             None => {
                 let scene = self.building_world();
                 let id = scene.id_of(index).ok_or("The entity has no shape.")?;
-                block_mesh::convert(&self.root, &mut self.document, index, &scene.world, id)?;
+                let (root, path, drafts) =
+                    (&self.root, self.document.path.clone(), &mut self.shapes);
+                block_mesh::convert_with(&mut self.document, index, &scene.world, id, |mesh| {
+                    stage_shape(root, &path, drafts, mesh)
+                })?;
                 block_mesh::file(&self.document, index)
                     .ok_or("The block could not be converted.")?
             }
         };
         if let Some(op) = op {
-            let mut mesh = block_mesh::read(&self.root, &file)?;
+            let mut mesh = match self.shapes.get(&file) {
+                Some((_, mesh)) => mesh.clone(),
+                None => block_mesh::read(&self.root, &file)?,
+            };
             block_mesh::apply(&mut mesh, selected.unwrap_or(Selection::Face(0)), op)?;
-            block_mesh::save(&self.root, &mut self.document, index, &mesh)?;
+            let file = stage_shape(&self.root, &self.document.path, &mut self.shapes, mesh)?;
+            block_mesh::set_file(&mut self.document, index, &file)?;
         }
         Ok(self.path_of(index))
     }
@@ -231,7 +239,13 @@ impl Scene {
             let targets_bounds = targets
                 .iter()
                 .map(|&index| {
-                    building_art::block_bounds(&self.root, &scene.world, scene.id_of(index)?)
+                    let drafted = block_mesh::file(&self.document, index)
+                        .and_then(|file| self.shapes.get(&file));
+                    if let Some((_, mesh)) = drafted {
+                        building_art::bounds(mesh.vertices.iter().copied())
+                    } else {
+                        building_art::block_bounds(&self.root, &scene.world, scene.id_of(index)?)
+                    }
                 })
                 .collect::<Vec<_>>();
             self.document.swap_all(
@@ -308,6 +322,18 @@ impl Scene {
         )?;
         Ok(poses.len())
     }
+}
+
+fn stage_shape(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    drafts: &mut std::collections::BTreeMap<String, (block_mesh::ShapeFile, PolygonMesh)>,
+    mesh: PolygonMesh,
+) -> Result<String, String> {
+    let file = block_mesh::ShapeFile::prepare(root, path, &mesh)?;
+    let reference = file.reference().to_owned();
+    drafts.insert(reference.clone(), (file, mesh));
+    Ok(reference)
 }
 
 fn take<T: serde::de::DeserializeOwned>(

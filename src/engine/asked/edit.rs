@@ -191,8 +191,16 @@ impl Scene {
                 }
                 Err(why) => {
                     self.document = before;
+                    self.shapes.clear();
                     return Err(format!("Step {} of {} failed, so nothing was changed. {}", number + 1, steps.len(), sentence(&why)));
                 }
+            }
+        }
+        let shapes = std::mem::take(&mut self.shapes);
+        for (reference, (file, _)) in shapes {
+            if self.document.source.contains(&quoted(&reference)) && let Err(error) = file.write() {
+                self.document = before;
+                return Err(format!("The edited shape could not be saved. {error}"));
             }
         }
         Ok(edited)

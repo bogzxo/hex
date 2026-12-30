@@ -62,52 +62,80 @@ pub(super) fn read(root: &Path, file: &str) -> Result<PolygonMesh, String> {
     Ok(mesh)
 }
 
-/// Write a new shape beside its scene. Previous versions are still available to Undo and to other entities.
-pub(super) fn store(root: &Path, scene: &Path, mesh: &PolygonMesh) -> Result<String, String> {
-    let root = root.canonicalize().map_err(|why| why.to_string())?;
-    let name = scene
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("The scene needs a file name.")?;
-    let scene = if scene.is_absolute() {
-        scene.to_path_buf()
-    } else {
-        root.join(scene)
-    };
-    let beside = scene
-        .parent()
-        .ok_or("The scene needs a folder.")?
-        .canonicalize()
-        .map_err(|why| why.to_string())?;
-    if !beside.starts_with(&root) {
-        return Err("The scene must be inside the project.".into());
+/// A shape has a content-addressed name. Older versions still belong to Undo and to other entities.
+pub(super) struct ShapeFile {
+    root: std::path::PathBuf,
+    relative: String,
+    data: Vec<u8>,
+}
+
+impl ShapeFile {
+    pub fn prepare(root: &Path, scene: &Path, mesh: &PolygonMesh) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|why| why.to_string())?;
+        let name = scene
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("The scene needs a file name.")?;
+        let scene = if scene.is_absolute() {
+            scene.to_path_buf()
+        } else {
+            root.join(scene)
+        };
+        let beside = scene
+            .parent()
+            .ok_or("The scene needs a folder.")?
+            .canonicalize()
+            .map_err(|why| why.to_string())?;
+        let beside = beside
+            .strip_prefix(&root)
+            .map_err(|_| "The scene must be inside the project.")?;
+        let data = serde_json::to_vec_pretty(mesh).map_err(|why| why.to_string())?;
+        let file = format!("{:x}.block.json", Sha256::digest(&data));
+        let relative = beside
+            .join(format!("{name}.shapes"))
+            .join(file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        Ok(Self {
+            root,
+            relative,
+            data,
+        })
     }
-    let folder = beside.join(format!("{name}.shapes"));
-    std::fs::create_dir_all(&folder).map_err(|why| why.to_string())?;
-    let folder = folder.canonicalize().map_err(|why| why.to_string())?;
-    if !folder.starts_with(&root) {
-        return Err("The shape folder must be inside the project.".into());
+
+    pub fn reference(&self) -> &str {
+        &self.relative
     }
-    let data = serde_json::to_vec_pretty(mesh).map_err(|why| why.to_string())?;
-    let name = format!("{:x}.block.json", Sha256::digest(&data));
-    let file = folder.join(name);
-    if !file.is_file() {
-        let mut temp = tempfile::NamedTempFile::new_in(&folder).map_err(|why| why.to_string())?;
-        temp.write_all(&data).map_err(|why| why.to_string())?;
-        match temp.persist_noclobber(&file) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.to_string()),
+
+    pub fn write(&self) -> Result<(), String> {
+        let file = self.root.join(&self.relative);
+        let folder = file.parent().ok_or("The shape needs a folder.")?;
+        std::fs::create_dir_all(folder).map_err(|why| why.to_string())?;
+        let folder = folder.canonicalize().map_err(|why| why.to_string())?;
+        if !folder.starts_with(&self.root) {
+            return Err("The shape folder must be inside the project.".into());
         }
+        if !file.is_file() {
+            let mut temp =
+                tempfile::NamedTempFile::new_in(&folder).map_err(|why| why.to_string())?;
+            temp.write_all(&self.data).map_err(|why| why.to_string())?;
+            match temp.persist_noclobber(&file) {
+                Ok(_) => {}
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if std::fs::read(&file).map_err(|why| why.to_string())? != self.data {
+            return Err("The shape file already exists with different contents.".into());
+        }
+        Ok(())
     }
-    if std::fs::read(&file).map_err(|why| why.to_string())? != data {
-        return Err("The shape file already exists with different contents.".into());
-    }
-    Ok(file
-        .strip_prefix(root)
-        .map_err(|why| why.to_string())?
-        .to_string_lossy()
-        .replace('\\', "/"))
+}
+
+fn store(root: &Path, scene: &Path, mesh: &PolygonMesh) -> Result<String, String> {
+    let file = ShapeFile::prepare(root, scene, mesh)?;
+    file.write()?;
+    Ok(file.relative)
 }
 
 pub(super) fn file(document: &Document, index: usize) -> Option<String> {
@@ -124,10 +152,14 @@ pub(super) fn save(
     index: usize,
     mesh: &PolygonMesh,
 ) -> Result<(), String> {
-    use super::floor_plan::component;
-    let part = component(document, index, BLOCK_MESH).ok_or("This entity has no edited block.")?;
     let file = store(root, &document.path, mesh)?;
-    document.write_field(index, Some(part), "mesh", document::quoted(&file))
+    set_file(document, index, &file)
+}
+
+pub(super) fn set_file(document: &mut Document, index: usize, file: &str) -> Result<(), String> {
+    let part = super::floor_plan::component(document, index, BLOCK_MESH)
+        .ok_or("This entity has no edited block.")?;
+    document.write_field(index, Some(part), "mesh", document::quoted(file))
 }
 
 pub(super) fn convert(
@@ -136,6 +168,17 @@ pub(super) fn convert(
     index: usize,
     world: &horizon::scene::World,
     id: horizon::scene::EntityId,
+) -> Result<(), String> {
+    let path = document.path.clone();
+    convert_with(document, index, world, id, |mesh| store(root, &path, &mesh))
+}
+
+pub(super) fn convert_with(
+    document: &mut Document,
+    index: usize,
+    world: &horizon::scene::World,
+    id: horizon::scene::EntityId,
+    file_of: impl FnOnce(PolygonMesh) -> Result<String, String>,
 ) -> Result<(), String> {
     use super::floor_plan::{PLAN, component};
     use horizon::components3d::{FloorPlan3D, PrototypeBlock3D, block_tree, floor_plan};
@@ -170,7 +213,7 @@ pub(super) fn convert(
             return Err("Select a block or a floor plan to edit its shape.".into());
         };
     let mesh = PolygonMesh::from_triangles(&mesh).map_err(|why| why.to_string())?;
-    let file = store(root, &document.path, &mesh)?;
+    let file = file_of(mesh)?;
     let source = component(document, index, source).ok_or("Can't find the original shape.")?;
     let materials = format!(
         "[{}]",
