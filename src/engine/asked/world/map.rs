@@ -26,7 +26,8 @@ const PAPER: Paint = [236, 234, 226];
 const INK: Paint = [24, 24, 24];
 const WATER: Paint = [74, 134, 178];
 const ROAD: Paint = [198, 160, 104];
-const FENCE: Paint = [110, 78, 52];
+const PATH_MESH: Paint = [110, 78, 52];
+const TUBE: Paint = [48, 116, 99];
 const PATH: Paint = [150, 90, 160];
 const THING: Paint = [176, 62, 48];
 const MARK: Paint = [150, 20, 130];
@@ -78,7 +79,8 @@ impl Map {
             let (paint, wide) = match () {
                 () if has("River3D") => (WATER, way.width[1]),
                 () if has("Road3D") => (ROAD, way.width[1]),
-                () if has("Fence3D") => (FENCE, 0.0),
+                () if has("PathMesh3D") => (PATH_MESH, 0.0),
+                () if has("Tube3D") => (TUBE, 0.0),
                 () => (PATH, 0.0),
             };
             for pair in way.line.windows(2) {
@@ -311,4 +313,22 @@ fn letter_scale(font: &Font) -> f32 {
 
 fn font_width(font: &Font, text: &str) -> i32 {
     text.chars().map(|letter| advance(font, letter)).sum::<f32>().ceil() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tube_has_its_own_map_color() {
+        let way = Way {
+            name: "Cable".into(),
+            kinds: vec!["Path3D".into(), "Tube3D".into()],
+            line: vec![Vec3::new(3.0, 5.0, 7.0), Vec3::new(16.0, 5.0, 13.0)],
+            width: [4.0; 2],
+            length: 14.3,
+        };
+        let map = Map::of((Vec3::ZERO, Vec3::splat(20.0)), &None, (&[], &[], &[way], &[]));
+        assert!(map.pixels.chunks_exact(4).any(|pixel| pixel[..3] == TUBE));
+    }
 }

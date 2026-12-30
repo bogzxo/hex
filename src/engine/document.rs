@@ -20,6 +20,8 @@ use super::schema3d;
 mod copies;
 mod past;
 mod strewn;
+mod swap;
+pub(super) use swap::{Swapped, With};
 
 pub(super) use past::OwnStep;
 pub use strewn::{SCATTER, is_prefab, recipe_fields, stem_of};
@@ -980,7 +982,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-pub(super) const SEVERAL: [&str; 4] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D"];
+pub(super) const SEVERAL: [&str; 6] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D", "PathMesh3D", "Tube3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.

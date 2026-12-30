@@ -26,7 +26,7 @@ use crate::settings::{START_DONE_AFTER, SharedSwitches, UpdateSwitches};
 mod own;
 
 use own::Own;
-use own::installer::{Installer, PLACE};
+use own::installer::{Installer, destination};
 
 /// A Hex that stays open looks once a day.
 const A_DAY: u64 = 24 * 3_600_000;
@@ -540,14 +540,17 @@ impl HexApp {
         } else if self.updates.opening.is_some() {
             let text = if self.updates.is_downloading { "The installer is being downloaded" } else { "The installer is open" };
             self.set_status(text, false);
-        } else if let Some((version, installer)) = self.updates.offered_installer() {
+        } else if let Some((version, installer)) = self.updates.offered_installer()
+            && let Some(folder) = destination()
+        {
             let megabytes = |bytes: u64| format!("{} MB", bytes.div_ceil(1_000_000));
-            let facts = [("Installer", megabytes(installer.size)), ("Update", megabytes(installer.load)), ("Location", PLACE.to_owned())];
+            let facts = [("Installer", megabytes(installer.size)), ("Update", megabytes(installer.load))];
             let message = "Hex downloads the installer and opens it. The installer replaces this copy of Hex, updates it from then on, and \
-                           adds and removes modules. Settings and projects are kept.";
+                           adds and removes modules. Settings and projects are kept.\n\nInstallation folder";
             let answers = ["Download Installer...", "Open Download Page", "Not Now"].map(DialogChoice::new).to_vec();
             let facts = facts.map(|(name, says)| (name.to_owned(), says)).to_vec();
-            let question = Question::of("updates.newer", format!("Hex {version} is available"), message, answers).with_facts(facts);
+            let question = Question::of("updates.newer", format!("Hex {version} is available"), message, answers)
+                .with_code(folder.to_string_lossy()).with_facts(facts);
             self.ask(question, |app, answer| match answer {
                 Some(0) => app.updates_fetch_installer(),
                 Some(1) => app.updates_open_page(),

@@ -916,10 +916,15 @@ impl super::HexApp {
         view.is_some_and(|view| view.is_unsaved(path))
     }
 
-    /// Hands all unsaved scenes and prefabs to the disk. How many they are, or `None` if one failed.
-    pub(super) fn engine_save_all(&mut self) -> Option<usize> {
-        let view = workspace_mut!(self);
-        view.map_or(Some(0), EngineWorkspaceView::save_all_aside)
+    /// Hands all unsaved documents to the disk and reports the count saved and still writing.
+    pub(super) fn engine_save_all(&mut self) -> Option<(usize, usize)> {
+        workspace_mut!(self).map_or(Some((0, 0)), EngineWorkspaceView::save_all_aside)
+    }
+
+    pub(super) fn engine_finish_saves(&mut self) {
+        if let Some(view) = workspace_mut!(self) {
+            view.finish_saves();
+        }
     }
 
     /// Whether an editor of the engine, such as the Rig Editor, has unsaved changes for this file.
@@ -938,7 +943,7 @@ impl super::HexApp {
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if answer == ChangedAnswer::KeepMine {
-            if view.keep_mine(path) {
+            if view.keep_mine(path) && !view.is_unsaved(path) {
                 self.set_status(format!("Saved {}", path.display()), false);
             }
         } else if view.take_other(path) {

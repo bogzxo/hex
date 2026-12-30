@@ -78,9 +78,8 @@ pub(crate) enum Measured {
     Stand(Box<(Look, String)>),
     /// What a scene is like, with a map of it.
     World(String, Option<Box<Map>>),
-    /// The scene with what was scattered in it, and what came of each group.
-    /// The same for what breaks.
-    Scattered { text: String, said: Vec<String> },
+    /// The scene after the operation, and what came of it.
+    Changed { text: String, said: Vec<String> },
 }
 
 enum Work {
@@ -91,6 +90,7 @@ enum Work {
     SetDown(Vec<Lands>, Vec<String>),
     Scatter(Vec<String>),
     Break(Vec<(String, Order3D)>),
+    Drop(Vec<String>),
 }
 
 /// A question on its way to the thread that knows the scene.
@@ -146,7 +146,7 @@ impl Measuring {
     /// placed for each group and what wasn't.
     pub(crate) fn scatter(&self, folder: &Path, path: &Path, text: String, groups: Vec<String>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
         match self.order(folder, path, text, Work::Scatter(groups), cancel)? {
-            Measured::Scattered { text, said } => Ok((text, said)),
+            Measured::Changed { text, said } => Ok((text, said)),
             _ => Err("Nothing was placed.".to_owned()),
         }
     }
@@ -154,8 +154,16 @@ impl Measuring {
     /// Cuts what breaks, simulates it and writes its files. Answers with the scene afterwards and what came of each.
     pub(crate) fn break_things(&self, folder: &Path, path: &Path, text: String, things: Vec<(String, Order3D)>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
         match self.order(folder, path, text, Work::Break(things), cancel)? {
-            Measured::Scattered { text, said } => Ok((text, said)),
+            Measured::Changed { text, said } => Ok((text, said)),
             _ => Err("Nothing was cut.".to_owned()),
+        }
+    }
+
+    /// Lets one group fall together and answers with the scene after it comes to rest.
+    pub(crate) fn drop_things(&self, folder: &Path, path: &Path, text: String, things: Vec<String>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
+        match self.order(folder, path, text, Work::Drop(things), cancel)? {
+            Measured::Changed { text, said } => Ok((text, said)),
+            _ => Err("Nothing was dropped.".to_owned()),
         }
     }
 
@@ -204,6 +212,7 @@ fn serve(orders: &Receiver<Order>) {
                     return match &order.work {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
                         Work::Break(_) => Err("Only things in 3D scenes break into chunks.".to_owned()),
+                        Work::Drop(_) => Err("Only things in 3D scenes can be dropped.".to_owned()),
                         Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
                         Work::Stand(_) => Err("Only a 3D scene is seen from above or by a player.".to_owned()),
                         Work::World(..) => Err("The world is described for 3D scenes. For a flat one use `scene_read`.".to_owned()),
@@ -220,20 +229,24 @@ fn serve(orders: &Receiver<Order>) {
                 }
                 known = Some(Known { scene, measurer });
             }
+            let goes_on = || !order.cancel.is_stopped();
+            // Changed scenes are read again the next time. Their models stay in the library.
             if let Work::Scatter(groups) = &order.work {
-                // It isn't the scene that was read any more afterwards. Its models stay in the library.
-                return known.take().ok_or("The scene can't be read.")?.scatter(groups, &|| !order.cancel.is_stopped());
+                return known.take().ok_or("The scene can't be read.")?.scatter(groups, &goes_on);
             }
             if let Work::Break(things) = &order.work {
-                return known.take().ok_or("The scene can't be read.")?.break_things(things, &|| !order.cancel.is_stopped());
+                return known.take().ok_or("The scene can't be read.")?.break_things(things, &goes_on);
+            }
+            if let Work::Drop(things) = &order.work {
+                return known.take().ok_or("The scene can't be read.")?.drop_things(things, &goes_on);
             }
             let known = known.as_ref().ok_or("The scene can't be read.")?;
             match &order.work {
                 Work::Ask(ask) => known.answer(ask).map(Measured::Text),
                 Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
-                Work::Scatter(_) | Work::Break(_) => Err("Nothing was placed.".to_owned()),
+                Work::Scatter(_) | Work::Break(_) | Work::Drop(_) => Err("Nothing was placed.".to_owned()),
                 Work::Stand(stand) => known.stand(stand).map(|look| Measured::Stand(Box::new(look))),
-                Work::World(asked) => known.world(asked, &|| !order.cancel.is_stopped()).map(|(text, map)| Measured::World(text, map.map(Box::new))),
+                Work::World(asked) => known.world(asked, &goes_on).map(|(text, map)| Measured::World(text, map.map(Box::new))),
             }
         })();
         let _ = order.reply.send(answer);
@@ -314,7 +327,7 @@ impl Known {
             let strewed = self.measurer.strew(&mut self.scene.document, group, goes_on).map_err(|why| format!("{name}: {why}."))?;
             said.push(strewed.says(name));
         }
-        Ok(Measured::Scattered { text: self.scene.text().to_owned(), said })
+        Ok(Measured::Changed { text: self.scene.text().to_owned(), said })
     }
 
     fn break_things(mut self, things: &[(String, Order3D)], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {
@@ -329,7 +342,14 @@ impl Known {
             })?;
             said.push(format!("{name}: {done}"));
         }
-        Ok(Measured::Scattered { text: self.scene.text().to_owned(), said })
+        Ok(Measured::Changed { text: self.scene.text().to_owned(), said })
+    }
+
+    fn drop_things(mut self, things: &[String], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {
+        let chosen = things.iter().map(|name| self.scene.at(name)).collect::<Result<Vec<_>, _>>()?;
+        let lost = self.measurer.drop_all(&mut self.scene.document, &chosen, goes_on)?;
+        let said = lost.into_iter().map(|index| format!("No surface below {}. It stayed in place.", self.scene.path_of(index))).collect();
+        Ok(Measured::Changed { text: self.scene.text().to_owned(), said })
     }
 
     fn answer(&self, ask: &Ask) -> Result<String, String> {
@@ -569,6 +589,23 @@ mod tests {
         assert!(near(&lift(&["Table"], &["Table", "Lamp"]), -8.0), "{:?}", lift(&["Table"], &["Table", "Lamp"]));
         let flat = "scene 2d\nentity A {}\n".to_owned();
         assert!(measuring.set_down(Path::new("."), Path::new("A.scene.hor"), flat, lands("A", &[]), vec![], &Cancel::default()).expect_err("no heights").contains("3D"));
+    }
+
+    #[test]
+    fn named_things_fall_to_the_floor() {
+        let folder = Path::new(".");
+        let path = Path::new("Yard.scene.hor");
+        let text = format!("{YARD}\nentity Box {{\n    position: (0, 4, 0),\n    PrototypeBlock3D block {{}},\n}}\n");
+        let mut scene = Scene::read(folder, path, &text).unwrap();
+        let step = serde_json::from_value(json!({ "do": "drop", "entities": ["Box"] })).unwrap();
+        let edited = scene.change(&[step]).unwrap();
+        assert_eq!(edited.dropped.len(), 1);
+        let group = edited.dropped.into_iter().next().unwrap();
+        let (text, said) = Measuring::default().drop_things(folder, path, scene.text().to_owned(), group, &Cancel::default()).unwrap();
+        let scene = Scene::read(folder, path, &text).unwrap();
+        let y = scene.document.world3(scene.at("Box").unwrap()).translation.y;
+        assert!((0.45..0.55).contains(&y), "the box rests on the floor at {y} m");
+        assert!(said.is_empty(), "{said:?}");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use horizon::graphics::{Canvas, Font};
 use horizon::motion::{Finger, Side};
 use horizon::render3d::nanite::mesh3d::rig::{Bone, Joint, Placement};
 use horizon::Frame;
-use horizon::components3d::{Garment3D, Ragdoll3D, RagdollState3D};
+use horizon::components3d::{Garment3D, Mesh3D, Ragdoll3D, RagdollState3D};
 use horizon_input::{Event, InputEvent, MouseButton};
 use horizon_ui::{EventCtx, Paint, Theme};
 
@@ -19,7 +19,9 @@ use super::super::library3d::Library3D;
 use super::super::project_names::ProjectNames;
 use super::super::{EngineWorkspaceView, Hit, SaveNews};
 use super::page::{Look, PageModel, Paged};
-use super::panel::layout;
+use super::desk::{Facing, Want};
+use super::page::Page;
+use super::panel::{Needs, layout};
 use super::tab::RigTab;
 use super::*;
 
@@ -290,12 +292,12 @@ fn a_bone_is_mapped_by_a_click_on_both_sides() {
     assert_eq!((&*bones[&FOREARMS[0]], &*bones[&FOREARMS[1]]), ("Lever", "Crank"));
 
     // One side alone, and a bone that is taken away from another one.
-    click(&mut editor, Press::Mirror);
+    press(&mut editor, Press::Mirror);
     editor.click(Some(joint("LeftUpLeg")));
     assert!(editor.status().0.contains("its bone was reassigned"), "{}", editor.status().0);
     assert_eq!(editor.part, Some(Part::Role(Role::UpperLeg(Side::Left))));
     editor.key(Key::Z, CTRL);
-    click(&mut editor, Press::AutoMap);
+    press(&mut editor, Press::AutoMap);
     assert_eq!((editor.counts()[1], editor.part), (2, None));
     editor.click(None);
     assert_eq!(editor.part, None);
@@ -412,6 +414,70 @@ fn has_mine(editor: &RigEditor) -> bool {
 
 fn on_disk(folder: &Folder) -> RigFile {
     RigFile::read(&std::fs::read_to_string(folder.file()).unwrap()).unwrap()
+}
+
+#[test]
+fn the_rig_saves_the_latest_queued_version_and_keeps_later_edits() {
+    let folder = Folder::new("queued");
+    let rig = person(&[("LeftForeArm", "Lever"), ("RightForeArm", "Crank")]);
+    let mut editor = open(&folder, &rig);
+    editor.select(Some(Part::Role(FOREARMS[0])));
+    press(&mut editor, Press::Confirm);
+    let disk = EngineWorkspaceView::hold_project_writer();
+    editor.save_in_background(false).unwrap();
+    editor.save_in_background(false).unwrap();
+    assert!(!folder.file().exists());
+    editor.select(Some(Part::Role(FOREARMS[1])));
+    press(&mut editor, Press::Confirm);
+    editor.save_in_background(false).unwrap();
+    editor.key(Key::Z, CTRL);
+    drop(disk);
+    let done = editor.finished_saves(None);
+    assert_eq!(done.len(), 2, "the duplicate snapshot never writes");
+    assert!(done.iter().all(Result::is_ok));
+    assert_eq!(on_disk(&folder).bones.len(), 2);
+    assert!(editor.is_changed() && !editor.asks());
+    assert_eq!(editor.edit().unwrap().file().bones.len(), 1);
+}
+
+#[test]
+fn a_queued_rig_copy_is_written_when_the_original_conflicts() {
+    let folder = Folder::new("rig-copy-clash");
+    let mut editor = changed_editor(&folder, &person(&[("LeftForeArm", "Lever")]));
+    std::fs::write(folder.file(), THEIRS).unwrap();
+    let copy = folder.0.join("models/Copy.rig.hor");
+    let disk = EngineWorkspaceView::hold_project_writer();
+    editor.save_in_background(false).unwrap();
+    editor.save_copy_in_background(&copy).unwrap();
+    drop(disk);
+    assert_eq!(editor.finished_saves(None), [Ok(vec![]), Ok(vec![copy.clone()])]);
+    assert!(editor.asks() && !editor.asks());
+    assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), THEIRS);
+    assert_eq!(RigFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap().bones.len(), 1);
+    assert!(editor.is_changed());
+}
+
+#[test]
+fn closing_a_rig_tab_waits_for_a_save_queued_after_undo() {
+    let folder = Folder::new("close-queued");
+    let mut view = EngineWorkspaceView::new();
+    view.project = Some(folder.0.clone());
+    let file = view.open_changed_rig(&folder.0);
+    let model = folder.0.join(MODEL);
+    let (locked, ready) = std::sync::mpsc::channel();
+    let disk = std::thread::spawn(move || {
+        let _hold = EngineWorkspaceView::hold_project_writer();
+        locked.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    ready.recv().unwrap();
+    assert!(view.save_aside());
+    view.history(false);
+    assert!(view.save_aside());
+    view.close_file(model.clone());
+    assert!(!view.editors.is_open(&model));
+    assert!(!file.exists());
+    disk.join().unwrap();
 }
 
 #[test]
@@ -547,15 +613,18 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     let file = view.open_changed_rig(&folder.0);
     assert_eq!(file, folder.file());
     let asked = |view: &mut EngineWorkspaceView| {
+        view.finish_saves();
         view.saves_tick().0.into_iter().filter(|news| *news == SaveNews::Changed(folder.file())).count()
     };
     let is_theirs = || std::fs::read_to_string(folder.file()).unwrap() == THEIRS;
     std::fs::write(&file, THEIRS).unwrap();
     // Ctrl+S, Save All and closing Hex with "Save" all stop at the question, also behind a scene.
     assert!(!view.save() && asked(&mut view) == 1 && is_theirs());
-    assert!(!view.save_aside() && asked(&mut view) == 1 && is_theirs());
+    view.save_aside();
+    assert!(asked(&mut view) == 1 && is_theirs());
     view.editors.go_behind();
-    assert!(view.save_all_aside().is_none() && asked(&mut view) == 1 && is_theirs());
+    view.save_all_aside();
+    assert!(asked(&mut view) == 1 && is_theirs());
     assert!(view.save_unsaved_documents().is_err() && asked(&mut view) == 1 && is_theirs());
     assert!(view.is_unsaved(&file) && !view.unsaved_documents().is_empty());
     assert_eq!(asked(&mut view), 0, "once for each");
@@ -569,6 +638,7 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     // Under another name the own changes lie beside it, and the editor has the other file.
     let copy = folder.0.join("models/Mine.rig.hor");
     assert!(view.save_as(&file, &folder.0.join("models/Mine")));
+    view.finish_saves();
     assert_eq!(RigFile::read(&std::fs::read_to_string(&copy).unwrap()).unwrap().bones.len(), 1);
     assert!(!view.is_unsaved(&file) && std::fs::read_to_string(&file).unwrap() == other);
     // The three answers go to the editor that has the file.
@@ -580,7 +650,40 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     view.history(false);
     std::fs::remove_file(&file).unwrap();
     assert!(!view.save() && !file.exists() && view.keep_mine(&file));
+    view.finish_saves();
     assert!(!view.is_unsaved(&file) && on_disk(&folder).bones.len() == 1);
+}
+
+#[test]
+fn save_as_from_outfit_writes_the_copy_and_retains_the_original() {
+    use horizon_ui::details::DetailsEvent;
+    use horizon_ui::view::Said;
+    let folder = Folder::new("copy-outfit");
+    let path = folder.0.join("models/coat.garment.hor");
+    let original = r#"let garment = { slot: "outer", model: "models/giant.glb" };"#;
+    std::fs::write(&path, original).unwrap();
+    let mut names = ProjectNames::default();
+    names.read_now(&folder.0, std::slice::from_ref(&path));
+    let model = folder.0.join(MODEL);
+    let mut view = EngineWorkspaceView::new();
+    view.project = Some(folder.0.clone());
+    view.open_editor(&model, |library| {
+        let mut tab = RigTab::new(library, &model)?;
+        tab.learn(&names.index);
+        let mut outfit = tab.pages.iter().find(|(page, _)| *page == Page::Outfit).unwrap().1.page.borrow_mut();
+        outfit.heard(super::page::Side::Cards, "cards", Said::Chose(Some(0)));
+        outfit.heard(super::page::Side::Right, "garment", Said::Details(DetailsEvent::Number("support arms".into(), 0.5)));
+        drop(outfit);
+        Ok(Box::new(tab))
+    });
+    assert!(view.is_unsaved(&path));
+    let copy = folder.0.join("models/coat_copy.garment.hor");
+    assert!(view.save_as(&path, &copy));
+    view.finish_saves();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    let text = std::fs::read_to_string(copy).unwrap();
+    assert_eq!(horizon::components3d::GarmentFile::read(&text).unwrap().support.arms, 0.5);
+    assert!(!view.is_unsaved(&path));
 }
 
 #[test]
@@ -634,7 +737,7 @@ fn the_panels_fit_every_window() {
             editor.select(part);
             for size in [Vec2::new(1920.0, 1040.0), WINDOW.size(), Vec2::new(700.0, 400.0), Vec2::new(300.0, 90.0), Vec2::ONE] {
                 let area = Rect::from_min_size(Vec2::new(40.0, 60.0), size);
-                let parts = layout(area);
+                let parts = layout(area, Needs::Panels);
                 for spot in spots(&editor, area) {
                     let inside = spot.area.x >= area.x - 3.0 && spot.area.right() <= area.right() + 3.0 && spot.area.bottom() <= area.bottom() + 0.6;
                     let is_bar = parts.bar.contains(spot.area.center());
@@ -663,12 +766,12 @@ fn a_long_list_goes_to_what_is_selected_and_scrolls() {
     };
     let toes = editor.joint().unwrap();
     assert!(seen(&editor).contains(&toes), "{:?} without {toes}", seen(&editor));
-    let list = layout(WINDOW).right.center();
+    let list = layout(WINDOW, Needs::Panels).right.center();
     assert!(editor.wheel(WINDOW, list, 100_000.0));
     assert_eq!(seen(&editor).last(), Some(&220), "the end of the list");
     editor.wheel(WINDOW, list, -100_000.0);
     assert_eq!(seen(&editor).first(), Some(&0));
-    assert!(!editor.wheel(WINDOW, layout(WINDOW).view.center(), 10.0), "that is for the viewport");
+    assert!(!editor.wheel(WINDOW, layout(WINDOW, Needs::Panels).view.center(), 10.0), "that is for the viewport");
 }
 
 #[test]
@@ -835,7 +938,7 @@ fn joint_limits_are_drawn_where_the_joint_bends() {
 fn both_stages_are_drawn_over_the_model() {
     let folder = Folder::new("drawn");
     let mut editor = open(&folder, &person(&[]));
-    let view = layout(WINDOW).view;
+    let view = layout(WINDOW, Needs::Panels).view;
     // One of them is inside the model, with most of it behind the camera.
     let inside = eye(MIDDLE, MIDDLE + Vec3::Y);
     let eye = eye(FROM_AHEAD, MIDDLE);
@@ -875,6 +978,7 @@ fn paint(area: Rect, draw: impl FnOnce(&mut Paint<'_>)) {
 /// The tab as Hex has it, until the model stands there and somebody walks in the corner.
 fn tab(folder: &Folder) -> (RigTab, Frame) {
     let mut tab = RigTab::new(Library3D::new(&folder.0), &folder.0.join(MODEL)).unwrap();
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
     let until = Instant::now() + Duration::from_secs(50);
     while frame.world3d.as_ref().is_none_or(|shown| shown.views.len() < 2) {
@@ -911,7 +1015,7 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     assert!(light.dot(front) < -0.4 && light.y < -0.4, "it is lit from behind");
 
     // A click on the head selects it, and one on the preview only stops the walk.
-    let view = layout(WINDOW).view;
+    let view = layout(WINDOW, Needs::Panels).view;
     let head = tab.editor.edit().unwrap().mapping().body.get(Role::Head).unwrap() as u32;
     let line = tab.editor.lines().into_iter().find(|line| line.joint == head).unwrap();
     let sight = tab.stage.sight(view);
@@ -932,8 +1036,12 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
 
     // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
-    let save = tab.spots.iter().find(|spot| spot.press == Press::Save).expect("the button to save").area.center();
-    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Save the differences")));
+    let save = tab.desk.button(Want::Save);
+    let over = horizon_input::Pointer::mouse(horizon_input::Phase::Move, save, MouseButton::Left);
+    send(&mut tab, InputEvent::Pointer(over), save);
+    let tooltip = tab.tooltip_at(WINDOW, save).expect("Save explains why it is disabled");
+    assert_eq!(horizon_ui::tip::Said::of(&tooltip).why, "No changes");
+    send(&mut tab, InputEvent::MouseMotion(view.center()), view.center());
     assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
     // Without a foot nobody walks, and undo brings the walk back. Nothing is saved for that.
@@ -956,6 +1064,44 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
 }
 
 #[test]
+fn the_first_outfit_frame_presents_the_controls_before_recording_a_new_viewport() {
+    let folder = Folder::new("first-outfit-frame");
+    let (mut tab, _) = tab(&folder);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_none());
+    assert!(tab.room(WINDOW).cards.width > 0.0 && tab.desk.button(Want::Save).x > 0.0);
+    go_on(&mut tab);
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some());
+
+    tab.turn_to(&mut event_ctx(), Page::Rig);
+    go_on(&mut tab);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some(), "returning to Outfit keeps its viewport from the first frame");
+}
+
+#[test]
+fn the_character_controls_are_centered_in_their_bars() {
+    let folder = Folder::new("centered-bars");
+    let (mut tab, _) = tab(&folder);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let room = tab.room(WINDOW);
+    for (button, bar) in [(Want::Save, room.bar), (Want::Play, room.motion)] {
+        let difference = tab.desk.button(button).y - bar.center().y;
+        assert!(difference.abs() <= 1.0, "{button:?} is {difference:.1} px from the center");
+    }
+}
+
+#[test]
 fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     let folder = Folder::new("outfit");
     let coat = "let garment = {\n  slot: \"outer\",\n  model: \"models/coat.glb\",\n};\n";
@@ -971,33 +1117,53 @@ fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
         paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     };
     let press = |tab: &mut RigTab, at: Vec2| {
+        send(tab, InputEvent::MouseMotion(at), at);
         for down in [true, false] {
             send(tab, InputEvent::mouse(MouseButton::Left, down, at), at);
         }
     };
-    let button = |tab: &RigTab, press: Press| tab.spots.iter().find(|spot| spot.press == press).expect("a button").area.center();
     show(&mut tab);
-    let to_page = button(&tab, Press::Page(Page::Outfit));
+    let to_page = tab.desk.button(Want::Page(Page::Outfit));
     press(&mut tab, to_page);
     show(&mut tab);
     assert_eq!(tab.page, Page::Outfit);
-    let worn = |tab: &RigTab| tab.world.query::<Garment3D>().count();
+    let worn = |tab: &RigTab| tab.world.iter().map(|(_, entity)| entity.enabled_components::<Garment3D>().count()).sum::<usize>();
     assert_eq!(worn(&tab), 0);
 
-    // The second press right after the first puts it on. It is the line below the two heads.
-    let list = layout(WINDOW).left;
-    let lines = (0..12).map(|step| Vec2::new(list.x + 60.0, list.y + 8.0 + 12.0 * step as f32));
-    for at in lines {
+    // The second press right after the first puts it on. Its card is below the search and the slots.
+    let room = tab.room(WINDOW);
+    let places: Vec<_> = (0..30).map(|step| room.cards.min() + Vec2::new(70.0, 8.0 + 12.0 * step as f32)).collect();
+    let mut card = Vec2::ZERO;
+    for at in places {
         if worn(&tab) == 0 {
             press(&mut tab, at);
             press(&mut tab, at);
             show(&mut tab);
+            card = at;
         }
     }
-    assert_eq!(worn(&tab), 1, "nothing in the list puts the coat on");
+    assert_eq!(worn(&tab), 1, "no card puts the coat on");
     assert!(!tab.is_unsaved(), "what is tried on is in no file");
-    let undo = button(&tab, Press::Undo);
+    let undo = tab.desk.button(Want::Undo);
     press(&mut tab, undo);
+    show(&mut tab);
+    assert_eq!(worn(&tab), 0);
+
+    // It is worn when its card is let go over the figure, and stays off beside it.
+    for (target, wanted) in [(room.right.center(), 0), (room.view.center(), 1)] {
+        send(&mut tab, InputEvent::mouse(MouseButton::Left, true, card), card);
+        for at in [card + Vec2::splat(12.0), target] {
+            let InputEvent::Pointer(mut pointer) = InputEvent::mouse(MouseButton::Left, true, at) else { unreachable!() };
+            pointer.phase = horizon_input::Phase::Move;
+            send(&mut tab, InputEvent::Pointer(pointer), at);
+        }
+        assert!(tab.seen_page().unwrap().held().is_some_and(|(at, ghost)| at == target && ghost.name == "Coat"));
+        paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+        send(&mut tab, InputEvent::mouse(MouseButton::Left, false, target), target);
+        show(&mut tab);
+        assert_eq!(worn(&tab), wanted, "let go at {target}");
+    }
+    tab.history(false);
     show(&mut tab);
     assert_eq!(worn(&tab), 0);
 
@@ -1005,10 +1171,50 @@ fn a_garment_is_worn_on_its_page_and_saved_with_the_rig() {
     tab.history(true);
     show(&mut tab);
     assert_eq!(worn(&tab), 1);
-    let to_rig = button(&tab, Press::Page(Page::Rig));
+    let to_rig = tab.desk.button(Want::Page(Page::Rig));
     press(&mut tab, to_rig);
     show(&mut tab);
     assert_eq!((worn(&tab), tab.page), (0, Page::Rig));
+}
+
+#[test]
+fn a_figure_is_seen_from_each_side_and_moves_as_the_bars_say() {
+    let folder = Folder::new("sides");
+    let (mut tab, _) = tab(&folder);
+    let rig_eye = tab.stage.camera.clone();
+    let front = tab.editor.edit().unwrap().mapping().body.front(tab.editor.rig.as_ref().unwrap()).unwrap();
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    go_on(&mut tab);
+    let press = |tab: &mut RigTab, want: Want| {
+        let at = tab.desk.button(want);
+        for down in [true, false] {
+            send(tab, InputEvent::mouse(MouseButton::Left, down, at), at);
+        }
+        go_on(tab);
+    };
+    assert!(tab.stage.camera.ahead().dot(front) < -0.99);
+    for (side, wanted) in [(Facing::Back, 1.0), (Facing::Side, 0.0), (Facing::Front, -1.0)] {
+        press(&mut tab, Want::Look(side));
+        assert!((tab.stage.camera.ahead().dot(front) - wanted).abs() < 0.01, "{side:?}");
+    }
+    // It turns as long as that is on, and stands to the front again after it.
+    let stands = |tab: &RigTab| tab.world.query::<Mesh3D>().filter_map(|(id, _)| tab.world.world_matrix(id)).map(|at| at.x_axis.x).fold(1.0_f32, f32::min);
+    press(&mut tab, Want::Turn);
+    (0..30).for_each(|_| go_on(&mut tab));
+    assert!(stands(&tab) < 0.99);
+    press(&mut tab, Want::Turn);
+    assert!(stands(&tab) > 0.999);
+    let light = tab.world.world_matrix(tab.sun).unwrap().transform_vector3(Vec3::NEG_Z);
+    assert!(light.dot(front) < -0.4, "it is lit from behind");
+
+    // The page of the rig has its own camera.
+    let other = tab.stage.camera.clone();
+    tab.turn_to(&mut event_ctx(), Page::Rig);
+    assert_eq!(tab.stage.camera, rig_eye);
+    tab.turn_to(&mut event_ctx(), Page::Outfit);
+    assert_eq!(tab.stage.camera, other);
 }
 
 /// A page that takes every drag, and notes what it is told.
@@ -1076,7 +1282,7 @@ fn a_page_has_the_drags_in_the_viewport() {
         InputEvent::Pointer(pointer)
     };
     let said = || combs.borrow_mut().said.drain(..).filter(|said| said != "hover" && said != "away").collect::<Vec<_>>();
-    let (middle, outside) = (layout(WINDOW).view.center(), layout(WINDOW).right.center());
+    let (middle, outside) = (layout(WINDOW, Needs::Panels).view.center(), tab.room(WINDOW).right.center());
     send(&mut tab, button(true, middle), middle);
     send(&mut tab, button(false, middle), middle);
     assert!(said().is_empty(), "the page of the rig is in front");
@@ -1121,7 +1327,7 @@ fn the_model_falls_as_a_ragdoll_and_stands_up_again() {
     let (mut tab, _) = tab(&folder);
     tab.editor.press(Press::Stage(Stage::Ragdoll), Rect::default(), 0.0);
     let key = |down| InputEvent::key(Key::Space, down);
-    let middle = layout(WINDOW).view.center();
+    let middle = layout(WINDOW, Needs::Panels).view.center();
     for down in [true, false] {
         send(&mut tab, key(down), middle);
     }

@@ -121,6 +121,7 @@ impl EngineWorkspaceView {
         self.children.tree.show(!self.editors.is_in_front());
         // The files of the project are there for every editor.
         self.children.dock.place(layout.dock);
+        self.children.dock.show(!self.editors.hide_dock());
         self.dock().tell_frame(self.frame_ms);
         self.update_tree();
         self.update_markers();
@@ -161,13 +162,16 @@ impl EngineWorkspaceView {
         // An editor may have come in front since the last frame.
         self.children.tree.show(!self.editors.is_in_front());
         self.children.dock.place(layout.dock);
+        self.children.dock.show(!self.editors.hide_dock());
         let is_in_tree = self.children.tree.covers(event.mouse);
         if begins && is_open && (is_in_tree || self.children.dock.covers(event.mouse)) {
             // As with a press anywhere else beside a list, what was typed counts and the list closes.
             self.leave_edit();
-            let is_opener = is_in_tree
-                && matches!(self.popup, Some(Popup::Create))
-                && self.add_button(layout.tree).is_some_and(|button| button.contains(event.mouse));
+            let is_opener = is_in_tree && match self.popup {
+                Some(Popup::Create) => self.add_button(layout.tree).is_some_and(|button| button.contains(event.mouse)),
+                Some(Popup::SelectionSets) => self.selection_sets_button(layout.tree).is_some_and(|button| button.contains(event.mouse)),
+                _ => false,
+            };
             if !is_opener {
                 (self.popup, self.edit) = (None, None);
             }

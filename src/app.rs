@@ -2410,6 +2410,7 @@ impl HexApp {
         self.save_all();
         self.session_keep_copies();
         self.editor.finish_saves();
+        self.engine_finish_saves();
         self.saves_tick();
         self.mount_active_editor();
     }
@@ -2424,7 +2425,10 @@ impl HexApp {
         let mut writing = 0usize;
         let mut failed = 0usize;
         match self.engine_save_all() {
-            Some(scenes) => saved += scenes,
+            Some((done, pending)) => {
+                saved += done;
+                writing += pending;
+            }
             None => failed += 1,
         }
         match self.notebooks_save_unsaved() {
@@ -3996,6 +4000,9 @@ impl HexApp {
         }
         if let Some(wait) = self.whole_file_due() {
             c.commands.request_redraw_after(wait.max(std::time::Duration::from_millis(1)));
+        }
+        if let Some(wait) = self.convert_all_due() {
+            c.commands.request_redraw_after(wait);
         }
         if let Some(after) = self.checked_asks_again() {
             c.commands.request_redraw_after(after);

@@ -275,7 +275,7 @@ fn hex_stays_open_until_somebody_decides_about_a_rig_file() {
     assert!(!app(&mut open.window).should_quit, "the other program's change is asked about first");
     assert_eq!(on_disk(), theirs);
     open.answer("Keep My Version");
-    assert!(on_disk().contains("bones"), "{}", on_disk());
+    open.until("rig written", |_| on_disk().contains("bones"));
     assert!(app(&mut open.window).confirm_and_shutdown(), "nothing is left to ask");
 }
 
@@ -286,7 +286,10 @@ fn saving_all_asks_about_a_rig_that_is_changed_as_text_too() {
     let project = open.folder.join("project");
     let rig = open.view(|view| view.open_changed_rig(&project));
     // Saved once, so that there is a file to open as text, and then changed back.
-    open.view(|view| view.save_all_aside().expect("saved"));
+    open.view(|view| {
+        view.save_all_aside().expect("save started");
+        view.finish_saves();
+    });
     let saved = fs::read_to_string(&rig).expect("the rig file");
     open.view(|view| view.history(false));
     assert!(open.view(|view| view.is_unsaved(&rig)), "the Rig Editor has something to save");
@@ -306,6 +309,24 @@ fn saving_all_asks_about_a_rig_that_is_changed_as_text_too() {
     disk.join().expect("no panic");
     open.until("a question", Open::is_asked);
     assert_eq!(fs::read_to_string(&rig).expect("the rig file"), format!("// by hand\n{saved}"));
+}
+
+#[test]
+fn save_all_now_waits_until_the_rig_file_is_written() {
+    let mut open = Open::new("save-all-now");
+    let project = open.folder.join("project");
+    let rig = open.view(|view| view.open_changed_rig(&project));
+    let (locked, ready) = std::sync::mpsc::channel();
+    let disk = std::thread::spawn(move || {
+        let _hold = EngineWorkspaceView::hold_project_writer();
+        locked.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    ready.recv().unwrap();
+    app(&mut open.window).save_all_now();
+    let saved = fs::read_to_string(rig).expect("the rig was written before the build could start");
+    assert!(saved.contains("bones"));
+    disk.join().unwrap();
 }
 
 #[test]

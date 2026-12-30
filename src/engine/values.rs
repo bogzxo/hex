@@ -11,6 +11,7 @@ impl EngineWorkspaceView {
             Hit::Tag(tag, has) => self.press_tag(&tag, has),
             Hit::NewTag(tag) => self.make_tag(&tag),
             Hit::Scatter(offers, name) => self.take_offer(offers, &name),
+            Hit::Replace(file) => self.replace_chosen(&file),
             Hit::TakeTag(tag) => self.press_tag(&tag, tags::Has::All),
             Hit::ManageTags => {
                 (self.popup, self.edit) = (None, None);
@@ -348,7 +349,11 @@ impl EngineWorkspaceView {
                             .as_ref()
                             .map_or(path.clone(), |root| root.join(&path))
                     };
-                    self.files_to_open.push((full, None));
+                    if Category::path(&full) == Some(Category::Materials) {
+                        self.open_material(&full);
+                    } else {
+                        self.files_to_open.push((full, None));
+                    }
                 }
                 (self.popup, self.edit) = (None, None);
                 return;
@@ -450,7 +455,7 @@ impl EngineWorkspaceView {
             return Some((Category::Scenes, "a scene"));
         }
         match property.key.rsplit('.').next()? {
-            "clip" | "audio" => Some((Category::Audio, "an audio file")),
+            "clip" | "audio" | "sound" => Some((Category::Audio, "an audio file")),
             "prefab" => Some((Category::Prefabs, "a prefab")),
             _ => None,
         }
@@ -538,5 +543,28 @@ impl EngineWorkspaceView {
         } else {
             COMPONENTS.iter().map(|kind| (*kind).to_owned()).collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::script_saved_tests::Shown;
+    use super::*;
+
+    #[test]
+    fn double_clicking_the_material_reference_opens_its_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let relative = "brick.material.hor";
+        let path = root.path().join(relative);
+        std::fs::write(&path, "material Brick {}").unwrap();
+        let scene = format!("scene 3d\nentity Sample {{ Material3D look {{ material: \"{relative}\" }}, }}\n");
+        let mut shown = Shown::new(&scene);
+        let view = shown.view_mut();
+        view.root = Some(root.path().to_owned());
+        view.project = Some(root.path().to_owned());
+        let property = Property { kind: Kind::Reference, ..Property::new(Some(0), "material", relative) };
+        view.edit_property(property, Vec2::ZERO, Shown::BOUNDS, true);
+        assert_eq!(view.editors.front_path(), Some(path));
+        assert!(view.files_to_open.is_empty());
     }
 }

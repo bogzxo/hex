@@ -62,7 +62,11 @@ impl Known {
         let shores = self.measurer.shores();
         let ways = self.measurer.ways();
         let part = spot.map(|(spot, radius)| self.part(spot, radius, &ways, &shores)).transpose()?;
+        let paths_are_ready = self.measurer.prepare_path_diagnostics(goes_on);
         let mut found = self.odd(part.as_ref(), &shores, &ways, goes_on)?;
+        if !paths_are_ready {
+            found.unread.push("path sections that are still cooking".into());
+        }
         self.on_foot(part.as_ref(), &shores, &mut found, goes_on);
         self.costs(part.as_ref(), &mut found);
         let of = part.map_or_else(|| "the whole scene".to_owned(), |part| part.says.replacen("Within", "within", 1).replacen("Along", "along", 1));
@@ -99,6 +103,10 @@ impl Known {
         found.add("through each other", self.overlaps(&bodies, &is_in));
         stopped()?;
         found.add("on a road", self.blocked(&bodies, ways, part));
+        let path_issues = measurer.path_issues(|at| part.is_none_or(|part| part.away(Vec2::new(at.x, at.z)) <= part.radius));
+        if !path_issues.is_empty() {
+            found.add("path issues", path_issues);
+        }
         found.add("in water", self.in_water(&bodies, shores, &is_in));
         Ok(found)
     }
@@ -193,7 +201,9 @@ impl Known {
     /// Things that leave too little of a road.
     fn blocked(&self, bodies: &[Body], ways: &[Way], part: Option<&Part>) -> Vec<String> {
         let mut all = Vec::new();
-        for way in ways.iter().filter(|way| way.width[1] >= 1.0 && !way.kinds.iter().any(|kind| kind == "River3D" || kind == "Fence3D")) {
+        for way in ways.iter().filter(|way| way.width[1] >= 1.0 && (
+            way.kinds.iter().any(|kind| kind == "Road3D") || !way.kinds.iter().any(|kind| matches!(kind.as_str(), "River3D" | "PathMesh3D" | "Tube3D"))
+        )) {
             let ground = |at: Vec3| self.measurer.levels(at, None).into_iter().map(|level| level.height).find(|height| *height <= at.y + ON_GROUND);
             // The way of a camera or a bird is none to walk on.
             let on_ground = way.line.iter().filter(|at| ground(**at).is_some_and(|height| at.y - height <= ON_GROUND)).count();

@@ -11,7 +11,7 @@ const GROUPS: [(&str, &[&str]); 9] = [
     ("Models", &["PrototypeBlock3D", "Mesh3D", "Material3D", "ParticleEmitter3D", "Breakable3D"]),
     ("Lights", &["OmniLight3D", "SpotLight3D", "DirectionalLight3D", "LightProbeVolume3D", "ReflectionProbe3D"]),
     ("Terrain and Plants", &["Terrain3D", "TerrainLayer3D", "TerrainHole3D", "PlantField3D", "PlantKind3D", "GroundCover3D", "TreeStand3D", "Landscape3D", "Scatter3D", "Streaming3D"]),
-    ("Paths and Water", &["Path3D", "River3D", "Water3D", "Road3D", "Fence3D"]),
+    ("Paths and Water", &["Path3D", "River3D", "Water3D", "Road3D", "PathMesh3D"]),
     ("Environment Settings", &["Environment3D", "EnvironmentVolume3D"]),
     ("Physics", &["Collider3D", "RigidBody3D", "Area3D", "Joint3D", "Ray3D", "Ragdoll3D"]),
     (
@@ -19,7 +19,7 @@ const GROUPS: [(&str, &[&str]); 9] = [
         &["CharacterBody3D", "Animator3D", "SoftMotion3D", "Locomotion3D", "FootPlacement3D", "Footsteps3D", "Hair3D", "Garment3D", "Outfit3D", "BoneAttachment3D", "NavMeshAgent3D", "NavMesh3D"],
     ),
     ("Camera", &["Camera3D", "SpringArm3D"]),
-    ("Audio", &["AudioSource3D", "AudioListener3D", "FootstepSound3D"]),
+    ("Audio", &["AudioSource3D", "AudioArea3D", "AudioListener3D", "FootstepSound3D"]),
 ];
 const OTHERS: &str = "Other Components";
 /// What stands above components that aren't in groups.
@@ -32,7 +32,7 @@ pub(super) const SEARCH: &str = "create-search";
 impl EngineWorkspaceView {
     /// The components as entries below their headings.
     fn component_menu(&self) -> Vec<(String, Hit)> {
-        let kinds = self.component_kinds();
+        let kinds: Vec<_> = self.component_kinds().into_iter().filter(|kind| kind != super::ways::TUBE).collect();
         let entry = |kind: &String| (kind.clone(), Hit::Create(Some(kind.clone())));
         if !self.is_3d() {
             return std::iter::once(heading(FLAT)).chain(kinds.iter().map(entry)).collect();
@@ -119,8 +119,13 @@ impl EngineWorkspaceView {
             let can_break = id.is_some_and(|id| super::breaking::has_solid(document, id));
             menu.push(ContextMenuEntry::new("break", "Break\u{2026}").with_enabled(can_break));
             let is_group = id.is_some_and(|id| document.is_group(id));
+            let isolated = self.view3d.borrow().as_ref().is_some_and(|view| view.scene.isolation_counts().is_some());
             let arrange = vec![
                 one("set-down", "Snap to Ground").with_shortcut("End"),
+                one("replace", "Replace\u{2026}"),
+                one("drop", "Drop"),
+                one("isolate", if isolated { "Exit Isolate" } else { "Isolate" }).with_shortcut("Shift+H"),
+                one("save-selection", "Save Selection\u{2026}"),
                 one("array", "Array\u{2026}"),
                 one("mirror-0", "Mirror Horizontally").with_separator_before(true),
                 one("mirror-1", "Mirror Vertically"),
@@ -153,6 +158,10 @@ impl EngineWorkspaceView {
             "to-view" => Arrange::ToView,
             "from-view" => Arrange::FromView,
             "set-down" => Arrange::SetDown,
+            "replace" => Arrange::Replace,
+            "drop" => Arrange::Drop,
+            "isolate" => Arrange::Isolate,
+            "save-selection" => Arrange::SaveSelection,
             "array" => Arrange::Array,
             "scatter" => Arrange::Scatter,
             "break" => Arrange::Break,
@@ -186,6 +195,10 @@ mod tests {
         let create = &menu[6].entries;
         assert!(create.len() <= 14 && longest(create) <= 16, "{} entries, up to {} in one of them", create.len(), longest(create));
         assert_eq!(create.last().map(|entry| entry.id.as_str()), Some(SEARCH));
+        let arrange = ids(&menu.iter().find(|entry| entry.label == "Arrange").unwrap().entries);
+        for command in ["replace", "drop", "isolate", "save-selection"] {
+            assert!(arrange.iter().any(|id| id == command), "{command}");
+        }
         assert!(shown.view().entity_menu(None).iter().find(|entry| entry.id == "paste").is_some_and(|entry| entry.enabled));
     }
 

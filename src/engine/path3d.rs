@@ -2,7 +2,7 @@
 //! has a width. They are out with the tool that pulls the faces of blocks.
 
 use glam::{Affine3, Vec2, Vec3};
-use horizon::nature::{Cut, Line, Path3D};
+use horizon::nature::{Cut, Line, Path3D, PathCorners3D};
 use horizon::physics3d::{Filter, Physics3D};
 use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
@@ -19,7 +19,7 @@ pub(super) const PATH: &str = "Path3D";
 /// The components that are as wide as the path beside them.
 const WIDE: &[&str] = &["River3D", ways::ROAD];
 /// The components that are nothing without a path beside them.
-const ALONG: &[&str] = &["River3D", ways::ROAD, ways::FENCE];
+const ALONG: &[&str] = &["River3D", ways::ROAD, ways::PATH_MESH, ways::TUBE];
 
 /// How far away the ground may be that a point is pulled over, in metres.
 const FAR: f32 = 1_000.0;
@@ -144,12 +144,18 @@ impl Path {
         };
         let width = value("width").and_then(document::number).unwrap_or(usual.width);
         let closed = value("closed").is_some_and(|text| text.trim() == "true");
+        let is_sharp = value("corners").is_some_and(|text| text.trim() == "sharp");
+        let corners = if is_sharp { PathCorners3D::Sharp } else { PathCorners3D::Smooth };
         let wide = node.components.iter().any(|component| WIDE.contains(&&*component.kind));
-        Some(Self { component, place: document.world3(index).into(), path: Path3D { points, widths, width, closed }, wide })
+        Some(Self { component, place: document.world3(index).into(), path: Path3D { points, widths, width, closed, corners }, wide })
     }
 
     pub fn width(&self) -> f32 {
         self.path.width
+    }
+
+    pub fn corners(&self) -> PathCorners3D {
+        self.path.corners
     }
 
     /// Its points in the world.
@@ -211,12 +217,16 @@ impl Path {
     /// Its handles in the viewport, as things to pull at that a program knows by `id`.
     pub fn handles<Id: Copy + PartialEq>(&self, sight: &CameraSight, theme: &Theme, into: &mut Handles<Id>, id: impl Fn(Held) -> Id) {
         let Some(line) = self.line() else { return };
+        let stations = self.stations(&line);
         for (held, at) in self.grips(&line) {
             let Some(at) = sight.on_screen(at) else { continue };
             let (name, knob, size, ink) = match held {
                 Held::Point(number) => (format!("Point {}", number + 1), Knob::Round, POINT, theme.text),
                 Held::Between(number) => (format!("New Point After {}", number + 1), Knob::Round, BETWEEN, theme.text.with_alpha(0.6)),
-                Held::Side(number, _) => (format!("Width at Point {}", number + 1), Knob::Diamond, SIDE, theme.accent),
+                Held::Side(number, _) => {
+                    let width = stations.iter().find(|(index, _)| *index == number).map_or(self.width(), |(_, cut)| cut.half * 2.0);
+                    (format!("Width at Point {}: {width:.2} m", number + 1), Knob::Diamond, SIDE, theme.accent)
+                }
             };
             into.push(Handle { id: id(held), name: name.into(), form: HandleForm::Knob { at, knob, size }, ink, cursor: Cursor::Grab });
         }
@@ -234,7 +244,7 @@ impl Path {
         let grips = self.grips(&self.line()?);
         let from = grips.iter().find(|(other, _)| *other == held)?.1;
         let mut after = self.clone();
-        let Path3D { points, widths, width, closed } = &mut after.path;
+        let Path3D { points, widths, width, closed, .. } = &mut after.path;
         let (Held::Point(number) | Held::Between(number)) = held else {
             let Held::Side(number, _) = held else { return None };
             let cut = self.stations(&self.line()?).into_iter().find(|(other, _)| *other == number)?.1;

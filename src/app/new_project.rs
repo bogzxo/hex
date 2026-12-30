@@ -603,7 +603,7 @@ impl HexApp {
         std::thread::spawn(move || {
             let loaded = installer.map_or(Ok(()), |installer| add_module(installer, &name, &stopped));
             let made = loaded.and_then(|()| projects::make(one, tool, &order, &|| stopped.load(Ordering::Relaxed))).map(|mut made| {
-                if has_skills && let Err(why) = crate::skills::shipped().add_to(&made.folder) {
+                if has_skills && let Err(why) = crate::skills::shipped().add_to_new_project(&made.folder) {
                     let why = format!("agent skills not added: {why}");
                     made.but = Some(made.but.take().map_or_else(|| why.clone(), |but| format!("{but}. {why}")));
                 }
@@ -635,6 +635,10 @@ impl HexApp {
                 return;
             }
         };
+        self.new_project_finish(result);
+    }
+
+    fn new_project_finish(&mut self, result: Result<Made, String>) {
         let Some(making) = self.new_project_state.making.take() else { return };
         // The folder is another one now, whatever became of it.
         self.new_project_state.seen = None;

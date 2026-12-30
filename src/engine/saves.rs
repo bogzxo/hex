@@ -4,7 +4,7 @@
 //! unsaved, and the document says so until the file has its text.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -85,6 +85,7 @@ fn put(path: &Path, text: &str) -> Result<(), EditorError> {
 #[derive(Default)]
 pub(super) struct Saves {
     waiting: OnTheirWay<Save>,
+    editor_waiting: HashSet<PathBuf>,
     news: Vec<SaveNews>,
     /// What was said of each file that couldn't be written or read.
     trouble: HashMap<PathBuf, Vec<String>>,
@@ -189,6 +190,19 @@ impl EngineWorkspaceView {
     /// errors are returned, not said.
     pub(super) fn collect_saves(&mut self, until: Option<Instant>) -> (bool, Vec<String>) {
         let (mut any, mut errors) = (false, Vec::new());
+        for result in self.editors.finished_saves(until) {
+            any = true;
+            match result {
+                Ok(path) => {
+                    self.names.forget();
+                    self.saves.news.push(SaveNews::Saved(path));
+                }
+                Err(error) => {
+                    self.saves.news.push(SaveNews::Failed(error.clone()));
+                    errors.push(error);
+                }
+            }
+        }
         while let Some((save, answer)) = self.saves.waiting.next(until) {
             any = true;
             if let Err(error) = answer {
@@ -243,7 +257,11 @@ impl EngineWorkspaceView {
     /// Says how a save went that began with `handed_over`, waiting no longer than nobody notices or, for who needs the
     /// file, until it is there. Whether nothing failed so far.
     pub(super) fn end_save(&mut self, handed_over: Result<(), String>, wait: bool) -> bool {
-        let (_, mut errors) = self.collect_saves((!wait).then(|| Instant::now() + NOT_NOTICED));
+        self.end_save_by(handed_over, (!wait).then(|| Instant::now() + NOT_NOTICED))
+    }
+
+    fn end_save_by(&mut self, handed_over: Result<(), String>, until: Option<Instant>) -> bool {
+        let (_, mut errors) = self.collect_saves(until);
         if let Err(error) = handed_over {
             self.saves.news.push(SaveNews::Failed(error.clone()));
             errors.push(error);
@@ -295,9 +313,24 @@ impl EngineWorkspaceView {
         result
     }
 
+    fn report_editor_writes(&mut self) {
+        if self.editors.saves_pending() {
+            let waiting: HashSet<_> = self.editors.saving_files().collect();
+            self.saves.news.extend(waiting.difference(&self.saves.editor_waiting).cloned().map(SaveNews::Waits));
+            self.saves.editor_waiting = waiting;
+        } else {
+            self.saves.editor_waiting.clear();
+        }
+    }
+
     /// The same as [`end_save`](Self::end_save) after something was done with the editors of files.
     fn end_editors(&mut self, done: Result<(), String>, wait: bool) -> bool {
-        let fine = self.end_save(done, wait);
+        let fine = if !wait && self.editors.saves_pending() {
+            self.end_save_by(done, Some(Instant::now()))
+        } else {
+            self.end_save(done, wait)
+        };
+        self.report_editor_writes();
         self.ask_for_editors().is_ok() && fine
     }
 
@@ -351,10 +384,10 @@ impl EngineWorkspaceView {
     /// and is asked about again.
     pub(crate) fn keep_mine(&mut self, path: &Path) -> bool {
         self.is_behind = true;
-        self.finish_saves();
         if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine(path)) {
             return self.end_editors(kept, false);
         }
+        self.finish_saves();
         let (saves, document) = self.kept(path);
         let Some(document) = document else { return false };
         let handed_over = match std::fs::read_to_string(path) {
@@ -396,11 +429,11 @@ impl EngineWorkspaceView {
         if self.previews_only() {
             return false;
         }
-        self.finish_saves();
         if self.editors.of_file(path).is_some() {
             let result = self.write_editor_as(path, target);
             return self.end_editors(result, false);
         }
+        self.finish_saves();
         let named = with_ending(target, path);
         if super::same_file(&named, path) {
             return self.keep_mine(path);
@@ -433,7 +466,9 @@ impl EngineWorkspaceView {
             return editor.keep_mine(path);
         }
         editor.save_as(path, &target)?;
-        self.saves.news.push(SaveNews::Saved(target));
+        if !editor.saves_pending() {
+            self.saves.news.push(SaveNews::Saved(target));
+        }
         Ok(())
     }
 
@@ -504,17 +539,20 @@ impl EngineWorkspaceView {
         self.editors.is_unsaved(file)
     }
 
-    /// Hands every document that isn't saved to the disk without holding up the window. How many they are, or `None` if
-    /// one failed right away.
-    pub(crate) fn save_all_aside(&mut self) -> Option<usize> {
+    /// Hands every unsaved document to the disk. How many are saved and still writing, if no write failed right away.
+    pub(crate) fn save_all_aside(&mut self) -> Option<(usize, usize)> {
+        let mut files: HashSet<_> = self.editors.changed_files().chain(self.editors.saving_files()).collect();
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
-        let mut count = self.editors.unsaved().len();
         let mut result = self.editors.save_all();
         for document in shown.iter().chain(self.open_documents.values()).filter(|document| document.dirty()) {
-            count += 1;
+            files.insert(document.path.clone());
             result = result.and(self.saves.hand_over(document, true));
         }
-        (count == 0 || self.end_editors(result, false)).then_some(count)
+        if !files.is_empty() && !self.end_editors(result, false) {
+            return None;
+        }
+        let writing = files.iter().filter(|path| self.saves.is_writing(path) || self.saves.editor_waiting.contains(*path)).count();
+        Some((files.len() - writing, writing))
     }
 
     /// Changes the file of a prefab that a command loaded. What was on its way to it has to be there before.
@@ -829,14 +867,14 @@ impl EngineWorkspaceView {
 
     /// Waits for what is on its way, before Hex asks about what isn't saved.
     pub(crate) fn finish_saves(&mut self) {
-        if self.saves.is_busy() {
-            self.end_save(Ok(()), true);
+        if self.saves.is_busy() || self.editors.saves_pending() {
+            self.end_editors(Ok(()), true);
         }
     }
 
     /// Every frame: takes in what a busy disk has written by now. What there is to say, and whether it is still busy.
     pub(crate) fn saves_tick(&mut self) -> (Vec<SaveNews>, bool) {
-        if self.saves.is_busy() {
+        if self.saves.is_busy() || self.editors.saves_pending() {
             let (any, errors) = self.collect_saves(Some(Instant::now()));
             if any {
                 self.result(Ok(()));
@@ -845,13 +883,14 @@ impl EngineWorkspaceView {
                 }
             }
         }
+        self.report_editor_writes();
         // What an editor heard of its file meanwhile.
         let _ = self.ask_for_editors();
         if self.saves.waits_for_preview && !self.is_preview() {
             self.saves.waits_for_preview = false;
             self.saves.news.push(SaveNews::Settled(vec![KEEP_OR_STOP.to_owned()]));
         }
-        (std::mem::take(&mut self.saves.news), self.saves.is_busy())
+        (std::mem::take(&mut self.saves.news), self.saves.is_busy() || self.editors.saves_pending())
     }
 }
 
