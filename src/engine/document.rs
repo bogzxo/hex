@@ -1048,6 +1048,8 @@ pub(super) struct Document {
     pub masks: Masks,
     /// The heights of its terrains that were sculpted.
     pub lands: Lands,
+    /// The cell edits that are shared with the viewport while this document is open.
+    pub landscapes: std::collections::BTreeMap<String, horizon::scene3d::streaming::edits::Edits>,
     pub growth: GrowthPaints,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
     /// numbers mean something else in another text.
@@ -1074,7 +1076,8 @@ struct Step {
 
 impl Step {
     fn is_one_with(&self, other: &Self) -> bool {
-        self.request.is_some() && self.request == other.request
+        let landscape = |step: &Self| matches!(step.stroke, Some(Stroke::Landscape(_)));
+        self.request.is_some() && self.request == other.request && !landscape(self) && !landscape(other)
     }
 }
 
@@ -1083,6 +1086,7 @@ impl Step {
 pub(super) enum Stroke {
     Painted(Arc<Painted>),
     Sculpted(Arc<Sculpted>),
+    Landscape(Arc<super::landscape_brush::Change>),
     Grown(Arc<GrownStroke>),
 }
 
@@ -1091,6 +1095,7 @@ impl Stroke {
         match self {
             Self::Painted(painted) => painted.bytes(),
             Self::Sculpted(sculpted) => sculpted.patch.bytes(),
+            Self::Landscape(landscape) => landscape.bytes(),
             Self::Grown(grown) => grown.patch.bytes(),
         }
     }
@@ -1100,6 +1105,7 @@ impl Stroke {
         match self {
             Self::Painted(painted) => &mut Arc::make_mut(painted).path,
             Self::Sculpted(sculpted) => &mut Arc::make_mut(sculpted).path,
+            Self::Landscape(landscape) => &mut Arc::make_mut(landscape).path,
             Self::Grown(grown) => &mut Arc::make_mut(grown).path,
         }
     }
@@ -1182,6 +1188,7 @@ impl Document {
             root: None,
             masks: Masks::default(),
             lands: Lands::default(),
+            landscapes: Default::default(),
             growth: GrowthPaints::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
@@ -1294,6 +1301,7 @@ impl Document {
 
     pub fn dirty(&self) -> bool {
         self.source != self.saved || self.unsaved_masks().next().is_some() || self.unsaved_lands().next().is_some()
+            || self.unsaved_landscapes().next().is_some()
             || self.unsaved_growth().next().is_some()
     }
 
@@ -1305,6 +1313,15 @@ impl Document {
     /// The terrains whose files don't have what was sculpted.
     pub(super) fn unsaved_lands(&self) -> impl Iterator<Item = (&str, &Land)> {
         self.lands.unsaved(&self.source)
+    }
+
+    pub(super) fn unsaved_landscapes(&self) -> impl Iterator<Item = (&str, &horizon::scene3d::streaming::edits::Edits)> {
+        self.landscapes.iter().filter(|(path, edits)| edits.owner().as_deref() == Some(self.path.as_path()) && edits.is_dirty() && self.source.contains(&quoted(path)))
+            .map(|(path, edits)| (path.as_str(), edits))
+    }
+
+    pub(super) fn landscape_copies(&self) -> Vec<(&str, super::landscape_brush::RecoveryCopy)> {
+        self.unsaved_landscapes().filter_map(|(path, edits)| Some((path, super::landscape_brush::RecoveryCopy::of(edits, self.revision)?))).collect()
     }
 
     /// The growth paint whose files don't have the latest strokes.
@@ -1446,8 +1463,28 @@ impl Document {
 
     /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
     pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
+        if matches!(stroke, Stroke::Landscape(_)) {
+            self.revision = next_revision();
+        }
         let step = self.step(before, Some(stroke));
         self.add_step(step);
+    }
+
+    pub(super) fn forget_landscape_history(&mut self, directory: &str) {
+        let belongs = |step: &Step| matches!(&step.stroke, Some(Stroke::Landscape(change)) if change.path == directory);
+        self.undo.retain(|step| !belongs(step));
+        self.redo.retain(|step| !belongs(step));
+        self.revision = next_revision();
+    }
+
+    pub(super) fn discard_landscape_strokes(&mut self) {
+        let owned: Vec<_> = self.landscapes.iter().filter_map(|(directory, edits)| {
+            (edits.owner().as_deref() == Some(self.path.as_path())).then(|| (directory.clone(), edits.clone()))
+        }).collect();
+        for (directory, edits) in owned {
+            edits.discard_from(&self.path);
+            self.forget_landscape_history(&directory);
+        }
     }
 
     pub fn cancel_edit(&mut self, before: String) {
@@ -1483,8 +1520,9 @@ impl Document {
 
     /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, and a terrain that is
     /// sculpted and not saved a folder, since the ones they have belong to the document of the old name.
-    pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
+    pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) -> Result<(), String> {
         let painted = self.unsaved_masks().map(|(mask, _)| (mask.to_owned(), Kept::Mask));
+        let landscapes: Vec<_> = self.unsaved_landscapes().map(|(name, edits)| (name.to_owned(), edits.clone())).collect();
         let lands = self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land));
         let growth = self.unsaved_growth().map(|(path, _)| (path.to_owned(), Kept::Growth));
         let changed: Vec<_> = painted.chain(lands).chain(growth).collect();
@@ -1513,9 +1551,21 @@ impl Document {
                 Kept::Growth => self.growth.rename(&old, &new, root),
             }
         }
+        for (old, edits) in landscapes {
+            let new = super::landscape_brush::new_path(root, self);
+            let copy = edits.fork(&new, &self.path).map_err(|why| format!("Can't copy landscape edits: {why}"))?;
+            self.landscapes.remove(&old);
+            self.landscapes.insert(new.clone(), copy);
+            let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
+            self.source = named(&self.source);
+            for step in self.undo.iter_mut().chain(&mut self.redo) {
+                step.source = named(&step.source);
+            }
+            self.rename_strokes(&old, &new);
+        }
         // The entities know their places in the text.
         let source = self.source.clone();
-        _ = self.replace_source(source);
+        self.replace_source(source)
     }
 
     fn rename_strokes(&mut self, old: &str, new: &str) {
@@ -1525,11 +1575,22 @@ impl Document {
         }
     }
 
+    /// The scene has another name in its landscapes and in the workspace.
+    pub(super) fn rename_scene(&mut self, new: PathBuf) {
+        for edits in self.landscapes.values() {
+            edits.rename_scene(&self.path, &new);
+        }
+        self.path = new;
+    }
+
     /// A picture or a terrain of it has another name now, together with its files.
     pub(super) fn rename_kept(&mut self, old: &str, new: &str, root: &Path) {
         self.rename_strokes(old, new);
         self.masks.rename(old, new, root);
         self.lands.rename(old, new, root);
+        if let Some(edits) = self.landscapes.remove(old) {
+            self.landscapes.insert(new.to_owned(), edits.after_move(new));
+        }
         self.growth.rename(old, new, root);
     }
 
@@ -1553,25 +1614,36 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
-        while let Some(step) = self.undo.pop() {
-            let there = self.go_to(step, true);
-            let goes_on = self.undo.last().is_some_and(|next| next.is_one_with(&there));
-            self.redo.push(there);
-            if !goes_on {
-                break;
-            }
-        }
+        let _ = self.move_history(false);
     }
 
     pub fn redo(&mut self) {
-        while let Some(step) = self.redo.pop() {
-            let there = self.go_to(step, false);
-            let goes_on = self.redo.last().is_some_and(|next| next.is_one_with(&there));
-            self.undo.push(there);
+        let _ = self.move_history(true);
+    }
+
+    pub(super) fn move_history(&mut self, redo: bool) -> Result<(), String> {
+        let next = if redo { self.redo.last_mut() } else { self.undo.last_mut() };
+        if let Some(Step { stroke: Some(Stroke::Landscape(change)), .. }) = next {
+            let edits = self.landscapes.get(&change.path).ok_or("The landscape of this stroke is closed.")?;
+            let (inverse, revision) = edits.apply_from(&self.path, change.inverse.clone(), Some(change.revision))
+                .map_err(|why| why.to_string())?;
+            let change = Arc::make_mut(change);
+            change.inverse = inverse;
+            change.revision = revision;
+            self.revision = next_revision();
+        }
+        loop {
+            let next = if redo { self.redo.pop() } else { self.undo.pop() };
+            let Some(step) = next else { break };
+            let there = self.go_to(step, !redo);
+            let (from, to) = if redo { (&self.redo, &mut self.undo) } else { (&self.undo, &mut self.redo) };
+            let goes_on = from.last().is_some_and(|next| next.is_one_with(&there));
+            to.push(there);
             if !goes_on {
                 break;
             }
         }
+        Ok(())
     }
 
     /// Answers with the way back.
@@ -1580,7 +1652,7 @@ impl Document {
             Some(Stroke::Painted(painted)) => self.masks.step(painted, back, next_revision()),
             Some(Stroke::Sculpted(sculpted)) => self.lands.step(Arc::make_mut(sculpted), next_revision()),
             Some(Stroke::Grown(grown)) => self.growth.step(Arc::make_mut(grown), next_revision()),
-            None => {}
+            Some(Stroke::Landscape(_)) | None => {}
         }
         let here = self.source.clone();
         if *source != here {

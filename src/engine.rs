@@ -29,6 +29,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod landscape_brush;
 mod growth_paint;
 mod hair3d;
 mod grounds3d;
@@ -1117,7 +1118,7 @@ impl EngineWorkspaceView {
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in shown.chain(self.open_documents.values_mut()) {
             if let Some(new) = names.of(&root, &document.path) {
-                document.path = new;
+                document.rename_scene(new);
             }
             for (old, new) in names.paths() {
                 document.rename_kept(old, new, &root);
@@ -1785,12 +1786,8 @@ impl EngineWorkspaceView {
             Ok(said) => said,
             Err(why) => return self.result(Err(why)),
         };
-        if let Some(doc) = &mut self.document {
-            if redo {
-                doc.redo();
-            } else {
-                doc.undo();
-            }
+        if let Some(doc) = &mut self.document && let Err(why) = doc.move_history(redo) {
+            return self.result(Err(why));
         }
         self.follow_scatter_history();
         if goes_along {

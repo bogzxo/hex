@@ -468,6 +468,11 @@ impl EngineWorkspaceView {
     /// The ring of the brush, and what there is to say about painting.
     fn lay_brush(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight, rows: &[Vec<Tab>], pointer: Option<Vec2>) {
         let paints = view.brush.active(rows);
+        if matches!(paints, Some(Paints::Streamed(_)))
+            && self.document.as_ref().is_some_and(|document| view.landscape_owner(document).is_some())
+        {
+            return;
+        }
         let mut say = |says: String| over.plates.push(Plate::new(PlateCorner::BottomLeft).line(says));
         if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| sight.area().contains(point)) {
             say("Select a biome to paint the terrain".into());

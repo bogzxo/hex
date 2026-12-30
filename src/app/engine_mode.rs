@@ -14,6 +14,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use glam::{Vec2, vec2};
+use horizon::scene3d::streaming::edits::SaveConflict;
+use horizon::ui::dialogs::DialogChoice;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor_services::apply_lsp_edits;
 use horizon_core::{Origin, Rect};
@@ -857,7 +859,13 @@ impl super::HexApp {
         };
         match self.answer_to(question) {
             Some(ask::SAVE) => {}
-            answer => return answer == Some(ask::DONT_SAVE),
+            Some(ask::DONT_SAVE) => {
+                if let Some(view) = workspace_mut!(self) {
+                    view.discard_all_landscapes();
+                }
+                return true;
+            }
+            _ => return false,
         }
         let Some(view) = workspace_mut!(self) else { return true };
         let saved = view.save_unsaved_documents();
@@ -905,6 +913,8 @@ impl super::HexApp {
                 SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
                 SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
+                SaveNews::LandscapeChanged(path, conflict, finish_save) => self.engine_ask_landscape_changed(path, conflict, finish_save),
+                SaveNews::LandscapeRecovered(said) => self.set_status(said, false),
                 SaveNews::Gone(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
@@ -936,6 +946,31 @@ impl super::HexApp {
         let snapshot = workspace!(self).and_then(EngineWorkspaceView::cut_files_check)?;
         let Some(code) = self.documents_cut_refs(snapshot) else { return Some(0.1) };
         workspace_mut!(self).and_then(|view| view.follow_unused_cut_files(code))
+    }
+
+    pub(super) fn engine_landscape_folders(&self) -> Vec<PathBuf> {
+        workspace!(self).map_or_else(Vec::new, EngineWorkspaceView::landscape_folders)
+    }
+
+    pub(super) fn engine_look_at_landscape_files(&mut self) {
+        if let Some(view) = workspace_mut!(self) {
+            view.look_at_landscape_files();
+        }
+    }
+
+    fn engine_ask_landscape_changed(&mut self, path: PathBuf, conflict: SaveConflict, finish_save: bool) {
+        let directory = &conflict.directory;
+        let question = Question::of(
+            format!("changed landscape {} {directory}", path.display()),
+            "Landscape tiles changed on disk",
+            format!("{directory} has unsaved edits and a newer version on disk. Reload takes the disk's version of the conflicting tiles. Overwrite saves your edits to those tiles."),
+            vec![DialogChoice::new("Reload").risky(true), DialogChoice::new("Overwrite").risky(true)],
+        ).that_can_be_left();
+        self.ask(question, move |app, answer| {
+            if let Some(answer) = answer && let Some(view) = workspace_mut!(app) {
+                view.answer_landscape_changed(&path, conflict, answer == 1, finish_save);
+            }
+        });
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.
