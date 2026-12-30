@@ -156,10 +156,6 @@ impl<T> Drop for ProjectTask<T> {
 impl<T: Send + 'static> ProjectTask<T> {
     pub fn is_pending(&self) -> bool { self.pending.is_some() }
 
-    pub fn start(&mut self, work: impl FnOnce() -> T + Send + 'static) -> Result<(), String> {
-        self.start_with(work, |work| work()).map_err(|(_, why)| why)
-    }
-
     pub fn start_with<S: Send + 'static>(
         &mut self,
         state: S,
@@ -597,6 +593,27 @@ impl FileEditors {
         all.filter(|editor| editor.is_unsaved()).map(|editor| editor.path().to_owned()).collect()
     }
 
+    /// Files in tabs with background writes. The tab path is the fallback for a copy or an Undo while saving.
+    pub fn saving_files(&self) -> impl Iterator<Item = PathBuf> {
+        let front = self.front.borrow();
+        let mut files = Vec::new();
+        for editor in front.iter().chain(&self.behind).filter(|editor| editor.saves_pending()) {
+            let before = files.len();
+            files.extend(editor.files().into_iter().filter(|path| editor.has_changes_for(path)));
+            if files.len() == before {
+                files.push(editor.path().to_owned());
+            }
+        }
+        files.into_iter()
+    }
+
+    pub fn changed_files(&self) -> impl Iterator<Item = PathBuf> {
+        let front = self.front.borrow();
+        front.iter().chain(&self.behind).filter(|editor| editor.is_unsaved())
+            .flat_map(|editor| editor.files().into_iter().filter(|path| editor.has_changes_for(path)))
+            .collect::<Vec<_>>().into_iter()
+    }
+
     /// Whether the editor of `path`, or the one whose changes go there, has some that aren't saved.
     pub fn is_unsaved(&self, path: &Path) -> bool {
         let front = self.front.borrow();
@@ -637,7 +654,7 @@ impl FileEditors {
 
     /// Saves all that have changes.
     pub fn save_all(&mut self) -> Result<(), String> {
-        let unsaved = self.all().filter(|editor| editor.is_unsaved());
+        let unsaved = self.all().filter(|editor| editor.is_unsaved() || editor.saves_pending());
         // One that can't be written doesn't keep the others from it.
         unsaved.fold(Ok(()), |result, editor| result.and(editor.save()))
     }
@@ -710,7 +727,10 @@ impl EngineWorkspaceView {
         let wearer = self.wearer();
         let mut swap = None;
         if let Some(front) = self.editors.front.get_mut() {
-            front.learn(&self.names.index);
+            // A file index read during a batch can still contain an older version of a later write.
+            if !self.names.is_reading() {
+                front.learn(&self.names.index);
+            }
             swap = front.stands_for(wearer.as_ref().map(|(_, wearer)| wearer));
             says.extend(front.tick(ctx, dt));
         }

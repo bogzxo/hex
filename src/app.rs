@@ -2410,6 +2410,7 @@ impl HexApp {
         self.save_all();
         self.session_keep_copies();
         self.editor.finish_saves();
+        self.engine_finish_saves();
         self.saves_tick();
         self.mount_active_editor();
     }
@@ -2424,7 +2425,10 @@ impl HexApp {
         let mut writing = 0usize;
         let mut failed = 0usize;
         match self.engine_save_all() {
-            Some(scenes) => saved += scenes,
+            Some((done, pending)) => {
+                saved += done;
+                writing += pending;
+            }
             None => failed += 1,
         }
         match self.notebooks_save_unsaved() {

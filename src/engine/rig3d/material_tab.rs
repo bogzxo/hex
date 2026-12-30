@@ -22,7 +22,7 @@ use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::EngineWorkspaceView;
-use super::super::file_editor::{FileEditor, TextSaveResult, TextSaves};
+use super::super::file_editor::{ProjectSave, FileEditor, TextSaveResult, TextSaves};
 use super::super::library3d::Library3D;
 use super::super::material3d::file::{ENDING, Texts, name_of};
 use super::super::material3d::shots::Shots;
@@ -205,7 +205,7 @@ impl PageModel for MaterialPage {
     }
 
     fn learn(&mut self, names: &Index) {
-        if self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
+        if self.writes.is_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
         let texts = names.looks.texts();
@@ -276,7 +276,8 @@ impl PageModel for MaterialPage {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        self.writes.writes(self.root.clone(), self.bench.save_plans(&self.now))
+        let writes = self.bench.save_plans(&self.now, |path| self.writes.writing(path));
+        self.writes.writes(self.root.clone(), writes)
     }
 
     fn saves_pending(&self) -> bool {
@@ -284,29 +285,50 @@ impl PageModel for MaterialPage {
     }
 
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
-        let Some(answer) = self.writes.finish(until) else { return vec![] };
-        match answer {
-            Ok(TextSaveResult::Update(writes)) => {
-                let results: Vec<_> = writes.into_iter().filter_map(|write| self.bench.finish_write(write).transpose()).collect();
-                let count = results.iter().filter(|result| result.is_ok()).count();
-                if count > 0 {
-                    self.changed();
-                    self.about = None;
-                    self.said = Some((format!("Saved {}", counted(count, "file")), false));
-                }
-                results
-            }
-            Ok(TextSaveResult::Copy { source, target, text, result }) => {
-                let done = result.and_then(|()| {
-                    if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
-                        self.take_other(&source)?;
+        let mut results = Vec::new();
+        while let Some(answer) = self.writes.finish(until) {
+            let complete = match &answer {
+                Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
+                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
+                Err(_) => false,
+            };
+            let done = match answer {
+                Ok(TextSaveResult::Update(writes)) => {
+                    let done: Vec<_> = writes.into_iter().filter_map(|write| self.bench.finish_write(write).transpose()).collect();
+                    let count = done.iter().filter(|result| result.is_ok()).count();
+                    if count > 0 {
+                        self.changed();
+                        self.about = None;
+                        self.said = Some((format!("Saved {}", counted(count, "file")), false));
                     }
-                    Ok(target)
-                });
-                vec![done]
+                    done
+                }
+                Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                    let done = result.and_then(|()| {
+                        if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
+                            self.take_other(&source)?;
+                        }
+                        Ok(target)
+                    });
+                    vec![done]
+                }
+                Err(why) => vec![Err(why)],
+            };
+            let succeeded = complete && done.iter().all(Result::is_ok);
+            results.extend(done);
+            if !succeeded {
+                self.writes.discard_waiting();
+                break;
             }
-            Err(why) => vec![Err(why)],
+            if let Err(why) = self.writes.resume(self.root.clone(), |path| {
+                self.bench.saved_bytes(path)
+            }) {
+                self.writes.discard_waiting();
+                results.push(Err(why));
+                break;
+            }
         }
+        results
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
