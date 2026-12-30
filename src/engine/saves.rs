@@ -20,8 +20,9 @@ use super::asked::Lent;
 use super::assets_dock::Category;
 use super::document::{self, Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
-use super::growth_paint::{GrowthPaint, disk_stamp, paint_file};
+use super::growth_paint::{GrowthConflict, GrowthPaint, disk_stamp, paint_file};
 use super::lands::{self, Land};
+use super::listing::Stamp;
 use super::landscape_brush::RecoveryCopy;
 use super::masks::Mask;
 use super::scene_change::ShapeSave;
@@ -53,6 +54,7 @@ pub(crate) enum SaveNews {
     Changed(PathBuf),
     LandscapeChanged(PathBuf, SaveConflict, bool),
     LandscapeRecovered(String),
+    GrowthChanged(PathBuf, GrowthConflict, String, bool),
     GrowthReloaded(String),
     /// Somebody deleted the file, and what is open here has nothing that it didn't have.
     Gone(PathBuf),
@@ -147,6 +149,26 @@ impl Saves {
         self.news.push(SaveNews::Changed(path));
     }
 
+    pub(super) fn ask_growth_change(&mut self, document: &Document, file: Option<&str>, finish_save: bool) -> bool {
+        let conflict = match file {
+            Some(file) => document.growth.conflict(file),
+            None => document.growth.first_conflict(&document.source),
+        };
+        self.offer_growth_change(document, conflict, finish_save)
+    }
+
+    pub(super) fn ask_growth_stroke(&mut self, document: &Document, file: &str, from: Option<Stamp>) -> bool {
+        self.offer_growth_change(document, document.growth.conflict_at(file, from), false)
+    }
+
+    fn offer_growth_change(&mut self, document: &Document, conflict: Option<GrowthConflict>, finish_save: bool) -> bool {
+        let Some(conflict) = conflict else { return false };
+        let models = document.growth_models(&conflict.name).collect::<Vec<_>>().join(", ");
+        let models = if models.is_empty() { conflict.name.clone() } else { models };
+        self.news.push(SaveNews::GrowthChanged(document.path.clone(), conflict, models, finish_save));
+        true
+    }
+
     /// The file at `path` was deleted, and its document has no unsaved changes.
     pub fn gone(&mut self, path: PathBuf) {
         self.news.push(SaveNews::Gone(path));
@@ -203,6 +225,9 @@ impl Saves {
 
     /// Writes a file that is gone once more, with what is open here.
     fn write_again(&mut self, document: &Document) -> Result<(), String> {
+        if self.ask_growth_change(document, None, true) {
+            return Err("Resolve the changes to the growth file before saving.".into());
+        }
         let landscape = Self::landscape_job(self.save_strokes(document));
         let (path, text) = (document.path.clone(), document.source.clone());
         self.written.insert(path.clone(), text.clone());
@@ -217,6 +242,9 @@ impl Saves {
     }
 
     fn hand_over_reporting(&mut self, document: &Document, open: bool, reply: Option<mpsc::Sender<Result<(), String>>>) -> Result<(), String> {
+        if self.ask_growth_change(document, None, true) {
+            return Err("Resolve the changes to the growth file before saving.".into());
+        }
         let landscape = Self::landscape_job(self.save_strokes(document));
         let before: Vec<&Save> = self.waiting.iter().filter(|save| save.open && save.path == document.path).collect();
         let same_text = before.last().map_or(document.saved(), |save| save.text.as_str()) == document.source;
@@ -422,7 +450,16 @@ impl EngineWorkspaceView {
         for written in self.saves.growth.ended(until.is_none()) {
             any = true;
             if let Err(error) = &written.result {
-                self.saves.news.push(SaveNews::Failed(error.clone()));
+                let docs = self.document.iter().chain(&self.play_document).chain(self.open_documents.values());
+                let mut asked = false;
+                for document in docs {
+                    if let Some((name, _)) = document.unsaved_growth().find(|(_, paint)| paint.file() == written.file.as_path()) {
+                        asked |= self.saves.ask_growth_change(document, Some(name), true);
+                    }
+                }
+                if !asked {
+                    self.saves.news.push(SaveNews::Failed(error.clone()));
+                }
                 errors.push(error.clone());
                 continue;
             }
@@ -595,7 +632,6 @@ impl EngineWorkspaceView {
         let Some(document) = document else { return false };
         let handed_over = match std::fs::read_to_string(path) {
             Ok(text) => {
-                document.growth.keep_mine();
                 document.now_on_disk(&text);
                 saves.hand_over(document, true)
             }
@@ -617,7 +653,6 @@ impl EngineWorkspaceView {
         let taken = read.and_then(|text| {
             if let Some(document) = self.kept(path).1 {
                 document.take_file(text.clone())?;
-                document.take_growth_from_disk();
                 document.discard_landscape_strokes();
             }
             // The preview goes along with the scene it was started from.
@@ -627,7 +662,6 @@ impl EngineWorkspaceView {
                         document.take_file(text)?;
                         document.discard_landscape_strokes();
                     }
-                    document.take_growth_from_disk();
                     Ok(())
                 }
                 None => Ok(()),
@@ -637,10 +671,26 @@ impl EngineWorkspaceView {
         self.end_save(taken, false)
     }
 
-    pub(crate) fn growth_conflicts(&self, path: &Path) -> Vec<&str> {
-        let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
-        shown.iter().chain(self.open_documents.values()).find(|document| document.path == path)
-            .map_or_else(Vec::new, |document| document.growth.conflicts(&document.source))
+    pub(crate) fn answer_growth_changed(&mut self, scene: &Path, conflict: GrowthConflict, overwrite: bool, finish_save: bool) {
+        let (saves, document) = self.kept(scene);
+        let Some(document) = document else { return };
+        let Some(path) = document.growth.answer(&conflict, overwrite) else {
+            saves.ask_growth_change(document, Some(&conflict.name), finish_save);
+            return;
+        };
+        if overwrite {
+            if finish_save {
+                let offered = saves.hand_over(document, true);
+                self.end_save(offered, false);
+            } else if let Some(file) = document.growth.unsaved_file(&conflict.name) {
+                saves.growth.save(file);
+            }
+        } else {
+            document.drop_growth_steps(std::slice::from_ref(&conflict.name));
+            saves.news.push(SaveNews::GrowthReloaded(format!("Reloaded {}. Unsaved growth strokes were discarded.", conflict.name)));
+            self.growth_files_changed(&[path]);
+            self.is_behind = true;
+        }
     }
 
     /// Once the new paint has been read, earlier strokes can no longer describe this file.
@@ -945,6 +995,9 @@ impl EngineWorkspaceView {
     fn save_strokes_of(&mut self, prefab: &str) -> Result<(), String> {
         let mut painted = vec![];
         if let Some(document) = &self.document {
+            if document.unsaved_growth().any(|(name, _)| prefab.contains(name) && self.saves.ask_growth_change(document, Some(name), false)) {
+                return Err("Resolve the changes to the growth file before saving.".into());
+            }
             let landscapes = document.unsaved_landscapes().filter(|(path, _)| prefab.contains(&document::quoted(path)))
                 .map(|(_, edits)| edits.clone()).collect();
             if let Some(work) = Saves::landscape_job(landscapes) {
@@ -1425,6 +1478,76 @@ mod tests {
     fn put(view: &mut EngineWorkspaceView, x: u32) {
         let document = view.document.as_mut().expect("a scene");
         document.write_field(0, None, "position", format!("({x}, 0, 0)")).expect("moved");
+    }
+
+    fn a_growth_conflict(name: &str) -> (Project, EngineWorkspaceView, PathBuf, PathBuf) {
+        use crate::engine::document::Stroke;
+        use crate::engine::growth_paint::{GrownStroke, empty};
+
+        let project = Project::new(name);
+        let scene = project.write("Wall.scene.hor", "scene 3d\nentity Wall { position: (1, 0, 0), Growth3D moss { painted: \"wall.growth#moss\" } }\n");
+        let sidecar = project.0.join("wall.growth");
+        fs::write(&sidecar, empty(0.125).bytes()).unwrap();
+        let mut view = project.opened(&scene);
+        put(&mut view, 2);
+        let document = view.document.as_mut().unwrap();
+        let epoch = document.growth.change("wall.growth", sidecar.clone(), empty(0.25), next_revision(), disk_stamp(&sidecar));
+        let stroke = GrownStroke { path: "wall.growth".into(), kind: "moss".into(), patch: Default::default(), epoch };
+        document.finish_stroke(document.source.clone(), Stroke::Grown(stroke.into()));
+        fs::write(&sidecar, empty(0.375).bytes()).unwrap();
+        view.growth_files_changed(std::slice::from_ref(&sidecar));
+        (project, view, scene, sidecar)
+    }
+
+    fn growth_question(view: &mut EngineWorkspaceView) -> (PathBuf, GrowthConflict, bool) {
+        view.saves_tick().0.into_iter().find_map(|news| match news {
+            SaveNews::GrowthChanged(path, conflict, model, saving) => {
+                assert_eq!(model, "Wall");
+                Some((path, conflict, saving))
+            }
+            _ => None,
+        }).expect("the growth conflict is offered")
+    }
+
+    #[test]
+    fn a_dismissed_growth_conflict_asks_again_on_undo_and_save() {
+        use crate::engine::growth_paint::empty;
+
+        let (_project, mut view, scene, sidecar) = a_growth_conflict("growth-again");
+        let before = fs::read_to_string(&scene).unwrap();
+        assert!(!growth_question(&mut view).2);
+        view.history(false);
+        assert!(!growth_question(&mut view).2);
+        assert!(!view.save_aside());
+        let (path, conflict, saving) = growth_question(&mut view);
+        assert!(saving);
+        assert_eq!(path, scene);
+        assert_eq!(fs::read_to_string(&scene).unwrap(), before, "the scene has not been written");
+        assert_eq!(fs::read(&sidecar).unwrap(), empty(0.375).bytes());
+
+        view.answer_growth_changed(&path, conflict, true, saving);
+        view.finish_saves().unwrap();
+        assert_eq!(fs::read(sidecar).unwrap(), empty(0.25).bytes());
+        assert_eq!(fs::read_to_string(scene).unwrap(), view.document.as_ref().unwrap().source);
+    }
+
+    #[test]
+    fn growth_reload_discards_only_the_brush_steps_and_preserves_unsaved_scene_edits() {
+        use crate::engine::growth_paint::empty;
+
+        let (_project, mut view, scene, sidecar) = a_growth_conflict("growth-reload");
+        let before = fs::read_to_string(&scene).unwrap();
+        let edited = view.document.as_ref().unwrap().source.clone();
+        let (scene, conflict, saving) = growth_question(&mut view);
+        view.answer_growth_changed(&scene, conflict, false, saving);
+        let document = view.document.as_ref().unwrap();
+        assert_eq!(document.source, edited);
+        assert!(document.dirty());
+        assert!(document.growth.get("wall.growth").is_none());
+        view.history(false);
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+        assert_eq!(fs::read(sidecar).unwrap(), empty(0.375).bytes());
+        assert_eq!(fs::read_to_string(scene).unwrap(), before);
     }
 
     #[test]

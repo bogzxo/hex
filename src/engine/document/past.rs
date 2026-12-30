@@ -53,16 +53,19 @@ impl Document {
         lines.extend(painted.into_iter().filter_map(|path| self.painted_in(path, &steps)));
         lines.extend(landscapes.into_iter().map(|path| format!("changed: {path}, landscape paint or plants")));
         lines.extend(growth.into_iter().map(|path| {
-            let names = |index: usize| self.entities[index].components.iter().any(|component| {
-                component.kind == "Growth3D" && field_value(&component.fields, &self.source, &["painted"])
-                    .is_some_and(|value| horizon::components3d::painted_parts(&unquote(value)).0 == path)
-            });
-            (0..self.entities.len()).find(|&index| names(index)).map_or_else(
+            self.growth_models(path).next().map_or_else(
                 || format!("changed: {path}, painted or erased growth"),
-                |index| format!("changed: {}, painted or erased growth in {path}", self.entities[index].name),
+                |name| format!("changed: {name}, painted or erased growth in {path}"),
             )
         }));
         lines
+    }
+
+    pub(in crate::engine) fn growth_models<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a str> {
+        self.entities.iter().filter(move |entity| entity.components.iter().any(|component| {
+            component.kind == "Growth3D" && field_value(&component.fields, &self.source, &["painted"])
+                .is_some_and(|value| horizon::components3d::painted_parts(&unquote(value)).0 == path)
+        })).map(|entity| entity.name.as_str())
     }
 
     fn sculpted_in(&self, path: &str, steps: &Range<usize>) -> Option<String> {

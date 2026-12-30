@@ -1479,15 +1479,13 @@ impl Document {
     }
 
     /// Checks all the steps of a request before applying any of them.
-    pub(super) fn growth_history_problem(&self, redo: bool) -> Option<String> {
+    pub(super) fn changed_growth_for_step(&self, redo: bool) -> Option<&str> {
         let (last, before) = if redo { &self.redo } else { &self.undo }.split_last()?;
         let group = std::iter::once(last).chain(before.iter().rev().take_while(|step| step.is_one_with(last)));
         group.filter_map(|step| match &step.stroke {
             Some(Stroke::Grown(stroke)) => Some(stroke),
             _ => None,
-        }).find(|stroke| !self.growth.can_step(stroke)).map(|stroke| {
-            format!("Wait for Hex to reload {} or resolve its changes before using Undo or Redo.", stroke.path)
-        })
+        }).find(|stroke| !self.growth.can_step(stroke)).map(|stroke| stroke.path.as_str())
     }
 
     /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
@@ -1657,8 +1655,8 @@ impl Document {
     }
 
     pub(super) fn move_history(&mut self, redo: bool) -> Result<(), String> {
-        if let Some(why) = self.growth_history_problem(redo) {
-            return Err(why);
+        if let Some(path) = self.changed_growth_for_step(redo) {
+            return Err(format!("Wait for Hex to reload {path} or resolve its changes before using Undo or Redo."));
         }
         let next = if redo { self.redo.last_mut() } else { self.undo.last_mut() };
         if let Some(Step { source, stroke: Some(Stroke::Landscape(change)), .. }) = next {
@@ -1690,17 +1688,12 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn take_growth_from_disk(&mut self) {
-        let reloaded = self.growth.take_other();
-        self.drop_growth_steps(&reloaded);
-    }
-
     pub(super) fn forget_reloaded_growth(&mut self, ready: impl FnMut(&str, &Path) -> bool) -> Vec<String> {
         let reloaded = self.growth.take_reloaded(ready);
         if self.drop_growth_steps(&reloaded) { reloaded } else { Vec::new() }
     }
 
-    fn drop_growth_steps(&mut self, reloaded: &[String]) -> bool {
+    pub(super) fn drop_growth_steps(&mut self, reloaded: &[String]) -> bool {
         if reloaded.is_empty() {
             return false;
         }

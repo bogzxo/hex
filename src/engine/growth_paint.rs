@@ -91,14 +91,20 @@ pub(super) struct GrownStroke {
     pub epoch: u64,
 }
 
+/// The version that an explicit Overwrite answer is allowed to replace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GrowthConflict {
+    pub name: String,
+    disk: Option<Stamp>,
+}
+
 impl GrowthPaints {
     pub fn get(&self, path: &str) -> Option<&Arc<GrowthFile3D>> {
         self.0.get(path).filter(|file| file.is_current()).map(|file| &file.paint)
     }
 
-    pub fn edit_base(&self, path: &str) -> Result<Option<&Arc<GrowthFile3D>>, String> {
+    pub fn edit_base(&self, path: &str, now: Option<Stamp>) -> Result<Option<&Arc<GrowthFile3D>>, String> {
         let Some(file) = self.0.get(path) else { return Ok(None) };
-        let now = disk_stamp(&file.file);
         if now != *file.written.lock().unwrap_or_else(PoisonError::into_inner) {
             if file.state != file.saved {
                 return Err(format!("{path} changed outside Hex. Resolve the changes before painting again."));
@@ -138,6 +144,10 @@ impl GrowthPaints {
         self.0.iter().filter_map(move |(name, file)| (file.state != file.saved && source.contains(name)).then_some((name.as_str(), file)))
     }
 
+    pub fn unsaved_file(&self, name: &str) -> Option<&GrowthPaint> {
+        self.0.get(name).filter(|file| file.state != file.saved)
+    }
+
     pub fn newest(&self) -> u64 {
         self.0.values().map(|file| file.state.max(file.saved)).max().unwrap_or_default()
     }
@@ -171,19 +181,6 @@ impl GrowthPaints {
         conflict
     }
 
-    /// Uses the version reported by the watcher as the expected file for an explicit overwrite.
-    pub fn keep_mine(&mut self) {
-        for file in self.0.values_mut().filter(|file| file.state != file.saved) {
-            if let Some(outside) = file.outside.take() {
-                *file.written.lock().unwrap_or_else(PoisonError::into_inner) = outside;
-            }
-        }
-    }
-
-    pub fn take_other(&mut self) -> Vec<String> {
-        self.0.extract_if(.., |_, file| file.outside.is_some()).map(|(name, _)| name).collect()
-    }
-
     pub fn take_reloaded(&mut self, mut ready: impl FnMut(&str, &Path) -> bool) -> Vec<String> {
         self.0.extract_if(.., |name, file| {
             file.state == file.saved && file.outside.is_some()
@@ -191,8 +188,33 @@ impl GrowthPaints {
         }).map(|(name, _)| name).collect()
     }
 
-    pub fn conflicts(&self, source: &str) -> Vec<&str> {
-        self.unsaved(source).filter(|(_, file)| file.outside.is_some()).map(|(path, _)| path).collect()
+    pub fn conflict(&self, name: &str) -> Option<GrowthConflict> {
+        self.conflict_at(name, disk_stamp(&self.0.get(name)?.file))
+    }
+
+    pub fn conflict_at(&self, name: &str, disk: Option<Stamp>) -> Option<GrowthConflict> {
+        let file = self.0.get(name).filter(|file| file.state != file.saved)?;
+        (disk != *file.written.lock().unwrap_or_else(PoisonError::into_inner))
+            .then(|| GrowthConflict { name: name.to_owned(), disk })
+    }
+
+    pub fn first_conflict(&self, source: &str) -> Option<GrowthConflict> {
+        self.unsaved(source).find_map(|(name, _)| self.conflict(name))
+    }
+
+    pub fn answer(&mut self, conflict: &GrowthConflict, overwrite: bool) -> Option<PathBuf> {
+        if self.conflict(&conflict.name).as_ref() != Some(conflict) {
+            return None;
+        }
+        let file = self.0.get_mut(&conflict.name)?;
+        let path = file.file.clone();
+        if overwrite {
+            *file.written.lock().unwrap_or_else(PoisonError::into_inner) = conflict.disk;
+            file.outside = None;
+        } else {
+            self.0.remove(&conflict.name);
+        }
+        Some(path)
     }
 
     pub fn rename(&mut self, old: &str, new: &str, root: &Path, moved: bool) {
@@ -301,7 +323,8 @@ mod tests {
         assert!(GrowthPaint::write(&path, &pending).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"someone else's paint");
 
-        growth.keep_mine();
+        let conflict = growth.first_conflict(source).unwrap();
+        assert_eq!(growth.answer(&conflict, true), Some(path.clone()));
         GrowthPaint::write(&path, &pending).unwrap();
         assert_eq!(fs::read(path).unwrap(), brushed.bytes());
     }

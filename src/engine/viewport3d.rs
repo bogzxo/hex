@@ -5068,6 +5068,18 @@ entity Wall {
             view.paint_growth(point + Vec2::X * 12.0, BOUNDS);
         };
 
+        if existing {
+            begin(&mut view, front);
+            assert!(view.end_growth(false));
+            assert!(view.document.as_ref().unwrap().growth.get("wall.growth").is_none());
+            let externally_cleared = crate::engine::growth_paint::empty(cells.size()).bytes();
+            std::fs::write(&sidecar, externally_cleared).unwrap();
+            assert!(!view.begin_growth(point, BOUNDS, false, false), "the first stroke must never start on the library's earlier version");
+            wait_for(&view, at, false);
+            std::fs::write(&sidecar, paint.bytes()).unwrap();
+            view.growth_files_changed(std::slice::from_ref(&sidecar));
+            wait_for(&view, at, true);
+        }
         begin(&mut view, front);
         assert_eq!(view.document.as_ref().unwrap().steps(), [existing, false]);
         assert!(view.end_growth(true));

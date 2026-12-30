@@ -259,22 +259,31 @@ impl Drop for NewMaterial {
     }
 }
 
-fn source_paint(library: &Library3D, document: &Document, name: &str, size: f32) -> Result<(PathBuf, Arc<GrowthFile3D>, Option<Stamp>), String> {
+fn source_paint(
+    library: &Library3D, document: &Document, saves: &mut super::super::saves::Saves, name: &str, size: f32,
+) -> Result<Option<(PathBuf, Arc<GrowthFile3D>, Option<Stamp>)>, String> {
     let file = growth_paint::paint_file(&library.root, name)?;
     let from = disk_stamp(&file);
-    if let Some(paint) = document.growth.edit_base(name)? {
-        return Ok((file, paint.clone(), from));
+    if saves.ask_growth_stroke(document, name, from) {
+        return Ok(None);
+    }
+    if let Some(paint) = document.growth.edit_base(name, from)? {
+        return Ok(Some((file, paint.clone(), from)));
     }
     let path = AssetPath::new(name);
-    let latest = library.cooks().lock().unwrap_or_else(PoisonError::into_inner).growth_update(&path);
-    let paint = match latest {
-        Some(CookState::Ready(paint)) if from.is_some() => paint,
+    let mut cooks = library.cooks().lock().unwrap_or_else(PoisonError::into_inner);
+    let paint = match cooks.growth_update(&path) {
+        Some(CookState::Ready(paint)) if from.is_some() && cooks.growth_stamp(&path) == from => paint,
+        Some(CookState::Ready(_)) if from.is_some() => {
+            cooks.changed(&path);
+            return Err(format!("Wait for Hex to read the changed file {name}."));
+        }
         Some(CookState::Waiting | CookState::Cooking { .. }) => return Err(format!("Wait for Hex to read {name}.")),
         Some(CookState::Failed(error)) if from.is_some() => return Err(format!("Can't read {name}: {error}.")),
         _ if from.is_none() => growth_paint::empty(size),
         _ => return Err(format!("Wait for Hex to read {name}.")),
     };
-    Ok((file, paint, from))
+    Ok(Some((file, paint, from)))
 }
 
 impl Viewport3D {
@@ -494,7 +503,9 @@ impl EngineWorkspaceView {
         let (document, view) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()).ok_or("Select a model.")?;
         let Some(coat) = view.growing.as_ref().and_then(Growing::coat).filter(|coat| !coat.look.painted.is_empty()) else { return Ok(()) };
         let (path, kind) = painted_parts(&coat.look.painted);
-        let (file, mut base, from) = source_paint(&view.library, document, path, 0.08)?;
+        let Some((file, mut base, from)) = source_paint(&view.library, document, &mut self.saves, path, 0.08)? else {
+            return Ok(());
+        };
         let Some(paint) = Arc::make_mut(&mut base).kinds.get_mut(kind) else { return Ok(()) };
         let mut patch = Patch::default();
         if Arc::make_mut(paint).clear(&mut patch) {
@@ -529,8 +540,9 @@ impl EngineWorkspaceView {
             let (path, kind) = painted_parts(given);
             (path.to_owned(), kind.to_owned())
         };
-        let (file, mut base, from) = match source_paint(&view.library, document, &path, cells.size()) {
-            Ok(paint) => paint,
+        let (file, mut base, from) = match source_paint(&view.library, document, &mut self.saves, &path, cells.size()) {
+            Ok(Some(paint)) => paint,
+            Ok(None) => return false,
             Err(error) => {
                 self.result(Err(error));
                 return false;

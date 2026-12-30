@@ -2102,15 +2102,8 @@ impl super::HexApp {
             let answers = ["Save Again", "Save As...", "Not Now"].map(DialogChoice::new).to_vec();
             (Question::of(key, format!("{name} was deleted"), text, answers), vec![ChangedAnswer::KeepMine, ChangedAnswer::SaveAs])
         } else {
-            let growth = match &changed {
-                Changed::Tab(_) => None,
-                Changed::Scene(path) => self.engine_growth_conflicts(path),
-            };
-            let text = match growth {
-                Some(files) => format!("Growth files changed on disk. {files}. Reload discards conflicting growth strokes. Keep My Version overwrites the files on disk."),
-                None => self.documents_say_changes(&changed)
-                    + "Reload discards your changes, Ctrl+Z restores them. Keep My Version overwrites the file on disk.",
-            };
+            let mut text = self.documents_say_changes(&changed);
+            text += "Reload discards your changes, Ctrl+Z restores them. Keep My Version overwrites the file on disk.";
             // Each of them changes something, so none is the one that Escape means.
             let mut answers = vec![(DialogChoice::new("Reload from Disk").risky(true), ChangedAnswer::TakeTheirs)];
             if matches!(changed, Changed::Tab(_)) {
