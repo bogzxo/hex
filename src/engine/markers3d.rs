@@ -746,7 +746,7 @@ mod tests {
             let from = Instant::now();
             marks.follow(&sight, &document, &names);
             over.clear();
-            marks.lay(&mut over, &camera, &world, &[], None);
+            marks.lay(&mut over, &camera, &world, &[], (None, None));
             over.lay(&font, area);
             over.paint(&mut ctx, &camera, None);
             took = took.min(from.elapsed().as_secs_f64());
