@@ -807,4 +807,38 @@ entity House {
         doc.undo();
         assert_eq!(doc.source, HOUSE);
     }
+
+
+    #[test]
+    fn dragging_a_wall_in_a_large_scene_takes_under_sixteen_milliseconds() {
+        let root = tempfile::tempdir().unwrap();
+        let mut text = HOUSE.to_owned();
+        for number in 0..1000 {
+            text.push_str(&format!("entity Marker{number} {{ position: ({number}, 0, 20) }}\n"));
+        }
+        let mut shown = Shown::new(&text);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        view.follow_plan();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let camera = ViewCamera::towards(Vec3::new(-8.0, 11.0, -12.0), Vec3::ZERO);
+        let sight = camera.sight(area);
+        let from = sight.on_screen(Vec3::new(0.0, 3.0, -3.0)).unwrap();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        assert!(view.begin_plan(from, area, false));
+        let mut samples = [0.0; 7];
+        for (n, sample) in samples.iter_mut().enumerate() {
+            let to = sight.on_screen(Vec3::new(0.0, 3.0, -2.9 + n as f32 * 0.03)).unwrap();
+            let began = std::time::Instant::now();
+            view.drag_plan(to, area, true, None);
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            assert!(viewport.plan.as_ref().unwrap().drag.as_ref().unwrap().next.is_some());
+            components3d::show_buildings(&mut viewport.scene.world);
+            *sample = began.elapsed().as_secs_f64() * 1000.0;
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("Moving a wall in a scene with 1000 other entities took {:.2} ms (median)", samples[3]);
+        assert!(samples[3] < 16.0);
+    }
 }

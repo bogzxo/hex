@@ -512,4 +512,33 @@ mod tests {
                 < 0.001
         );
     }
+
+
+    #[test]
+    fn opening_the_palette_starts_a_background_read_of_five_hundred_prefabs() {
+        use crate::engine::script_saved_tests::Shown;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for number in 0..500 {
+            let file = root.path().join(format!("Wall{number:03}.prefab.hor"));
+            std::fs::write(&file, "prefab 3d\nentity Wall { KitPiece3D piece {} }\n").unwrap();
+            files.push(file);
+        }
+        let mut shown = Shown::new("scene 3d\n");
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        view.dock_mut().set_files(Some(root.path()), files);
+        let began = std::time::Instant::now();
+        view.begin_kit();
+        eprintln!("Opening the palette of 500 prefabs took {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !viewport.kit_catalogue.poll() {
+            assert!(std::time::Instant::now() < deadline, "the kit did not index its prefabs");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(viewport.kit_catalogue.entries().len(), 500);
+    }
 }

@@ -902,4 +902,43 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         assert!(shape.shape_save.is_none());
         assert!(shape.shape_edit.as_ref().unwrap().fault.is_some());
     }
+
+
+    #[test]
+    fn dragging_a_face_in_a_large_scene_takes_under_sixteen_milliseconds() {
+        use horizon::scene_view::ViewCamera;
+
+        let (_root, mut shown) = shape();
+        let mut text = shown.source();
+        for number in 0..1000 {
+            text.push_str(&format!("entity Marker{number} {{ position: ({number}, 0, 20) }}\n"));
+        }
+        shown.view_mut().document.as_mut().unwrap().change_text(text).unwrap();
+        shown.frame();
+        open(&mut shown);
+        let view = shown.view_mut();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let edit = viewport.shape_edit.as_mut().unwrap();
+        edit.selection = Some(Selection::Face(0));
+        let stand = edit.stand(Affine3::IDENTITY, Quat::IDENTITY).unwrap();
+        let normal = stand.axes * Vec3::X;
+        let side = normal.any_orthonormal_vector();
+        let eye = ViewCamera::towards(stand.at + normal * 6.0 + side * 4.0, stand.at);
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let sight = eye.sight(area);
+        viewport.stage.camera = eye;
+        assert!(edit.grab(stand, 0, sight.ray(area.center())));
+        let mut samples = [0.0; 7];
+        for (n, sample) in samples.iter_mut().enumerate() {
+            let to = sight.on_screen(stand.at + normal * (0.1 + n as f32 * 0.03)).unwrap();
+            let began = Instant::now();
+            view.drag_shape(to, area, true, None);
+            let viewport = view.view3d.get_mut().as_ref().unwrap();
+            assert!(viewport.shape_edit.as_ref().unwrap().drag.as_ref().unwrap().draft.is_some());
+            *sample = began.elapsed().as_secs_f64() * 1000.0;
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("Moving a face in a scene with 1000 other entities took {:.2} ms (median)", samples[3]);
+        assert!(samples[3] < 16.0);
+    }
 }
