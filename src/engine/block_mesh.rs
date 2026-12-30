@@ -273,18 +273,16 @@ mod tests {
     use glam::Vec2;
     use horizon::blockout3d::BlockSpec;
 
-    #[test]
-    fn refusing_a_turned_plan_leaves_the_house_and_scene_untouched() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("House.scene.hor");
-        let turn = Vec2::from_angle(17.0_f32.to_radians());
+    fn house(points_turn: f32, entity_turn: f32, offset: f32) -> String {
+        let turn = Vec2::from_angle(points_turn.to_radians());
         let outline = [[0., 0.], [8., 0.], [8., 4.], [5., 4.], [5., 7.], [0., 7.]]
             .map(|point| turn.rotate(Vec2::from_array(point)))
             .map(|point| format!("({:.8}, 0, {:.8})", point.x, point.y))
             .join(", ");
         let [a, b] = [Vec2::new(3., 0.), Vec2::new(3., 7.)].map(|point| turn.rotate(point));
-        let source = format!(
+        format!(
             "scene 3d\nentity House {{
+                position: ({offset}, 0, {offset}), rotation: (0, {entity_turn}, 0),
                 Path3D outline {{ points: [{outline}], closed: true, corners: sharp }},
                 FloorPlan3D plan {{ height: 3, thickness: 0.2, floors: 2,
                     roof: gable, roof_pitch: 35deg, roof_overhang: 0.4,
@@ -294,7 +292,14 @@ mod tests {
                 entity UpperWindow {{ Opening3D opening {{ wall: 2, along: 1.5, size: (1, 0.9), sill: 0.8, floor: 1 }} }},
             }}\n",
             a.x, a.y, b.x, b.y,
-        );
+        )
+    }
+
+    #[test]
+    fn refusing_a_turned_plan_leaves_the_house_and_scene_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("House.scene.hor");
+        let source = house(17.0, 0.0, 0.0);
         std::fs::write(&path, &source).unwrap();
         let mut document = Document::parse(path.clone(), source.clone()).unwrap();
         let mut scene = DocumentWorld3D::new(root.path());
@@ -311,6 +316,32 @@ mod tests {
         assert_eq!(document.source, source);
         assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn moving_and_turning_a_house_entity_keeps_its_editable_faces() {
+        let mut original = None;
+        for offset in [0.0, 2_000.0] {
+            for turn in [17.0, 30.0, 45.0] {
+                let root = tempfile::tempdir().unwrap();
+                let path = root.path().join("House.scene.hor");
+                let mut document = Document::parse(path, house(0.0, turn, offset)).unwrap();
+                let mut scene = DocumentWorld3D::new(root.path());
+                assert!(scene.read(&document), "{:?}", scene.problems);
+                let house = scene.id_of(0).unwrap();
+                let pose = scene.world.world_matrix(house).unwrap();
+                assert_eq!(Vec3::from(pose.translation), Vec3::new(offset, 0.0, offset));
+                assert!(pose.transform_vector3(Vec3::X).abs_diff_eq(
+                    glam::Quat::from_rotation_y(turn.to_radians()) * Vec3::X, 1.0e-5,
+                ));
+                convert(root.path(), &mut document, 0, &scene.world, house)
+                    .unwrap_or_else(|why| panic!("house at {offset} m, turned {turn} degrees: {why}"));
+                let shape = read(root.path(), &file(&document, 0).unwrap()).unwrap();
+                assert_eq!(&*original.get_or_insert_with(|| shape.clone()), &shape);
+                assert!(scene.read(&document), "{:?}", scene.problems);
+                assert_eq!(scene.world.world_matrix(scene.id_of(0).unwrap()).unwrap(), pose);
+            }
+        }
     }
 
     #[test]
