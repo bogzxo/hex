@@ -37,6 +37,10 @@ struct Proof {
 const NOTHING: Proof =
     Proof { of: ("", ""), stack: "", stops: &[], asks: "", arguments: &[], tests: 1, breaks: ("", "Hello, Ada!", "Hello, Eve!"), says: "Hello, Ada!" };
 const CLICKS: Proof = Proof { breaks: ("", "Clicks: 1", "Clicks: 7"), says: "Clicks: 1", ..NOTHING };
+const HIDL_SERVER: Proof = Proof {
+    of: ("hidl", "server"), stops: &[("src/main.hor", "http.json_response(")], asks: "/greetings/Ada",
+    breaks: breaks("tests/greeting.hor", &NOTHING), ..NOTHING
+};
 
 /// The same with another file for the test that breaks.
 const fn breaks(file: &'static str, of: &Proof) -> (&'static str, &'static str, &'static str) {
@@ -44,7 +48,7 @@ const fn breaks(file: &'static str, of: &Proof) -> (&'static str, &'static str, 
 }
 
 const PROOFS: &[Proof] = &[
-    Proof { of: ("hidl", "server"), stops: &[("src/main.hor", "http.json_response(")], asks: "/greetings/Ada", breaks: breaks("tests/greeting.hor", &NOTHING), ..NOTHING },
+    HIDL_SERVER,
     Proof { of: ("typescript", "react"), stack: "React", stops: &[("src/App.tsx", "useState(0)")], breaks: breaks("src/App.test.tsx", &CLICKS), ..CLICKS },
     Proof { of: ("typescript", "vue"), stack: "Vue", stops: &[("src/App.vue", "ref(0)")], breaks: breaks("src/App.test.ts", &CLICKS), ..CLICKS },
     Proof { of: ("typescript", "svelte"), stack: "Svelte", stops: &[("src/App.svelte", "$state(0)")], breaks: breaks("src/App.test.ts", &CLICKS), ..CLICKS },
@@ -151,7 +155,13 @@ fn prove(folder: &Path, proof: &Proof) {
         app(&mut window).tools.set_debug_adapter_path("js-debug", script.to_string_lossy());
     }
     let project = made_of(&mut window, folder, language, one, "Tide Table");
+    if proof.of == HIDL_SERVER.of {
+        let entry = project.join("src/main.hor");
+        let source = fs::read_to_string(&entry).expect("the server entry point");
+        fs::write(&entry, source.replace("127.0.0.1:8080", "127.0.0.1:0")).expect("use an available loopback port");
+    }
     window.frame();
+    wait(&mut window, "New Project to close", |app| !app.shell_command_context().modal_open);
     wait_long(&mut window, "the packages", |app| app.terminal_state.running_tasks.is_empty());
     after("packages");
     if language == "python" {
@@ -245,6 +255,11 @@ fn prove(folder: &Path, proof: &Proof) {
         after("repaired");
     }
     end(window);
+}
+
+#[test]
+fn a_new_hidl_server_stops_at_a_breakpoint_on_a_request() {
+    alone("stacks::a_new_hidl_server_stops_at_a_breakpoint_on_a_request", &["hidl"], |folder| prove(folder, &HIDL_SERVER));
 }
 
 #[test]
