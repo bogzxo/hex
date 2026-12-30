@@ -38,7 +38,7 @@ use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
-use horizon::render3d::{Culled3D, CullingCounts, DebugGeometry3D, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
+use horizon::render3d::{Culled3D, CullingCounts, DebugDraw3D, DebugGeometry3D, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene_view::{CLICK, CameraInput, CameraSight, LOADING, SceneView, join, paint_layer, wake};
 use horizon::scene3d::{Detail3D, HairFault};
@@ -1039,7 +1039,12 @@ impl Viewport3D {
         if self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
         }
-        self.navigation.present(&mut self.scene.world, game.is_none());
+        if game.is_none() {
+            self.scene.world.resources.get_or_default::<DebugDraw3D>().prepare_pipelines();
+        }
+        if self.navigation.present(&mut self.scene.world, game.is_none()) {
+            wake(frame, 0.0);
+        }
         let mut guides = DebugGeometry3D::default();
         if game.is_none() {
             self.ruler.lines(&mut guides, self.tool_warning);

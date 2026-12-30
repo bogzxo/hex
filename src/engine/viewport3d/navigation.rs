@@ -21,18 +21,23 @@ use super::measure::{Measurer, OnFoot};
 use super::{OverScene, Viewport3D, tool_lines};
 
 const LIFT: Vec3 = Vec3::new(0.0, 0.03, 0.0);
+/// A 25,429-triangle preview is sent to the renderer across seven frames.
+const TRIANGLES_PER_UPLOAD: usize = 4096;
 
 type Request = (u64, Option<EntityId>);
 
 struct Preview {
     ground: OnFoot,
-    geometry: Option<PreparedDebugGeometry3D>,
+    geometry: VecDeque<PreparedDebugGeometry3D>,
+    shown: bool,
     triangles: usize,
     tiles: usize,
     name: String,
 }
 
-struct Drawing(DebugDrawing3D);
+struct Drawing {
+    handles: Vec<DebugDrawing3D>,
+}
 
 struct Working {
     request: Request,
@@ -59,6 +64,7 @@ impl Bake {
             let measured = Measurer::new(library, &document, &goes_on);
             let ground = measured.navigation(config.as_ref(), &goes_on)?;
             let mut geometry = DebugGeometry3D::default();
+            let mut chunks = VecDeque::new();
             let mut triangles = 0;
             let mut edges = HashSet::new();
             let mut tiles = BTreeSet::<Tile>::new();
@@ -79,6 +85,9 @@ impl Bake {
                         geometry.line([a, b].map(|position| DebugVertex3D { position, color: edge }));
                     }
                 }
+                if triangles % TRIANGLES_PER_UPLOAD == 0 {
+                    chunks.push_back(std::mem::take(&mut geometry).prepare(DebugOcclusion3D::Dashed));
+                }
             });
             if !goes_on() {
                 return Err("The navigation preview was cancelled.".to_owned());
@@ -86,8 +95,10 @@ impl Bake {
             if triangles == 0 {
                 return Err("The selected agent has no walkable surface here.".to_owned());
             }
-            let geometry = geometry.prepare(DebugOcclusion3D::Dashed);
-            Ok(Preview { ground, geometry: Some(geometry), triangles, tiles: tiles.len(), name })
+            if !geometry.is_empty() {
+                chunks.push_back(geometry.prepare(DebugOcclusion3D::Dashed));
+            }
+            Ok(Preview { ground, geometry: chunks, shown: false, triangles, tiles: tiles.len(), name })
         };
         let _ = reply.send(build());
     }
@@ -163,18 +174,30 @@ impl Navigation {
         self.baker = None;
     }
 
-    pub(super) fn present(&mut self, world: &mut World, edit: bool) {
+    /// Transfers one chunk this frame. Returns true while more of the preview needs a frame.
+    pub(super) fn present(&mut self, world: &mut World, edit: bool) -> bool {
         if !edit && self.preview.is_some() {
             self.invalidate();
         }
-        let geometry = self.preview.as_mut().and_then(|preview| preview.geometry.take());
-        if (self.preview.is_none() || geometry.is_some()) && let Some(Drawing(handle)) = world.resources.remove::<Drawing>() {
-            world.resources.get_or_default::<DebugDraw3D>().remove(handle);
+        if self.preview.as_ref().is_none_or(|preview| !preview.shown)
+            && let Some(drawing) = world.resources.remove::<Drawing>()
+        {
+            let draws = world.resources.get_or_default::<DebugDraw3D>();
+            for handle in drawing.handles {
+                draws.remove(handle);
+            }
         }
-        if let Some(geometry) = geometry {
+        let Some(preview) = &mut self.preview else { return false };
+        if let Some(geometry) = preview.geometry.pop_front() {
+            preview.shown = true;
             let handle = world.resources.get_or_default::<DebugDraw3D>().keep_prepared(geometry);
-            world.resources.insert(Drawing(handle));
+            if let Some(drawing) = world.resources.get_mut::<Drawing>() {
+                drawing.handles.push(handle);
+            } else {
+                world.resources.insert(Drawing { handles: vec![handle] });
+            }
         }
+        !preview.geometry.is_empty()
     }
 
     pub(super) fn clear_path(&mut self) -> bool {
@@ -191,6 +214,9 @@ impl Navigation {
         }
         let mut plate = Plate::new(PlateCorner::BottomLeft);
         if let Some(preview) = &self.preview {
+            if !preview.geometry.is_empty() {
+                plate = plate.line("Showing navigation mesh…");
+            }
             plate = plate.line(format!("Navigation mesh · {} triangles in {} tiles", preview.triangles, preview.tiles));
             plate = plate.line(format!("{} · {}", preview.name, preview.ground.says()));
         } else {
@@ -334,7 +360,7 @@ mod tests {
         match handle {
             Some(handle) => {
                 assert!(drawings.is_some_and(|drawings| !drawings.is_empty()));
-                Some(handle.0)
+                handle.handles.first().copied()
             }
             None => {
                 assert!(drawings.is_none_or(DebugDraw3D::is_empty), "an old navigation drawing was left behind");
@@ -353,6 +379,30 @@ mod tests {
             assert!(Instant::now() < deadline, "the navigation mesh did not reach the rendering world");
             std::thread::sleep(Duration::from_millis(3));
         }
+    }
+
+    #[test]
+    fn only_one_navigation_chunk_is_transferred_per_frame() {
+        let source = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (18, 1, 18) },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().navigation.toggle();
+        until_displayed(&mut shown, None);
+        let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+        let preview = view.navigation.preview.as_mut().unwrap();
+        let mut mesh = DebugGeometry3D::default();
+        mesh.line([Vec3::ZERO, Vec3::X].map(|position| DebugVertex3D { position, color: Color::WHITE }));
+        let chunk = mesh.prepare(DebugOcclusion3D::Dashed);
+        preview.geometry.extend([chunk.clone(), chunk]);
+        let count = |world: &World| world.resources.get::<Drawing>().unwrap().handles.len();
+        assert_eq!(count(&view.scene.world), 1);
+        assert!(view.navigation.present(&mut view.scene.world, true));
+        assert_eq!(count(&view.scene.world), 2);
+        assert!(!view.navigation.present(&mut view.scene.world, true));
+        assert_eq!(count(&view.scene.world), 3);
+        view.navigation.toggle();
+        assert!(!view.navigation.present(&mut view.scene.world, true));
+        assert!(view.scene.world.resources.get::<DebugDraw3D>().unwrap().is_empty());
     }
 
     #[test]
