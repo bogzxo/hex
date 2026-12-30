@@ -25,7 +25,7 @@ const LIFT: Vec3 = Vec3::new(0.0, 0.03, 0.0);
 const TRIANGLES_PER_UPLOAD: usize = 4096;
 
 fn preview_ink(ink: Color) -> (Color, Color) {
-    (ink.with_alpha(ink.a * 0.24), ink.lerp(Color::WHITE, 0.24).with_alpha(1.0))
+    (ink.with_alpha(ink.a * 0.24), ink.lerp(Color { a: ink.a, ..Color::WHITE }, 0.24))
 }
 
 type Request = (u64, Option<EntityId>);
@@ -89,7 +89,7 @@ impl Bake {
                     }
                 }
                 if triangles % TRIANGLES_PER_UPLOAD == 0 {
-                    chunks.push_back(std::mem::take(&mut geometry).prepare(DebugOcclusion3D::Dashed));
+                    chunks.push_back(std::mem::take(&mut geometry).prepare(DebugOcclusion3D::Hidden));
                 }
             });
             if !goes_on() {
@@ -99,7 +99,7 @@ impl Bake {
                 return Err("The selected agent has no walkable surface here.".to_owned());
             }
             if !geometry.is_empty() {
-                chunks.push_back(geometry.prepare(DebugOcclusion3D::Dashed));
+                chunks.push_back(geometry.prepare(DebugOcclusion3D::Hidden));
             }
             Ok(Preview { ground, geometry: chunks, shown: false, triangles, tiles: tiles.len(), name })
         };
@@ -389,7 +389,8 @@ mod tests {
         let ink = Theme::default().info();
         let (fill, edge) = preview_ink(ink);
         assert!(fill.a < 0.3, "the original surface stays visible");
-        let dark = Color::rgb8(28, 36, 46).lerp(fill.with_alpha(1.0), fill.a);
+        let dark = Color::rgb8(28, 36, 46).lerp(fill, fill.a);
+        assert_eq!(edge.a, ink.a, "the theme decides the edge opacity");
         assert!(edge.luminance() > dark.luminance() * 3.0, "the edges still stand out on dark ground");
     }
 
@@ -404,7 +405,7 @@ mod tests {
         let preview = view.navigation.preview.as_mut().unwrap();
         let mut mesh = DebugGeometry3D::default();
         mesh.line([Vec3::ZERO, Vec3::X].map(|position| DebugVertex3D { position, color: Color::WHITE }));
-        let chunk = mesh.prepare(DebugOcclusion3D::Dashed);
+        let chunk = mesh.prepare(DebugOcclusion3D::Hidden);
         preview.geometry.extend([chunk.clone(), chunk]);
         let count = |world: &World| world.resources.get::<Drawing>().unwrap().handles.len();
         assert_eq!(count(&view.scene.world), 1);
