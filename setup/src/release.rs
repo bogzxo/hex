@@ -535,16 +535,18 @@ mod tests {
     }
 
     /// The files that are the same on every system.
-    const PLAIN: [&str; 11] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor", "bistro/project.hor"];
+    const PLAIN: [&str; 13] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor", "bistro/project.hor", "clothes/scarf/shape.glb", "characters/woman/models/body.glb"];
 
     fn module_credits(build: &Path) {
-        let name = "packaging/credits/bistro.json";
-        write(build, name);
-        let credits = serde_json::json!({
-            "about": "Sample release test",
-            "works": [{ "name": "Project", "files": ["project.hor"], "by": "Hex", "license": "MIT", "text": "LICENSE", "ours": true }],
-        });
-        fs::write(build.join(name), serde_json::to_vec(&credits).unwrap()).unwrap();
+        let works = [("packaging/credits/bistro.json", "project.hor", "MIT", Some("LICENSE")), ("clothes/credits.json", "scarf", "CC0-1.0", None), ("characters/credits.json", "woman", "CC0-1.0", None)];
+        for (name, covers, license, text) in works {
+            write(build, name);
+            let credits = serde_json::json!({
+                "about": "Sample release test",
+                "works": [{ "name": covers, "files": [covers], "by": "Hex", "license": license, "text": text, "ours": true }],
+            });
+            fs::write(build.join(name), serde_json::to_vec(&credits).unwrap()).unwrap();
+        }
     }
 
     /// A small file for each that a build makes.
@@ -589,7 +591,7 @@ mod tests {
             };
             let to = format!("{platform}-to");
             let made = list(&order(&format!("{platform}-kept"), &to, platform, "5.2.0")).unwrap();
-            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 8));
+            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 10));
             check_sample_modules(&made);
             assert!(place(&to).join(format!("hexrs-files-{platform}.json")).is_file());
             let mut programs: Vec<_> = made.modules.iter().flat_map(|module| &module.files).filter(|entry| entry.run).map(|entry| entry.kept().to_string()).collect();
@@ -624,8 +626,9 @@ mod tests {
         };
         fs::write(folder.path().join("changes.md"), "## HexRS 5.0.2\n### New\n- Three.\n## HexRS 5.0.1\n### New\n- Two.\n## HexRS 5.0\n### New\n- One.\n").unwrap();
         let first = list(&order("5.0.0", "a")).unwrap();
-        assert_eq!((first.serial, first.modules.len()), (1, 8));
+        assert_eq!((first.serial, first.modules.len()), (1, 10));
         check_sample_modules(&first);
+        has_only_what_5_0_0_reads(&folder.path().join("a").join(published(WINDOWS)));
         assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published(WINDOWS)).is_file());
         assert!(list(&order("5.0.0", "b")).unwrap_err().to_string().contains("there already"));
         assert!(list(&order("5.0.1", "a")).unwrap_err().to_string().contains("isn't empty"));
@@ -641,11 +644,35 @@ mod tests {
         assert!(list(&order("5.0.2", "c")).unwrap_err().to_string().contains("horizon-app.exe is in none"));
     }
 
+    /// The installers from 5.0.0 to 5.1.1 refuse a list with a field that they don't know, and then nobody gets an update any more. A new
+    /// module is fine, a new field in one isn't.
+    fn has_only_what_5_0_0_reads(list: &Path) {
+        let list: serde_json::Value = serde_json::from_slice(&fs::read(list).unwrap()).unwrap();
+        let only = |value: &serde_json::Value, known: &[&str]| {
+            let unknown: Vec<_> = value.as_object().unwrap().keys().filter(|key| !known.contains(&key.as_str())).collect();
+            assert!(unknown.is_empty(), "{unknown:?} is new in {value}");
+        };
+        only(&list, &["format", "program", "platform", "serial", "version", "date", "notes", "starts", "modules", "packs"]);
+        assert_eq!(list["format"], 1);
+        list["notes"].as_array().unwrap().iter().for_each(|notes| only(notes, &["title", "lines"]));
+        for module in list["modules"].as_array().unwrap() {
+            only(module, &["id", "name", "about", "needs", "always", "restart", "files"]);
+            module["files"].as_array().unwrap().iter().for_each(|file| only(file, &["name", "size", "sha256", "top", "run"]));
+        }
+        list["packs"].as_array().unwrap().iter().for_each(|pack| only(pack, &["address", "size", "sha256", "files", "from"]));
+    }
+
     fn check_sample_modules(list: &List) {
-        let module = list.modules.iter().find(|module| module.id == "bistro").unwrap();
-        assert!(!module.always && module.needs.iter().any(|need| need == "engine"));
-        let files = ["samples/bistro/project.hor", "samples/bistro/credits.json", "samples/bistro/LICENSE"];
-        assert!(files.iter().all(|name| module.files.iter().any(|file| !file.top && file.name.as_str() == *name)));
+        let expected: [(&str, &[&str]); 3] = [
+            ("bistro", &["samples/bistro/project.hor", "samples/bistro/credits.json", "samples/bistro/LICENSE"]),
+            ("clothes", &["clothes/scarf/shape.glb", "clothes/credits.json"]),
+            ("characters", &["characters/woman/models/body.glb", "characters/credits.json"]),
+        ];
+        for (id, files) in expected {
+            let module = list.modules.iter().find(|module| module.id == id).unwrap();
+            assert!(!module.always && module.needs.iter().any(|need| need == "engine"));
+            assert!(files.iter().all(|name| module.files.iter().any(|file| !file.top && file.name.as_str() == *name)));
+        }
     }
 
     #[test]
