@@ -5,6 +5,7 @@ use std::cell::{RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{Affine3A, Quat, Vec2, Vec3, vec2, vec3};
 use horizon::Frame;
@@ -885,6 +886,14 @@ impl FileEditor for RigTab {
         let files = self.editor.save()?;
         self.written(&files);
         pages
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.pages.iter().any(|(_, paged)| paged.page.borrow().saves_pending())
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().finished_saves(until)).collect()
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
