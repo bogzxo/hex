@@ -11,7 +11,8 @@ use horizon_ui::{
 
 use super::super::block_mesh::{self, Operation};
 use super::super::floor_plan::{self, component};
-use super::super::{EngineWorkspaceView, gizmos3d, pipeline};
+use super::super::{Category, EngineWorkspaceView, gizmos3d, pipeline};
+use super::scattering::Offers;
 use super::tool_panel::{Line, Part, Tracks, share_of};
 use super::{Hold, Viewport3D, plane_meets};
 
@@ -22,10 +23,11 @@ const INSET: u8 = 103;
 const BEVEL: u8 = 104;
 const CUT: u8 = 105;
 const DELETE: u8 = 106;
-const MATERIAL: u8 = 107;
+pub(super) const MATERIAL: u8 = 107;
 const TURN: u8 = 108;
 const SCALE: u8 = 109;
 const CLOSE: u8 = 110;
+const APPLY_UV: u8 = 111;
 
 struct Drag {
     origin: Vec3,
@@ -40,6 +42,7 @@ pub(super) struct ShapeEdit {
     of: Vec<String>,
     file: String,
     mesh: PolygonMesh,
+    materials: Vec<String>,
     mode: usize,
     selection: Option<Selection>,
     amount: f32,
@@ -94,14 +97,9 @@ impl ShapeEdit {
                     action(DELETE, "Delete", "Dissolve the face into an adjoining face"),
                 ]));
                 let face = &self.mesh.faces[face];
-                if let Some(slot) = self.mesh.materials.get(face.material as usize) {
-                    lines.push(Line::Menu(
-                        MATERIAL,
-                        "Material",
-                        slot.clone(),
-                        "Apply the next material slot and UV settings",
-                    ));
-                }
+                let name = self.materials.get(face.material as usize).filter(|asset| !asset.is_empty())
+                    .map_or("Default", |asset| super::super::document::stem_of(asset));
+                lines.push(Line::Menu(MATERIAL, "Material", name.into(), "Choose a project material for this face"));
                 lines.push(Line::Slide(
                     SCALE,
                     format!("UV Size  {:.2} m", self.scale),
@@ -114,6 +112,7 @@ impl ShapeEdit {
                     self.turn / 360.0,
                     "Rotate the texture",
                 ));
+                lines.push(Line::Said(APPLY_UV, "Apply UV".into(), "Apply the texture size and turn to this face"));
             }
             Selection::Edge(_, _) => {
                 lines.push(Line::Buttons(vec![
@@ -207,11 +206,16 @@ impl EngineWorkspaceView {
             view.shape_edit = None;
             return;
         }
+        if !view.scene.is_up_to_date(document) {
+            view.scene.read(document);
+        }
+        let materials = view.scene.id_of(index).and_then(|id| view.scene.world.get::<components3d::BlockMesh3D>(id))
+            .map_or_else(Vec::new, |block| block.materials.clone());
         let of = pipeline::path(document, index);
         if view
             .shape_edit
             .as_ref()
-            .is_some_and(|shape| shape.of == of && shape.file == file)
+            .is_some_and(|shape| shape.of == of && shape.file == file && shape.materials == materials)
         {
             return;
         }
@@ -227,16 +231,26 @@ impl EngineWorkspaceView {
                     .as_ref()
                     .filter(|old| old.of == of)
                     .map_or(0, |old| old.mode);
+                let selection = view.shape_edit.as_ref().filter(|old| old.of == of && old.mesh.vertices == mesh.vertices)
+                    .and_then(|old| match old.selection {
+                        Some(Selection::Face(face)) if old.mesh.faces.get(face).zip(mesh.faces.get(face))
+                            .is_some_and(|(a, b)| a.corners == b.corners) => Some(Selection::Face(face)),
+                        _ => None,
+                    });
+                let (scale, turn) = if let Some(Selection::Face(face)) = selection {
+                    (mesh.faces[face].uv_size.x, mesh.faces[face].uv_turn)
+                } else { (1.0, 0.0) };
                 view.shape_edit = Some(ShapeEdit {
                     of,
                     file,
                     mesh,
+                    materials,
                     visible,
                     mode,
-                    selection: None,
+                    selection,
                     amount: 0.25,
-                    scale: 1.0,
-                    turn: 0.0,
+                    scale,
+                    turn,
                     drag: None,
                     fault: None,
                     tracks: Vec::new(),
@@ -247,6 +261,9 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn press_shape(&mut self, part: Part) {
+        if part == Part::Press(MATERIAL) {
+            return self.offer(Offers::ShapeMaterials);
+        }
         let Some(index) = self.selected() else { return };
         let (Some(root), Some(document), Some(view)) =
             (&self.project, &mut self.document, self.view3d.get_mut())
@@ -282,17 +299,54 @@ impl EngineWorkspaceView {
                 let point = mesh.vertices[polygon.corners[0] as usize] - normal * edit.amount;
                 Operation::Cut(point, normal, polygon.material)
             }
-            (Part::Press(MATERIAL), Selection::Face(face)) => {
-                if mesh.materials.is_empty() {
-                    return;
-                }
-                let slot = (mesh.faces[face].material as usize + 1) % mesh.materials.len();
-                Operation::Material(slot as u8, Vec2::splat(edit.scale), edit.turn)
+            (Part::Press(APPLY_UV), Selection::Face(face)) => {
+                Operation::Material(mesh.faces[face].material, Vec2::splat(edit.scale), edit.turn)
             }
             _ => return,
         };
         let result = block_mesh::apply(&mut mesh, selected, op)
             .and_then(|_| block_mesh::save(root, document, index, &mesh));
+        edit.fault = result.as_ref().err().cloned();
+        self.result(result);
+    }
+
+    pub(super) fn shape_material_offers(&self) -> Vec<(String, String)> {
+        self.dock().files.iter().filter(|file| Category::path(file) == Some(Category::Materials))
+            .map(|file| {
+                let path = self.reference(file);
+                (path.clone(), path)
+            }).collect()
+    }
+
+    pub(super) fn take_shape_material(&mut self, asset: &str) {
+        let Some(index) = self.selected() else { return };
+        let (Some(root), Some(document), Some(view)) = (&self.project, &mut self.document, self.view3d.get_mut()) else { return };
+        let Some(edit) = view.shape_edit.as_mut().filter(|edit| edit.of == pipeline::path(document, index)) else { return };
+        let Some(Selection::Face(face)) = edit.selection else { return };
+        let mut mesh = edit.mesh.clone();
+        let mut materials = edit.materials.clone();
+        materials.resize(mesh.materials.len(), String::new());
+        let result = (|| {
+            let old = usize::from(mesh.faces[face].material);
+            let slot = if let Some(slot) = materials.iter().position(|known| known == asset) {
+                slot
+            } else if materials[old].is_empty() && mesh.faces.iter().filter(|polygon| usize::from(polygon.material) == old).count() == 1 {
+                materials[old] = asset.to_owned();
+                old
+            } else {
+                let slot = materials.len();
+                if u8::try_from(slot).is_err() {
+                    return Err("This block already has 256 material slots.".to_owned());
+                }
+                materials.push(asset.to_owned());
+                mesh.materials.push(format!("Slot {slot}"));
+                slot
+            };
+            let uv = &mesh.faces[face];
+            let operation = Operation::Material(slot as u8, uv.uv_size, uv.uv_turn);
+            block_mesh::apply(&mut mesh, Selection::Face(face), operation)?;
+            block_mesh::paint_face(root, document, index, &mesh, &materials)
+        })();
         edit.fault = result.as_ref().err().cloned();
         self.result(result);
     }
@@ -360,6 +414,9 @@ impl EngineWorkspaceView {
         };
         edit.selection = nearest;
         edit.fault = None;
+        if let Some(Selection::Face(face)) = nearest {
+            (edit.scale, edit.turn) = (edit.mesh.faces[face].uv_size.x, edit.mesh.faces[face].uv_turn);
+        }
         if nearest.is_none() {
             return true;
         }

@@ -73,6 +73,7 @@ pub(in super::super) enum Offers {
     /// The textures for the cracks of something that breaks.
     Interiors,
     Art,
+    ShapeMaterials,
     Kit,
 }
 
@@ -650,6 +651,7 @@ impl EngineWorkspaceView {
             Offers::WayModels => wayside::MODEL_LIST,
             Offers::Interiors => super::breaking::INTERIOR,
             Offers::Art => super::art::ASSET,
+            Offers::ShapeMaterials => super::shape_edit::MATERIAL,
             Offers::Kit => super::kit::PALETTE,
         })))
     }
@@ -663,6 +665,7 @@ impl EngineWorkspaceView {
             return self.offers_of_break();
         }
         if offers == Offers::Art { return self.art_offers(); }
+        if offers == Offers::ShapeMaterials { return self.shape_material_offers(); }
         if offers == Offers::Kit { return self.kit_offers(); }
         let view = self.view3d.borrow();
         let Some(open) = view.as_ref().and_then(|view| view.scattering.as_ref()) else { return vec![] };
@@ -680,7 +683,7 @@ impl EngineWorkspaceView {
                 files.filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
-            Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels | Offers::Interiors | Offers::Art | Offers::Kit => vec![],
+            Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => vec![],
             Offers::Targets => {
                 let Some(document) = &self.document else { return vec![] };
                 let is_along = open.recipe.shape == ScatterShape3D::Along;
@@ -708,6 +711,7 @@ impl EngineWorkspaceView {
             return self.take_offer_of_break(name);
         }
         if offers == Offers::Art { return self.take_art(name); }
+        if offers == Offers::ShapeMaterials { return self.take_shape_material(name); }
         if offers == Offers::Kit { return self.take_kit(name); }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
         match offers {
@@ -731,7 +735,7 @@ impl EngineWorkspaceView {
                 open.recipe.target = name.to_owned();
                 open.around = None;
             }
-            Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels | Offers::Interiors | Offers::Art | Offers::Kit => return,
+            Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => return,
         }
         self.strew_again();
     }

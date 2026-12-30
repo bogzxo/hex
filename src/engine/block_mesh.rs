@@ -156,6 +156,23 @@ pub(super) fn save(
     set_file(document, index, &file)
 }
 
+pub(super) fn paint_face(
+    root: &Path,
+    document: &mut Document,
+    index: usize,
+    mesh: &PolygonMesh,
+    materials: &[String],
+) -> Result<(), String> {
+    let part = super::floor_plan::component(document, index, BLOCK_MESH)
+        .ok_or("This entity has no edited block.")?;
+    let file = store(root, &document.path, mesh)?;
+    let materials = materials.iter().map(|asset| document::quoted(asset)).collect::<Vec<_>>().join(", ");
+    document.write_all(vec![(index, Write::Fields(Some(part), vec![
+        ("mesh".into(), document::quoted(&file)),
+        ("materials".into(), format!("[{materials}]")),
+    ]))], true)
+}
+
 pub(super) fn set_file(document: &mut Document, index: usize, file: &str) -> Result<(), String> {
     let part = super::floor_plan::component(document, index, BLOCK_MESH)
         .ok_or("This entity has no edited block.")?;
@@ -242,4 +259,32 @@ pub(super) fn convert_with(
         }));
     }
     document.write_all(writes, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon::blockout3d::BlockSpec;
+
+    #[test]
+    fn painting_a_face_saves_its_slot_and_shape_as_one_undo_step() {
+        let root = tempfile::tempdir().unwrap();
+        let source = "scene 3d\nentity Block { BlockMesh3D shape { mesh: \"old.block.json\" } }\n";
+        let mut document = Document::parse(root.path().join("Blocks.scene.hor"), source.into()).unwrap();
+        let mut mesh = PolygonMesh::from_triangles(&BlockSpec::default().mesh()).unwrap();
+        let original_other_face = mesh.faces[1].clone();
+        let slot = mesh.materials.len();
+        mesh.materials.push("Paint".into());
+        mesh.material(0, slot as u8, glam::Vec2::splat(0.5), 90.0).unwrap();
+        let mut materials = vec![String::new(); slot];
+        materials.push("materials/paint.material.hor".into());
+
+        paint_face(root.path(), &mut document, 0, &mesh, &materials).unwrap();
+        let written = read(root.path(), &file(&document, 0).unwrap()).unwrap();
+        assert_eq!(written.faces[0].material, slot as u8);
+        assert_eq!(written.faces[1], original_other_face);
+        assert!(document.source.contains("materials/paint.material.hor"));
+        document.undo();
+        assert_eq!(document.source, source);
+    }
 }
