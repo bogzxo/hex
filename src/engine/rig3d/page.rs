@@ -73,6 +73,8 @@ pub(super) struct Look {
     /// Whether this viewport is picking the strands it drew.
     pub pick_strands: bool,
     pub strand: Option<StrandLook>,
+    pub handle: Option<(GuideHandle, Affine3A)>,
+    pub held_pose: Option<Affine3A>,
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +82,15 @@ pub(super) struct StrandLook {
     pub at: horizon::render3d::StrandAt,
     pub position: Vec3,
     pub pose: Affine3A,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GuideHandle {
+    pub guide: u32,
+    pub index: usize,
+    pub strand: horizon::render3d::StrandAt,
+    pub place: Vec3,
+    pub selected: bool,
 }
 
 pub(super) trait PageModel {
@@ -208,6 +219,8 @@ pub(super) trait PageModel {
     }
     /// The part of the model this page frames, in the model's space.
     fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
+    fn guide_handles(&self) -> Vec<GuideHandle> { vec![] }
+    fn held_strand(&self) -> Option<horizon::render3d::StrandAt> { None }
     /// Scalp points of the selected hair region, with their strands for the preview pose.
     fn region_roots(&self) -> Vec<(horizon::render3d::StrandAt, Vec3)> { vec![] }
     /// What is drawn over the viewport.

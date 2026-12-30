@@ -257,6 +257,7 @@ Select a figure and choose **Edit Character > Hair**. The page opens the groom n
 - Press **1**, **2** or **3** for **Comb**, **Cut** or **Grow**. Select **Smooth** in Tools. Drag across the hair to make a stroke. Hold **Shift** to smooth with the current tool.
 - Adjust Radius with **[** and **]**, or use the Radius, Strength and Falloff controls. **Mirror** shows the brush on both sides of the head and applies it to both.
 - Select a region in the right panel to adjust its length and density. **Alt+click** a strand to select its region, or **Alt+drag** vertically to change the region?s length.
+- Select **Handles** or press **H** to choose a guide. Drag one of its points to move it while the guide keeps its segment lengths.
 - Use **Undo** to take back a stroke, or choose a step in **History** to jump there. Select **Compare** or hold **C** to see the saved groom. **Save** writes the changes to its file.
 
 ## Material Editor

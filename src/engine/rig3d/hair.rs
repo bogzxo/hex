@@ -32,7 +32,7 @@ use super::super::file_editor::{ProjectSave, ProjectTask, save_confirmed_project
 use super::super::prefabs::parse_tint;
 use super::Wearer;
 use super::desk::is_plain;
-use super::page::{Look, PageModel, Side};
+use super::page::{GuideHandle, Look, PageModel, Side};
 
 const TOOL: &str = "tool";
 const HISTORY: &str = "history";
@@ -74,6 +74,12 @@ struct Over {
     place: Vec3,
     ahead: Vec3,
     pose: Affine3A,
+}
+
+struct HandleDrag {
+    chosen: GuideHandle,
+    pose: Affine3A,
+    offset: Vec3,
 }
 
 struct RegionDrag {
@@ -146,6 +152,10 @@ pub(super) struct HairPage {
     held: Option<Held>,
     region: Option<HairRegion>,
     region_drag: Option<RegionDrag>,
+    uses_handles: bool,
+    handle_strand: Option<u32>,
+    handle_index: Option<usize>,
+    handle_drag: Option<HandleDrag>,
     /// Where the pointer is on the hair, and the way the camera looks there.
     over: Option<Over>,
     /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
@@ -202,6 +212,9 @@ impl HairPage {
         (self.open, self.held, self.over, self.other, self.wrong) = (None, None, None, None, None);
         self.read_notice = None;
         self.region_drag = None;
+        self.handle_drag = None;
+        self.handle_strand = None;
+        self.handle_index = None;
         self.check_again = false;
         self.checking = None;
         self.shows_saved = false;
@@ -235,7 +248,7 @@ impl HairPage {
             Block::Row(PageRow::new(id, name, holds).changed(now != usual))
         };
         let mirror = PageRow::new(MIRROR, "Mirror", Holds::Switch(self.brush.is_mirrored)).tipped("The other side of the head gets the same strokes");
-        let brush = TOOLS.iter().find(|(tool, ..)| *tool == self.tool).map_or("Brush", |(_, name, ..)| *name);
+        let brush = if self.uses_handles { "Handles" } else { self.tool.name() };
         let mut blocks = vec![
             Block::section(brush),
             row(RADIUS, "Radius", self.brush.radius, usual.radius, RADII, 0.005, Unit::CENTIMETRES),
@@ -298,8 +311,40 @@ impl HairPage {
     }
 
     fn choose_tool(&mut self, index: usize) -> bool {
-        let Some((tool, ..)) = TOOLS.get(index).filter(|_| self.open.is_some()) else { return false };
-        (self.tool, self.said) = (*tool, None);
+        if self.open.is_none() || index > TOOLS.len() {
+            return false;
+        }
+        self.uses_handles = index == TOOLS.len();
+        if let Some((tool, ..)) = TOOLS.get(index) {
+            self.tool = *tool;
+        }
+        self.said = None;
+        self.revision += 1;
+        true
+    }
+
+    fn handle_options(&self, strand: u32) -> Vec<GuideHandle> {
+        let Some((guide, handles)) = self.open.as_ref().and_then(|open| open.edit.strand_handles(strand)) else { return vec![] };
+        handles.map(|(index, strand, place)| GuideHandle { guide, index, strand, place, selected: self.handle_index == Some(index) }).collect()
+    }
+
+    fn grab_handle(&mut self, look: &Look) -> bool {
+        let handle = look.handle.or_else(|| {
+            let hit = look.strand?;
+            let chosen = self.handle_options(hit.at.number).into_iter().min_by(|a, b| {
+                (a.strand.along - hit.at.along).abs().total_cmp(&(b.strand.along - hit.at.along).abs())
+            })?;
+            Some((chosen, hit.pose))
+        });
+        let Some((chosen, pose)) = handle else { return false };
+        let anchor = pose.transform_point3(chosen.place);
+        let Some(at) = plane_meets(look.ray, anchor, look.ahead) else { return false };
+        let offset = pose.inverse().transform_point3(at) - chosen.place;
+        self.handle_strand = Some(chosen.strand.number);
+        self.handle_index = Some(chosen.index);
+        self.handle_drag = Some(HandleDrag { chosen, pose, offset });
+        self.over = None;
+        self.said = None;
         self.revision += 1;
         true
     }
@@ -491,7 +536,7 @@ impl HairPage {
         let Some(look) = &self.wanted else { return };
         let file = look.groom.as_str();
         let changes_file = !file.is_empty() && file != self.file;
-        if changes_file && (self.held.is_some() || self.region_drag.is_some() || self.has_changes() || self.aside.as_ref().is_some_and(|aside| aside.edit.is_changed())) {
+        if changes_file && (self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some() || self.has_changes() || self.aside.as_ref().is_some_and(|aside| aside.edit.is_changed())) {
             return;
         }
         if changes_file {
@@ -540,14 +585,21 @@ impl PageModel for HairPage {
         match side {
             Side::Left => {
                 parts.head("tools", "Tools", vec![]);
-                let lines: Vec<_> = TOOLS.iter().enumerate().map(|(index, (_, name, _, icon))| ListLine {
+                let mut lines: Vec<_> = TOOLS.iter().enumerate().map(|(index, (_, name, _, icon))| ListLine {
                     sign: Some(LineSign::Icon(*icon, Ink::Tone(Tone::Neutral))),
                     name: (*name).to_owned(),
                     says: (index < 3).then(|| ((index + 1).to_string(), Tone::Neutral)).into_iter().collect(),
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
                 }).collect();
-                let selected = TOOLS.iter().position(|(tool, ..)| *tool == self.tool);
+                lines.push(ListLine {
+                    sign: Some(LineSign::Icon(Icon::PATH, Ink::Tone(Tone::Neutral))),
+                    name: "Handles".into(),
+                    says: vec![("H".into(), Tone::Neutral)],
+                    is_quiet: self.open.is_none(),
+                    ..ListLine::default()
+                });
+                let selected = if self.uses_handles { Some(TOOLS.len()) } else { TOOLS.iter().position(|(tool, ..)| *tool == self.tool) };
                 parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected));
                 if let Some(open) = &self.open {
                     parts.head(HISTORY, "History", vec![]);
@@ -578,6 +630,9 @@ impl PageModel for HairPage {
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
         if list != TOOL { return None; }
+        if line == TOOLS.len() {
+            return Some("Drag a point on a guide. The segment lengths stay fixed.".into());
+        }
         TOOLS.get(line).map(|(_, _, tip, _)| (*tip).to_owned())
     }
 
@@ -674,6 +729,9 @@ impl PageModel for HairPage {
     fn status(&self) -> (String, bool) {
         if let Some(said) = &self.said {
             return said.clone();
+        }
+        if self.uses_handles && self.open.is_some() {
+            return ("Click the hair to choose a guide. Drag a handle to move it.".into(), false);
         }
         let says = match (&self.wrong, &self.open, self.tool) {
             (Some(_), ..) => return (String::new(), false),
@@ -798,7 +856,7 @@ impl PageModel for HairPage {
     }
 
     fn hover(&mut self, look: Option<&Look>) {
-        self.see(look.filter(|_| !self.shows_saved));
+        self.see(look.filter(|_| !self.shows_saved && !self.uses_handles));
     }
 
     fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
@@ -813,6 +871,9 @@ impl PageModel for HairPage {
             self.over = None;
             self.region_drag = Some(RegionDrag { region, plane: hit.position, ahead: look.ahead, last: hit.position.y });
             return true;
+        }
+        if self.uses_handles {
+            return self.grab_handle(look);
         }
         self.see(Some(look));
         let Some(Over { place: last, ahead, pose }) = self.over else { return false };
@@ -830,6 +891,16 @@ impl PageModel for HairPage {
     }
 
     fn drag(&mut self, look: &Look) {
+        if let Some(drag) = &self.handle_drag {
+            let pose = look.held_pose.unwrap_or(drag.pose);
+            if let Some(open) = &mut self.open
+                && let Some(world) = plane_meets(look.ray, pose.transform_point3(drag.chosen.place), look.ahead)
+            {
+                let target = pose.inverse().transform_point3(world) - drag.offset;
+                self.revision += u64::from(open.edit.move_handle(&self.brush, drag.chosen.guide, drag.chosen.index, target));
+            }
+            return;
+        }
         if let Some(drag) = &mut self.region_drag {
             if let Some(open) = &mut self.open
                 && let Some(point) = plane_meets(look.ray, drag.plane, drag.ahead)
@@ -860,7 +931,7 @@ impl PageModel for HairPage {
 
     /// The stroke is one step of Undo.
     fn let_go(&mut self, keeps: bool) {
-        let was_held = self.held.take().is_some() | self.region_drag.take().is_some();
+        let was_held = self.held.take().is_some() | self.region_drag.take().is_some() | self.handle_drag.take().is_some();
         let Some(open) = self.open.as_mut().filter(|_| was_held) else { return };
         if keeps {
             open.edit.end_stroke();
@@ -876,6 +947,9 @@ impl PageModel for HairPage {
 
     fn key(&mut self, key: Key, held: Modifiers) -> bool {
         if is_plain(held) {
+            if key == Key::H {
+                return self.choose_tool(TOOLS.len());
+            }
             let keys = [Key::Number1, Key::Number2, Key::Number3];
             if let Some(index) = keys.iter().position(|&tool| tool == key) {
                 return self.choose_tool(index);
@@ -895,6 +969,15 @@ impl PageModel for HairPage {
         let groom = self.open.as_ref()?.edit.groom();
         let padding = Vec3::splat(0.04);
         Some((groom.low - padding, groom.high + padding))
+    }
+
+    fn guide_handles(&self) -> Vec<GuideHandle> {
+        self.handle_strand.filter(|_| self.uses_handles && !self.shows_saved)
+            .map_or_else(Vec::new, |strand| self.handle_options(strand))
+    }
+
+    fn held_strand(&self) -> Option<StrandAt> {
+        self.handle_drag.as_ref().map(|drag| drag.chosen.strand)
     }
 
     fn region_roots(&self) -> Vec<(StrandAt, Vec3)> {
@@ -970,6 +1053,8 @@ mod tests {
             model: Affine3A::from_translation(Vec3::X * 3.0),
             pick_strands: false,
             strand: None,
+            handle: None,
+            held_pose: None,
         }
     }
 
@@ -1022,12 +1107,45 @@ mod tests {
         let look = Look {
             ray, ahead: ray.1, model: Affine3A::IDENTITY, pick_strands: true,
             strand: Some(StrandLook { at: StrandAt { number, along }, position, pose: bones[head] }),
+            handle: None,
+            held_pose: None,
         };
         assert!(page.grab(&look, Modifiers::default()));
         let got = page.held.as_ref().unwrap().last;
         let ring = page.over.unwrap().pose.transform_point3(got);
         assert_eq!(got, guide.place);
         assert!(ring.distance(position) < 1.0e-6);
+    }
+
+    #[test]
+    fn dragging_a_posed_handle_moves_its_guide_and_undoes_as_one_step() {
+        let (_, mut page, ..) = page("handle");
+        let original = page.style().unwrap().places.clone();
+        assert!(page.key(Key::H, Modifiers::default()));
+        let handle = page.handle_options(0)[4];
+        let pose = Affine3A::from_translation(Vec3::new(0.2, 0.06, 0.0));
+        let position = pose.transform_point3(handle.place);
+        let mut look = Look {
+            ray: (position + Vec3::Z, Vec3::NEG_Z),
+            ahead: Vec3::NEG_Z,
+            model: Affine3A::IDENTITY,
+            pick_strands: true,
+            strand: None,
+            handle: Some((handle, pose)),
+            held_pose: Some(pose),
+        };
+        assert!(page.grab(&look, Modifiers::default()));
+        assert!(page.guide_handles().iter().any(|point| point.index == handle.index && point.selected));
+        let next = Affine3A::from_translation(Vec3::new(0.26, 0.06, 0.0));
+        look.held_pose = Some(next);
+        look.ray.0 = next.transform_point3(handle.place) + Vec3::Z + Vec3::X * 0.014;
+        page.drag(&look);
+        page.let_go(true);
+        assert_eq!(page.steps(), [true, false]);
+        assert_ne!(page.style().unwrap().places, original);
+        page.history(false);
+        assert_eq!(page.style().unwrap().places, original);
+        assert!(!page.is_changed());
     }
 
     #[test]
@@ -1057,6 +1175,8 @@ mod tests {
             model: Affine3A::IDENTITY,
             pick_strands: true,
             strand: Some(StrandLook { at: StrandAt { number: 0, along: 0.4 }, position, pose: Affine3A::IDENTITY }),
+            handle: None,
+            held_pose: None,
         };
         assert!(page.grab(&look, Modifiers { alt: true, ..Modifiers::default() }));
         assert_eq!(page.region, Some(region));

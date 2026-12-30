@@ -31,7 +31,7 @@ use super::desk::{BarNow, Desk, Facing, MotionNow, RigTools, Room, ViewNow, Want
 use super::hair::HairPage;
 use super::motion::{Light, Motion};
 use super::outfit::Outfit;
-use super::page::{Look, Page, PageModel, Paged, StrandLook};
+use super::page::{GuideHandle, Look, Page, PageModel, Paged, StrandLook};
 use super::panel::{Layout, Needs, layout, paint_lines};
 use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage, Swap, Wearer};
@@ -244,12 +244,27 @@ impl RigTab {
     }
 
     fn look(&self, at: Vec2, view: Rect) -> Look {
+        let (handle, held_pose) = if let Some(paged) = self.seen_page() {
+            let page = paged.page.borrow();
+            let sight = self.stage.sight(view);
+            let held = page.held_strand().and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand));
+            let point = self.posed_handles(&*page).filter_map(|(handle, pose)| {
+                let place = sight.on_screen(pose.transform_point3(handle.place))?;
+                let gap = place.distance_squared(at);
+                (gap <= 100.0).then_some((gap, (handle, pose)))
+            }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, hit)| hit);
+            (point, held)
+        } else {
+            (None, None)
+        };
         Look {
             ray: self.stage.ray(at, view),
             ahead: self.stage.camera.ahead(),
             model: self.place(),
             pick_strands: self.page == Page::Hair,
             strand: None,
+            handle,
+            held_pose,
         }
     }
 
@@ -348,6 +363,12 @@ impl RigTab {
             _ => return false,
         }
         true
+    }
+
+    fn posed_handles(&self, page: &dyn PageModel) -> impl Iterator<Item = (GuideHandle, Affine3A)> + '_ {
+        page.guide_handles().into_iter().filter_map(move |handle| {
+            self.stage.extractor.strand_pose_of(self.figure, handle.strand).map(|pose| (handle, pose))
+        })
     }
 
     fn hair_region(&self, page: &dyn PageModel, theme: &horizon_ui::Theme, view: Rect) -> Option<Shape> {
@@ -1309,7 +1330,11 @@ impl FileEditor for RigTab {
             let page = paged.page.borrow();
             let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {
-                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter()
+                let handles = self.posed_handles(&*page).map(|(handle, pose)| {
+                    let at = pose.transform_point3(handle.place);
+                    Shape::new(Form::Dot { at, size: if handle.selected { 9.0 } else { 5.0 } }).filled(ctx.theme.accent)
+                });
+                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter().chain(handles)
                     .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();
