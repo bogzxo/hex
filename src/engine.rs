@@ -20,6 +20,8 @@ mod document;
 mod environment3d;
 mod file_editor;
 mod blockout;
+mod block_mesh;
+mod building_art;
 pub(crate) mod breaking;
 pub(crate) mod character;
 mod gizmos;
@@ -65,6 +67,7 @@ mod presets3d;
 mod project_names;
 pub(crate) mod publish;
 mod path3d;
+mod floor_plan;
 mod ways;
 mod rig3d;
 pub(crate) mod runtime;
@@ -917,7 +920,7 @@ impl EngineWorkspaceView {
         }
         // The files of a project wait behind another one. Without any, only what isn't saved stays.
         if self.root.is_none() {
-            self.finish_saves();
+            let _ = self.finish_saves();
             self.open_documents.retain(|_, document| document.dirty());
             self.editors.close_saved();
         }
@@ -1084,7 +1087,7 @@ impl EngineWorkspaceView {
     /// unsaved changes. Gives the latter, whose files are left as they are.
     pub(crate) fn take_names(&mut self, names: &moved::Names) -> Vec<PathBuf> {
         let Some(root) = self.root.clone() else { return Vec::new() };
-        self.finish_saves();
+        let _ = self.finish_saves();
         let others = std::mem::take(&mut self.open_documents);
         self.open_documents = others.into_iter().map(|(path, document)| (names.of(&root, &path).unwrap_or(path), document)).collect();
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
@@ -1721,10 +1724,11 @@ impl EngineWorkspaceView {
         } else {
             self.document.as_ref()
         };
+        let pending = self.shape_saving_path();
         current
             .into_iter()
             .chain(self.open_documents.values())
-            .filter(|document| document.dirty())
+            .filter(|document| document.dirty() || pending.as_ref() == Some(&document.path))
             .map(|document| &document.path)
             .chain(&self.editors.unsaved())
             .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
@@ -2031,7 +2035,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
-            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::PathModels | viewport3d::Offers::AddPathModel | viewport3d::Offers::Interiors, file) => Some(self.project.as_deref()?.join(file)),
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::PathModels | viewport3d::Offers::AddPathModel | viewport3d::Offers::Interiors | viewport3d::Offers::Art | viewport3d::Offers::Kit, file) => Some(self.project.as_deref()?.join(file)),
             Hit::Replace(file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
@@ -2650,6 +2654,7 @@ impl EngineWorkspaceView {
         self.paint_refused(ctx, layout.view, hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
+        self.inspector.rooms.replace(self.rooms_for_inspector());
         if self.shows_environment() {
             self.paint_environment(ctx, layout.inspect, hits);
         } else {

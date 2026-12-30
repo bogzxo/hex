@@ -74,9 +74,11 @@ pub(super) fn paint(
     lines: &[Line],
     stands: &mut Stands,
     pointer: Option<Vec2>,
+    busy: bool,
     picture: &dyn Fn(&mut Paint<'_>, Rect, &Path),
     hits: &mut Vec<Region>,
 ) -> Tracks {
+    let pointer = pointer.filter(|_| !busy);
     let inside = WIDE - EDGE * 2.0;
     let lines = if stands.is_folded { &lines[..lines.len().min(1)] } else { lines };
     let font = ctx.font;
@@ -106,8 +108,14 @@ pub(super) fn paint(
     for (line, high) in lines.iter().zip(highs) {
         let row = Rect::new(panel.x + EDGE, y, inside, high);
         y += high;
-        let over = |area: Rect| State::over(pointer.is_some_and(|point| area.contains(point)));
-        let mut hit = |area: Rect, part: Part, says: &str| hits.push(Region::new(area, Hit::View3D(Chip::Tool(part)), says.to_owned()));
+        let over = |area: Rect| {
+            if busy { State::Off } else { State::over(pointer.is_some_and(|point| area.contains(point))) }
+        };
+        let mut hit = |area: Rect, part: Part, says: &str| {
+            if !busy || matches!(part, Part::Grip | Part::Fold) {
+                hits.push(Region::new(area, Hit::View3D(Chip::Tool(part)), says.to_owned()));
+            }
+        };
         match line {
             Line::Title(name) => {
                 let head = Rect::new(panel.x, row.y, panel.width, high);
@@ -221,7 +229,7 @@ pub(super) fn paint(
             }
         }
     }
-    tracks
+    if busy { Tracks::new() } else { tracks }
 }
 
 /// Draws a field and its selected value.

@@ -233,7 +233,8 @@ impl Measurer {
         let world = self.world();
         let mut ways = Vec::new();
         self.view.scene.each(&mut |seen| {
-            if !world.hierarchy_enabled(seen.id) || !seen.kinds().any(|kind| kind == "Path3D") {
+            if !world.hierarchy_enabled(seen.id) || !seen.kinds().any(|kind| kind == "Path3D")
+                || world.get::<horizon::components3d::FloorPlan3D>(seen.id).is_some() {
                 return;
             }
             let Some(line) = Path3D::line(world, seen.id) else { return };

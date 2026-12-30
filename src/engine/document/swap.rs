@@ -4,14 +4,39 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::{Block, Document, Parts, base_label, block_text, joined, quoted};
+use glam::Vec3;
+use serde::Deserialize;
+
+use super::{Block, Document, Parts, base_label, block_text, entity_head, field_value, joined, quoted, triple};
 use crate::engine::{prefabs, schema3d};
 
 /// What takes the place of an entity, by its path in the project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::engine) enum With<'a> {
     Prefab(&'a str),
     Model(&'a str),
+    Art(Art<'a>),
+    RestoreBlocks,
+}
+
+pub(in crate::engine) type Bounds = [Vec3; 2];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::engine) enum Fit {
+    #[default]
+    None,
+    Uniform,
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) struct Art<'a> {
+    pub file: &'a str,
+    pub prefab: bool,
+    pub fit: Fit,
+    pub bounds: Option<Bounds>,
+    pub targets: &'a [Option<Bounds>],
 }
 
 /// What came of it.
@@ -26,7 +51,15 @@ pub(in crate::engine) struct Swapped {
 const MESH: &str = "Mesh3D";
 
 /// What belongs to a model and not to the entity that has it. The pieces of something that breaks are those of its model.
-const OF_A_MODEL: [&str; 3] = ["PrototypeBlock3D", "Material3D", "Breakable3D"];
+const OF_A_MODEL: &[&str] = &[
+    "PrototypeBlock3D",
+    "BlockMesh3D",
+    "FloorPlan3D",
+    "Material3D",
+    "Breakable3D",
+];
+const BLOCKS: &[&str] = &["BlockMesh3D", "FloorPlan3D", "PrototypeBlock3D"];
+const ART_CHILD: &str = "Art for ";
 
 impl Parts {
     /// The kind of the component that `key` of a copy says something of, as in `light.range` or `Arm.light.range`. Of a child
@@ -59,10 +92,14 @@ impl Document {
         if chosen.is_empty() {
             return Err("Can't replace, nothing is selected".into());
         }
+        if matches!(with, With::Art(_) | With::RestoreBlocks) {
+            return self.swap_blocks_with_art(chosen, with);
+        }
         let new = match with {
             With::Prefab(prefab) => self.parts_of(prefab, true)?,
             With::Model(_) if !self.solid => return Err("Can't use a model in a 2D scene".into()),
             With::Model(_) => Parts::default(),
+            With::Art(_) | With::RestoreBlocks => unreachable!(),
         };
         let paths = chosen.iter().map(|id| self.only_path(*id)).collect::<Result<Vec<_>, _>>()?;
         // What stands in another one of them first, as that one can lose it. Those of the same depth don't touch each other.
@@ -95,6 +132,129 @@ impl Document {
         Ok(Swapped { entities: paths.iter().filter_map(|path| self.at_path(path)).collect(), lost })
     }
 
+    fn swap_blocks_with_art(&mut self, chosen: &[usize], with: With<'_>) -> Result<Swapped, String> {
+        let paths = chosen
+            .iter()
+            .map(|id| self.only_path(*id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !self.solid {
+            return Err("Replace with Art is available for 3D blocks.".into());
+        }
+        if let With::Art(art) = with {
+            if art.fit != Fit::None
+                && (art.bounds.is_none()
+                    || art.targets.len() != paths.len()
+                    || art.targets.iter().any(Option::is_none))
+            {
+                return Err("The art and each block need bounds to fit by size.".into());
+            }
+            if art.prefab {
+                self.parts_of(art.file, true)?;
+            }
+        }
+        self.as_one_edit(|document| {
+            for (index, path) in paths.iter().enumerate() {
+                let id = document
+                    .at_path(path)
+                    .ok_or("Entity to replace not found")?;
+                match with {
+                    With::Art(art) => {
+                        document.put_art(id, art, art.targets.get(index).copied().flatten())?
+                    }
+                    With::RestoreBlocks => document.restore_block(id)?,
+                    _ => unreachable!(),
+                }
+            }
+            Ok(())
+        })?;
+        Ok(Swapped {
+            entities: paths.iter().filter_map(|path| self.at_path(path)).collect(),
+            lost: vec![],
+        })
+    }
+
+    fn put_art(&mut self, id: usize, art: Art<'_>, target: Option<Bounds>) -> Result<(), String> {
+        if self.is_part_of_a_copy(id) {
+            return Err("Replace the block in the prefab that owns it.".into());
+        }
+        let node = self.entities.get(id).ok_or("The block was removed.")?;
+        let block = BLOCKS
+            .iter()
+            .find_map(|kind| {
+                node.components.iter().position(|part| {
+                    part.kind == *kind
+                        && field_value(&part.fields, &self.source, &["enabled"]) != Some("false")
+                })
+            })
+            .ok_or("Select a block that can be replaced with art.")?;
+        let name = format!("{ART_CHILD}{}", node.components[block].name);
+        if self
+            .children_of(id)
+            .any(|child| self.entities[child].name == name)
+        {
+            return Err("This block already has a replacement child with that name.".into());
+        }
+        let pose = match target.zip(art.bounds) {
+            Some((target, bounds)) => placement(target, bounds, art.fit)?,
+            None => super::Place3::default(),
+        };
+        self.preview_field(id, Some(block), "enabled", "false".into())?;
+        let mut fields = vec![
+            format!("position: {}", triple(pose.position)),
+            format!("scale: {}", triple(pose.scale)),
+        ];
+        let reference = art.prefab.then_some(art.file);
+        if reference.is_none() {
+            fields.push(block_text(
+                "Mesh3D mesh",
+                &[format!("asset: {}", quoted(art.file))],
+            ));
+        }
+        let child = block_text(&entity_head(&name, reference), &fields);
+        self.patch(self.insertion(Some(id), &child), false)
+    }
+
+    fn restore_block(&mut self, id: usize) -> Result<(), String> {
+        let (block, art) = self
+            .art_replacement(id)
+            .ok_or("The block has no replacement to restore.")?;
+        let gone = self.removals(
+            &self.entities[id].block,
+            vec![self.entities[art].range.clone()],
+        );
+        let mut edits = joined(gone)
+            .into_iter()
+            .map(|range| (range, String::new()))
+            .collect::<Vec<_>>();
+        edits.extend(self.field_edits(
+            self.fields_of(id, Some(block)),
+            [("enabled", "true".into())],
+        ));
+        self.patch(edits, false)
+    }
+
+    pub fn art_replacement(&self, id: usize) -> Option<(usize, usize)> {
+        let node = self.entities.get(id)?;
+        node.components
+            .iter()
+            .enumerate()
+            .find_map(|(index, part)| {
+                if !BLOCKS.contains(&part.kind.as_str())
+                    || field_value(&part.fields, &self.source, &["enabled"]) != Some("false")
+                {
+                    return None;
+                }
+                let name = format!("{ART_CHILD}{}", part.name);
+                self.children_of(id)
+                    .find(|&child| {
+                        let entity = &self.entities[child];
+                        entity.name == name
+                            && (entity.base.is_some() || entity.component(MESH).is_some())
+                    })
+                    .map(|child| (index, child))
+            })
+    }
+
     /// What a prefab gives. As a `new` one it must fit this document and can't lead back to it.
     fn parts_of(&self, prefab: &str, new: bool) -> Result<Parts, String> {
         let root = self.root.clone().or_else(|| prefabs::base_dir(None, &self.path)).ok_or("Can't use a prefab outside a project")?;
@@ -124,6 +284,7 @@ impl Document {
         let label = match with {
             With::Prefab(prefab) => format!(": {} ", base_label(prefab)),
             With::Model(_) => " ".to_owned(),
+            With::Art(_) | With::RestoreBlocks => unreachable!(),
         };
         let mut swap = Swap { edits: vec![(node.name_range.end..node.block.start - 1, label)], lost: vec![] };
         let mut gone = Vec::new();
@@ -135,6 +296,7 @@ impl Document {
                 With::Prefab(_) if node.base.is_some() && !is_change => !new.gives(&component.name) || new.has(component),
                 With::Prefab(_) => node.base.is_some() && new.has(component),
                 With::Model(_) => !is_change && !OF_A_MODEL.contains(&&*component.kind),
+                With::Art(_) | With::RestoreBlocks => unreachable!(),
             };
             if !stays {
                 gone.push(component.range.clone());
@@ -220,6 +382,48 @@ impl Document {
             }
         }
     }
+}
+
+fn placement([low, high]: Bounds, [from, to]: Bounds, fit: Fit) -> Result<super::Place3, String> {
+    let size = high - low;
+    let art = to - from;
+    if !size.is_finite() || !art.is_finite() || size.min_element() < 0.0 || art.min_element() < 0.0
+    {
+        return Err("The art or block bounds are invalid.".into());
+    }
+    let ratio = |before: f32, after: f32| {
+        if before > 0.0001 && after > 0.0001 {
+            after / before
+        } else {
+            1.0
+        }
+    };
+    let size_ratio = Vec3::new(
+        ratio(art.x, size.x),
+        ratio(art.y, size.y),
+        ratio(art.z, size.z),
+    );
+    let scale =
+        match fit {
+            Fit::None => Vec3::ONE,
+            Fit::Uniform => {
+                let mut ratios = art.to_array().into_iter().zip(size.to_array()).filter_map(
+                    |(before, after)| (before > 0.0001 && after > 0.0001).then_some(after / before),
+                );
+                Vec3::splat(
+                    ratios
+                        .next()
+                        .map_or(1.0, |first| ratios.fold(first, f32::min)),
+                )
+            }
+            Fit::Stretch => size_ratio,
+        };
+    let corner = |low: Vec3, high: Vec3| ((low + high) * 0.5).with_y(low.y);
+    Ok(super::Place3 {
+        position: corner(low, high) - corner(from, to) * scale,
+        scale,
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -332,5 +536,59 @@ mod tests {
             assert!(why.contains("contains this prefab"), "{why}");
         }
         assert_eq!(lamp.source, LAMP);
+    }
+
+    #[test]
+    fn art_fits_the_block_and_restore_is_a_single_step() {
+        let project = Project::new("art");
+        let mut scene = project.scene(BLOCK);
+        let before = scene.source.clone();
+        let targets = [Some([Vec3::splat(-1.0), Vec3::ONE])];
+        let art = Art {
+            file: "models/chest.glb",
+            prefab: false,
+            fit: Fit::Stretch,
+            bounds: Some([Vec3::ZERO, Vec3::new(1.0, 4.0, 2.0)]),
+            targets: &targets,
+        };
+        scene.swap_all(&[0], With::Art(art)).unwrap();
+        assert!(scene.art_replacement(0).is_some());
+        assert!(scene.source.contains("scale: (2, 0.5, 1)"));
+        assert!(scene.source.contains("enabled: false"));
+        let placed = scene.source.clone();
+        scene.swap_all(&[0], With::RestoreBlocks).unwrap();
+        assert!(scene.art_replacement(0).is_none());
+        assert!(scene.source.contains("Opens opens"));
+        scene.undo();
+        assert_eq!(scene.source, placed);
+        scene.undo();
+        assert_eq!(scene.source, before);
+    }
+
+
+    #[test]
+    fn fitting_a_prefab_to_two_blocks_and_reopening_preserves_restore() {
+        let project = Project::new("restore-art");
+        let source = "entity First { PrototypeBlock3D block { size: (2, 2, 2) } }\nentity Second { PrototypeBlock3D block { size: (3, 3, 3) } }\n";
+        let mut scene = project.scene(source);
+        let targets = [Some([Vec3::splat(-1.0), Vec3::ONE]), Some([Vec3::splat(-1.5), Vec3::splat(1.5)])];
+        let art = Art {
+            file: "prefabs/torch.prefab.hor",
+            prefab: true,
+            fit: Fit::Uniform,
+            bounds: Some([Vec3::splat(-0.5), Vec3::splat(0.5)]),
+            targets: &targets,
+        };
+        let swapped = scene.swap_all(&[0, 1], With::Art(art)).unwrap();
+        assert_eq!(swapped.entities.len(), 2);
+        assert!(scene.source.contains("scale: (2, 2, 2)"));
+        assert!(scene.source.contains("scale: (3, 3, 3)"));
+        let mut reopened = Document::parse(scene.path.clone(), scene.source.clone()).unwrap();
+        let original = reopened.source.clone();
+        reopened.swap_all(&swapped.entities, With::RestoreBlocks).unwrap();
+        assert_eq!(reopened.source.matches("enabled: true").count(), 2);
+        assert!(!reopened.source.contains("Art for"));
+        reopened.undo();
+        assert_eq!(reopened.source, original);
     }
 }

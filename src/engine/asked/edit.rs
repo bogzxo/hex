@@ -11,15 +11,16 @@ use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::super::document::{COMPONENTS, Place3, SEVERAL, Swapped, With, Write, block_text, entries_of, instance_name, quoted};
+use super::super::document::{COMPONENTS, Place3, SEVERAL, Write, block_text, entries_of, instance_name, quoted};
 use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
 use super::values::{Takes, blocks, flat};
-use super::{Category, Scene, last_word, near, stays_inside};
+use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
+mod building;
 mod scatter;
 
 const BLOCK: &str = "PrototypeBlock3D";
@@ -45,7 +46,10 @@ pub(crate) enum Do {
     Scatter,
     Break,
     Drop,
+    FloorPlan,
+    Block,
     Replace,
+    Kit,
 }
 
 /// One change, as a call has it.
@@ -87,6 +91,7 @@ pub(crate) struct Step {
     /// What happens to a copy of something that breaks, and which files are written of it.
     pub simulate: Option<breaking::Simulate>,
     pub bake: Option<breaking::Bakes>,
+    pub fit: Option<super::super::document::Fit>,
 }
 
 /// What something is to stand on.
@@ -178,7 +183,7 @@ impl Scene {
             match result {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::Replace) {
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::FloorPlan | Do::Replace) {
                         edited.placed.extend(stands.iter().cloned());
                     }
                     if step.what == Do::Drop {
@@ -192,8 +197,16 @@ impl Scene {
                 }
                 Err(why) => {
                     self.document = before;
+                    self.shapes.clear();
                     return Err(format!("Step {} of {} failed, so nothing was changed. {}", number + 1, steps.len(), sentence(&why)));
                 }
+            }
+        }
+        let shapes = std::mem::take(&mut self.shapes);
+        for (reference, (file, _)) in shapes {
+            if self.document.source.contains(&quoted(&reference)) && let Err(error) = file.write() {
+                self.document = before;
+                return Err(format!("The edited shape could not be saved. {error}"));
             }
         }
         Ok(edited)
@@ -359,6 +372,27 @@ impl Scene {
                 // Named twice, it is put on the ground first.
                 (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
+            Do::FloorPlan => {
+                let path = self.house(step)?;
+                (format!("built {path} from a floor plan"), vec![path])
+            }
+            Do::Block => {
+                let id = one(self)?;
+                (self.polygon(id, step)?, vec![])
+            }
+            Do::Replace => {
+                let targets = all(self)?;
+                let (paths, lost) = self.replace(&targets, step)?;
+                let mut done = format!("replaced {}", paths.join(", "));
+                if !lost.is_empty() {
+                    done.push_str(&format!(". Could not keep {}", lost.join(", ")));
+                }
+                (done, paths)
+            }
+            Do::Kit => {
+                let count = self.kit(step)?;
+                (format!("placed {count} kit pieces"), vec![])
+            }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
             Do::Drop => {
                 if !self.is_3d() {
@@ -366,36 +400,6 @@ impl Scene {
                 }
                 let paths: Vec<_> = all(self)?.into_iter().map(|id| self.path_of(id)).collect();
                 (format!("drop: {}", paths.join(", ")), paths)
-            }
-            Do::Replace => {
-                let targets = all(self)?;
-                let Swapped { entities, lost } = match (step.prefab.as_deref(), step.fields.get("model")) {
-                    (Some(prefab), None) => {
-                        let file = self.prefab(prefab)?;
-                        self.document.swap_all(&targets, With::Prefab(&file))?
-                    }
-                    (None, Some(Value::String(model))) => {
-                        let name = model.trim().replace('\\', "/");
-                        if !stays_inside(&name) {
-                            return Err("Give a model of this project.".into());
-                        }
-                        let file = self.thing(&name)?;
-                        let path = Path::new(file.split_once('#').map_or(file.as_str(), |(model, _)| model));
-                        if Category::path(path) != Some(Category::Models)
-                            || !horizon_agent::place::real(&self.root.join(path)).is_some_and(|path| path.starts_with(&self.root))
-                        {
-                            return Err("Give a model of this project.".into());
-                        }
-                        self.document.swap_all(&targets, With::Model(&file))?
-                    }
-                    _ => return Err("Give either prefab or a model name in fields.model.".into()),
-                };
-                let paths: Vec<_> = entities.into_iter().map(|id| self.path_of(id)).collect();
-                let mut done = format!("replaced {}", paths.join(", "));
-                if !lost.is_empty() {
-                    done.push_str(&format!("; could not keep {}", lost.join(", ")));
-                }
-                (done, paths)
             }
             Do::Environment => {
                 self.environment(step)?;

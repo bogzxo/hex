@@ -126,6 +126,14 @@ impl EngineWorkspaceView {
             menu.push(ContextMenuEntry::new("scatter", "Scatter\u{2026}"));
             let can_break = id.is_some_and(|id| super::breaking::has_solid(document, id));
             menu.push(ContextMenuEntry::new("break", "Break\u{2026}").with_enabled(can_break));
+            if id.is_some_and(|id| ["PrototypeBlock3D", "FloorPlan3D", "BlockMesh3D"].iter().any(|kind| document.entities[id].component(kind).is_some())) {
+                menu.push(ContextMenuEntry::new("edit-shape", "Edit Shape"));
+                if id.is_some_and(|id| document.art_replacement(id).is_some()) {
+                    menu.push(ContextMenuEntry::new("restore-blocks", "Restore Blocks"));
+                } else {
+                    menu.push(ContextMenuEntry::new("replace-art", "Replace with Art…"));
+                }
+            }
             let is_group = id.is_some_and(|id| document.is_group(id));
             let isolated = self.view3d.borrow().as_ref().is_some_and(|view| view.scene.isolation_counts().is_some());
             let arrange = vec![
@@ -160,6 +168,13 @@ impl EngineWorkspaceView {
 
     /// Does what an entry of the menu "Arrange" says. `false` for any other.
     pub(super) fn arrange_action(&mut self, id: &str) -> bool {
+        if id == "building-kit" { self.begin_kit(); return true; }
+        if id == "replace-art" { self.begin_art(); return true; }
+        if id == "restore-blocks" { self.restore_art(); return true; }
+        if id == "edit-shape" {
+            self.edit_shape();
+            return true;
+        }
         let entry = match id {
             "group" => Arrange::Group,
             "ungroup" => Arrange::Ungroup,

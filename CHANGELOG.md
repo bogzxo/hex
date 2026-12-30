@@ -29,6 +29,13 @@ Changes in Hex, by version.
 
 - **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
 
+### Buildings
+
+- **Floor Plan** draws a closed outline and interior walls. Add doors and windows to selected walls, choose a roof and see room areas in the Inspector.
+- **Edit Shape** converts a block or floor plan to polygons with Move, Extrude, Inset, Bevel, Cut and Delete. Changes write reusable shape files and can be undone from the scene.
+- **Replace with Art** fits a model or prefab to a block. **Restore Blocks** brings back the original geometry.
+- **Building Kit** places prefabs with matching connections. Press R to turn a piece by 90 degrees, or drag to place a row or area.
+
 ### 3D scene editing
 
 - **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.

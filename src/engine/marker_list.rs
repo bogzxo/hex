@@ -632,7 +632,7 @@ mod tests {
                 assert!(from.elapsed() < Duration::from_secs(60), "it never comes to an end");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            self.shown.view_mut().finish_saves();
+            let _ = self.shown.view_mut().finish_saves();
             self.shown.frame();
         }
 
