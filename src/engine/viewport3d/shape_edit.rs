@@ -578,7 +578,7 @@ impl Viewport3D {
                     places,
                     is_closed: true,
                 })
-                .lined(1.0, theme.text.with_alpha(0.3))
+                .lined(1.0, theme.muted)
             })
             .collect::<Vec<_>>();
         if let Some(selected) = edit

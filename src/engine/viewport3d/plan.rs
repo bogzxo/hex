@@ -707,7 +707,7 @@ impl Viewport3D {
             let ink = if selected {
                 theme.accent
             } else {
-                theme.text.with_alpha(0.65)
+                theme.muted
             };
             shapes.push(
                 Shape::new(Form::Line {

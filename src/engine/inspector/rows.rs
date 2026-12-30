@@ -452,8 +452,7 @@ pub(in super::super) fn paint_items(
                 }
                 Item::Room { name, area } => {
                     let row = Rect::new(row.x, y, row.width, rows.line);
-                    parts::word(brush.canvas, font, row, name, text::SIDE, t.ink());
-                    parts::word_at_end(brush.canvas, font, row, area, text::SIDE, t.quiet());
+                    brush.word(row, &format!("{name} · {area}"), text::SIDE, false);
                 }
                 Item::Loads(reason) => {
                     // Below the value that it explains.
