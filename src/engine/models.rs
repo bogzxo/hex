@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use glam::Affine3;
 use horizon::assets3d::thumbnails::{ThumbnailScene, ThumbnailStore, too_large, triangles};
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
-use horizon::components3d::Material3D;
+use horizon::components3d::{Material3D, MaterialCoat3D, MaterialEmission3D, MaterialGlass3D};
 use horizon::render3d::GpuLayer;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::nanite::mesh3d::rig::Rig;
@@ -76,14 +76,11 @@ fn own_material(from: &ImportedMaterial) -> Material3D {
         base_color: [shown(r), shown(g), shown(b), a].into(),
         metallic: from.metallic,
         roughness: from.roughness,
-        emissive: from.emissive.to_array().map(shown).into(),
-        emissive_strength: from.emissive_strength,
         normal_strength: from.normal_strength,
         occlusion: from.occlusion,
-        clearcoat: from.clearcoat,
-        clearcoat_roughness: from.clearcoat_roughness,
-        opacity: from.opacity,
-        ior: from.ior,
+        emission: MaterialEmission3D { color: from.emissive.to_array().map(shown).into(), strength: from.emissive_strength },
+        coat: MaterialCoat3D { strength: from.clearcoat, roughness: from.clearcoat_roughness },
+        glass: MaterialGlass3D { opacity: from.opacity, ior: from.ior },
         alpha_cutout: from.alpha_cutout,
         two_sided: from.two_sided,
         translucency: from.translucency,

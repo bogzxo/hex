@@ -16,9 +16,13 @@ enum Map {
     Normal,
     /// Occlusion, roughness and metal in one picture.
     Orm,
+    Occlusion,
+    Roughness,
+    Metallic,
+    Height,
     Emissive,
-    /// A map that a material has no field for, because it wants it in the ORM map or not at all.
-    Alone,
+    /// A map that a material has no field for.
+    Unused,
 }
 
 /// The endings that exporters and collections of surfaces give their files. What is longer stands before what it ends
@@ -34,9 +38,9 @@ const ENDINGS: [(&str, Map); 35] = [
     ("diff", Map::Color),
     ("color", Map::Color),
     ("col", Map::Color),
-    ("normal_dx", Map::Alone),
-    ("normaldx", Map::Alone),
-    ("nor_dx", Map::Alone),
+    ("normal_dx", Map::Unused),
+    ("normaldx", Map::Unused),
+    ("nor_dx", Map::Unused),
     ("normal_gl", Map::Normal),
     ("normalgl", Map::Normal),
     ("nor_gl", Map::Normal),
@@ -47,18 +51,18 @@ const ENDINGS: [(&str, Map); 35] = [
     ("emissive", Map::Emissive),
     ("emission", Map::Emissive),
     ("e", Map::Emissive),
-    ("ambientocclusion", Map::Alone),
-    ("occlusion", Map::Alone),
-    ("ao", Map::Alone),
-    ("roughness", Map::Alone),
-    ("rough", Map::Alone),
-    ("metalness", Map::Alone),
-    ("metallic", Map::Alone),
-    ("metal", Map::Alone),
-    ("displacement", Map::Alone),
-    ("height", Map::Alone),
-    ("disp", Map::Alone),
-    ("specular", Map::Alone),
+    ("ambientocclusion", Map::Occlusion),
+    ("occlusion", Map::Occlusion),
+    ("ao", Map::Occlusion),
+    ("roughness", Map::Roughness),
+    ("rough", Map::Roughness),
+    ("metalness", Map::Metallic),
+    ("metallic", Map::Metallic),
+    ("metal", Map::Metallic),
+    ("displacement", Map::Height),
+    ("height", Map::Height),
+    ("disp", Map::Height),
+    ("specular", Map::Unused),
 ];
 
 /// The name of the surface that a picture belongs to, and what it says about it. A picture whose name says nothing is
@@ -93,13 +97,20 @@ pub(in crate::engine) fn maps_of(dropped: &Path, files: &[PathBuf]) -> (Vec<(&'s
     parts.sort_by_key(|(_, path)| path != dropped);
     let first = |map: Map| parts.iter().find(|(is, _)| *is == map).map(|(_, path)| path.clone());
     let fields = [
-        ("base_color_map", Map::Color),
-        ("normal_map", Map::Normal),
-        ("orm_map", Map::Orm),
-        ("emissive_map", Map::Emissive),
+        ("maps.base_color", Map::Color),
+        ("maps.normal", Map::Normal),
+        ("maps.orm", Map::Orm),
+        ("maps.occlusion", Map::Occlusion),
+        ("maps.roughness", Map::Roughness),
+        ("maps.metallic", Map::Metallic),
+        ("maps.height", Map::Height),
+        ("maps.emissive", Map::Emissive),
     ];
-    let taken = fields.iter().filter_map(|(field, map)| Some((*field, first(*map)?))).collect();
-    let left = parts.iter().filter(|(map, _)| *map == Map::Alone).map(|(_, path)| path.clone()).collect();
+    // One picture with the three has them already.
+    let has_orm = first(Map::Orm).is_some();
+    let is_in_orm = |map: Map| has_orm && matches!(map, Map::Occlusion | Map::Roughness | Map::Metallic);
+    let taken = fields.iter().filter(|(_, map)| !is_in_orm(*map)).filter_map(|(field, map)| Some((*field, first(*map)?))).collect();
+    let left = parts.iter().filter(|(map, _)| *map == Map::Unused).map(|(_, path)| path.clone()).collect();
     (taken, left)
 }
 
@@ -164,10 +175,9 @@ impl EngineWorkspaceView {
         self.result(result);
         if is_done {
             self.select(Some(index));
-            if !left.is_empty() && !fields.iter().any(|(field, _)| *field == "orm_map") {
+            if !left.is_empty() {
                 let names: Vec<_> = left.iter().map(|path| path.file_name().unwrap_or_default().to_string_lossy()).collect();
-                let says = "Materials use one texture for occlusion (red), roughness (green) and metallic (blue). Not assigned";
-                self.push_console(format!("{says}: {}", names.join(", ")), false);
+                self.push_console(format!("Not assigned, because materials have no field for them: {}", names.join(", ")), false);
             }
         }
     }
@@ -196,8 +206,8 @@ mod tests {
         for dropped in [0, 1, 3] {
             let (maps, left) = maps_of(&files[dropped], &files);
             let of = |at: usize| files[at].clone();
-            assert_eq!(maps, [("base_color_map", of(0)), ("normal_map", of(1)), ("orm_map", of(3))]);
-            assert_eq!(left, [of(2), of(5)]);
+            assert_eq!(maps, [("maps.base_color", of(0)), ("maps.normal", of(1)), ("maps.orm", of(3)), ("maps.height", of(5))]);
+            assert_eq!(left, [of(2)]);
         }
     }
 
@@ -206,17 +216,18 @@ mod tests {
         let files = paths(&["wall.png", "wall_n.png", "wall_orm.png", "wall_e.png", "warm.png", "knight.png", "wall.hor"]);
         let (maps, left) = maps_of(&files[0], &files);
         let names: Vec<_> = maps.iter().map(|(field, _)| *field).collect();
-        assert_eq!(names, ["base_color_map", "normal_map", "orm_map", "emissive_map"]);
+        assert_eq!(names, ["maps.base_color", "maps.normal", "maps.orm", "maps.emissive"]);
         assert!(left.is_empty());
         // `warm` doesn't end in an `arm` of its own.
-        assert_eq!(maps_of(&files[4], &files).0, [("base_color_map", files[4].clone())]);
+        assert_eq!(maps_of(&files[4], &files).0, [("maps.base_color", files[4].clone())]);
     }
 
     #[test]
-    fn maps_that_a_material_has_no_field_for_are_named() {
-        let files = paths(&["Tiles-BaseColor.png", "Tiles-Roughness.png", "Tiles-AO.png"]);
+    fn single_maps_have_fields_and_what_has_none_is_named() {
+        let files = paths(&["Tiles-BaseColor.png", "Tiles-Roughness.png", "Tiles-AO.png", "Tiles-Specular.png"]);
         let (maps, left) = maps_of(&files[0], &files);
-        assert_eq!(maps, [("base_color_map", files[0].clone())]);
-        assert_eq!(left, [files[1].clone(), files[2].clone()]);
+        let of = |at: usize| files[at].clone();
+        assert_eq!(maps, [("maps.base_color", of(0)), ("maps.occlusion", of(2)), ("maps.roughness", of(1))]);
+        assert_eq!(left, [of(3)]);
     }
 }

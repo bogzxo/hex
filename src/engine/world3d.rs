@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentNames, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
-use horizon::components3d::{DirectionalLight3D, Environment3D, EnvironmentPreset3D, OmniLight3D, SpotLight3D};
+use horizon::components3d::{DirectionalLight3D, Environment3D, FieldSet3D, OmniLight3D, SpotLight3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
 use horizon::core::diagnostics::SlowRender;
@@ -540,7 +540,7 @@ impl DocumentWorld3D {
 
     /// Lets the environment of an entity look like a preset. The document knows nothing of that, so whoever does it gives back
     /// what the environment was, see [`Self::take_off`].
-    pub fn put_on(&mut self, index: usize, preset: &EnvironmentPreset3D) -> Option<Own> {
+    pub fn put_on(&mut self, index: usize, preset: &FieldSet3D) -> Option<Own> {
         let id = self.id_of(index)?;
         let environment = self.world.get::<Environment3D>(id)?.clone();
         // One that isn't there yet is one without wind and clouds.

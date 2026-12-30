@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use glam::Vec2;
-use horizon::components3d::{EnvironmentPreset3D, sun_height};
-use horizon::hidl::{TokenKind, Value, documents::read_preset, lex_lenient};
+use horizon::components3d::{FieldSet3D, sun_height};
+use horizon::hidl::{TokenKind, Value, documents::{PresetKind, read_preset}, lex_lenient};
 use horizon_core::{Color, Rect};
 use horizon_graphics::Canvas;
 
@@ -40,7 +40,7 @@ pub(super) struct Preset {
     pub text: String,
     /// What it sets, as files have it, with the presets that it builds on.
     pub fields: Vec<(String, String)>,
-    pub values: EnvironmentPreset3D,
+    pub values: FieldSet3D,
     /// Why it can't be read.
     pub wrong: Option<String>,
 }
@@ -144,12 +144,12 @@ fn read_all(files: Vec<(String, Option<PathBuf>, String)>) -> Vec<Preset> {
             text.map(str::to_owned).ok_or_else(|| format!("File not found: {path}"))
         };
         let named = |name: &str| text_of(name).map(|_| format!("{name}{ENDING}"));
-        EnvironmentPreset3D::load(&format!("{name}{ENDING}"), file, named)
+        FieldSet3D::load(PresetKind::Environment, &format!("{name}{ENDING}"), file, named)
     };
     let read = |(name, path, text): &(String, Option<PathBuf>, String)| {
         let (values, wrong) = match load(name) {
             Ok(values) => (values, None),
-            Err(why) => (EnvironmentPreset3D::default(), Some(why)),
+            Err(why) => (FieldSet3D::default(), Some(why)),
         };
         let mut fields: Vec<(String, String)> = vec![];
         // It can be read, so the presets that it builds on come to an end.
@@ -160,7 +160,7 @@ fn read_all(files: Vec<(String, Option<PathBuf>, String)>) -> Vec<Preset> {
                     fields.push((field, value));
                 }
             }
-            next = read_preset(text).ok().and_then(|preset| text_of(&preset.base?));
+            next = read_preset(PresetKind::Environment, text).ok().and_then(|preset| text_of(&preset.base?));
         }
         let about = text.trim_start_matches('\u{feff}').lines().map_while(|line| line.trim().strip_prefix("//"));
         let about = about.map(str::trim).collect::<Vec<_>>().join(" ");
