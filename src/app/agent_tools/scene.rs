@@ -219,6 +219,12 @@ impl Desk {
             scene = Scene::read(&game, &path, &text)?;
             edited.done.extend(said);
         }
+        for things in edited.dropped {
+            let dropped = self.host.measuring.drop_things(&game, &path, scene.text().to_owned(), things, cancel);
+            let (text, said) = dropped.map_err(|why| format!("{why} Nothing was changed."))?;
+            scene = Scene::read(&game, &path, &text)?;
+            edited.done.extend(said);
+        }
         let mut lines = Lines::new(MOST_DONE);
         lines.note(&format!("Changed {}:", folders.show(&path)));
         for done in &edited.done {

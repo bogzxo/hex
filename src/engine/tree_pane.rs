@@ -29,12 +29,15 @@ impl EngineWorkspaceView {
             return;
         }
         let (pictures, also) = (self.tree_pictures(), self.also());
+        let viewport = self.view3d.borrow();
         let now = Now {
             doc: self.document.as_ref(),
             pictures: &pictures,
             selected: self.selected(),
             also: &also,
             running: self.running,
+            isolated_out: viewport.as_ref().and_then(|view| view.scene.isolated_out()),
+            sets: viewport.as_ref().map_or(&[], |view| view.selection_sets()),
         };
         let is_behind = self.children.tree.get().is_behind(&now);
         if is_behind {
@@ -99,6 +102,11 @@ impl EngineWorkspaceView {
                 }
             }
             Wish::Add => self.toggle_create(),
+            Wish::SelectionSets => self.show_selection_sets(),
+            Wish::SaveSet => self.begin_save_selection(),
+            Wish::RecallSet(index) => self.recall_selection_set(index),
+            Wish::ManageSet(index) => self.manage_set(index),
+            Wish::ExitIsolate => self.toggle_isolate(),
         }
     }
 
@@ -106,6 +114,12 @@ impl EngineWorkspaceView {
     pub(super) fn add_button(&self, tree: Rect) -> Option<Rect> {
         let view = self.children.tree.get();
         view.button_place(tree, SceneTree::HEAD, view.add_button())
+    }
+
+    pub(super) fn selection_sets_button(&self, tree: Rect) -> Option<Rect> {
+        let view = self.children.tree.get();
+        let (part, index) = view.sets_button()?;
+        view.button_place(tree, part, index)
     }
 
     /// The entity whose menu a right press in the tree opens, and `None` where it is about the whole scene.

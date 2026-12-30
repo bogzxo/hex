@@ -54,6 +54,10 @@ impl EngineWorkspaceView {
             Hit::Toolbar("engine:script_runs") => Icon::SCRIPT,
             Hit::Toolbar("keep") => Icon::EDIT,
             Hit::StatesMenu => Icon::LIST,
+            Hit::Arrange(Arrange::Replace) => Icon::PACKAGE,
+            Hit::Arrange(Arrange::Drop) => Icon::DOWN,
+            Hit::Arrange(Arrange::Isolate) => Icon::EYE,
+            Hit::Arrange(Arrange::SaveSelection) => Icon::SAVE,
             _ => return PickSign::None,
         };
         PickSign::Icon(icon)
@@ -87,6 +91,7 @@ impl EngineWorkspaceView {
             let row = PickRow::new(name).with_place(folder).with_sign(self.sign_of(hit));
             match hit {
                 Hit::Arrange(Arrange::SetDown) => row.with_end("End"),
+                Hit::Arrange(Arrange::Isolate) => row.with_end("Shift+H"),
                 Hit::Arrange(Arrange::Low(axis) | Arrange::Middle(axis) | Arrange::High(axis) | Arrange::Spread(axis) | Arrange::Mirror(axis)) => {
                     row.with_end(AXES[*axis])
                 }
@@ -169,7 +174,12 @@ impl EngineWorkspaceView {
         }
 
         let button = self.popup.as_ref().and_then(Popup::opened_by).or_else(|| self.edit.as_ref()?.opened_by());
-        let button = button.and_then(|hit| hits.iter().rfind(|region| region.hit == hit)).map(|region| region.area);
+        let region_of = |hit: &Hit| hits.iter().rfind(|region| &region.hit == hit);
+        let button = button.and_then(|hit| {
+            region_of(&hit).or_else(|| {
+                if self.is_hidden_tool_3d(&hit) { region_of(&Hit::View3D(viewport3d::Chip::MoreTools)) } else { None }
+            })
+        }).map(|region| region.area);
         let button = button.unwrap_or(Rect::new(area.x + space::INNER, area.y, 0.0, height::BAR));
         let plate = list.beside(ctx.font, button, area);
         let bounds = std::mem::replace(&mut ctx.bounds, plate);

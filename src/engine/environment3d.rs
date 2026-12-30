@@ -782,7 +782,7 @@ impl EngineWorkspaceView {
         let foot = height::BUTTON + space::EDGE * 2.0;
         let room = self.side_room(bounds);
         let clip = Rect { height: (room.height - foot).max(0.0), ..room };
-        let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, self.pointer(), hits);
+        let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, (self.pointer(), false), hits);
         self.environment.overflow.set((end + self.environment.scroll - clip.bottom()).max(0.0));
         // What a script writes for what was changed last.
         parts::rule(ctx.canvas, t, bounds.x, clip.bottom(), bounds.width);

@@ -591,6 +591,20 @@ impl EditorTab {
         self.path.as_deref().or(self.language_hint.as_deref())
     }
 
+    /// Backups store the tab title, which can include the number appended by `new_file_named`.
+    pub(crate) fn restore_numbered_language(&mut self) {
+        let Some(title) = self.language_hint.as_deref().and_then(Path::to_str) else { return };
+        let Some((original, number)) = title.rsplit_once(' ') else { return };
+        let registry = self.widget.registry();
+        if number.parse::<usize>().is_ok_and(|number| number >= 2)
+            && registry.language_for_file(title, None).is_none()
+            && registry.language_for_file(original, None).is_some()
+        {
+            self.widget.set_file_path(original);
+            self.language_hint = Some(PathBuf::from(original));
+        }
+    }
+
     pub fn language_label(&self) -> String {
         let id = self.language_id();
         if id.eq_ignore_ascii_case(PLAIN_TEXT) {
@@ -1932,13 +1946,9 @@ impl Editor {
         };
         if !twin.is_set_up {
             let tab = self.active_tab();
-            let path = tab.and_then(|tab| tab.path.clone());
-            self.configure_widget(&mut twin.widget, path.as_deref());
-            if let Some(id) = self
-                .active_tab()
-                .and_then(|tab| tab.language_override.clone())
-            {
-                twin.widget.set_language_id(&id);
+            self.configure_widget(&mut twin.widget, tab.and_then(EditorTab::language_path));
+            if let Some(id) = tab.and_then(EditorTab::language_override) {
+                twin.widget.set_language_id(id);
             }
             twin.is_set_up = true;
         }
@@ -2815,9 +2825,8 @@ impl Editor {
                 .registry_mut()
                 .set_associations(self.file_associations.clone());
             if tab.language_override.is_none()
-                && let Some(path) = &tab.path
+                && let Some(key) = tab.language_path().map(|path| path.to_string_lossy().into_owned())
             {
-                let key = path.to_string_lossy().to_string();
                 tab.widget.set_file_path(&key);
             }
         }

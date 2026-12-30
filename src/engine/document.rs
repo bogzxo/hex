@@ -21,7 +21,7 @@ mod copies;
 mod past;
 mod strewn;
 mod swap;
-pub(super) use swap::{Art, Bounds, Fit, With};
+pub(super) use swap::{Art, Bounds, Fit, Swapped, With};
 
 pub(super) use past::OwnStep;
 pub use strewn::{SCATTER, is_prefab, recipe_fields, stem_of};

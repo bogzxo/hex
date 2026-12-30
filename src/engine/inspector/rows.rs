@@ -64,7 +64,7 @@ impl Item {
                 // They stand in the line above or below.
                 Spot::Name | Spot::Enabled | Spot::Layer => 0.0,
             },
-            Self::Buttons { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) => height::BUTTON + space::GAP,
+            Self::Buttons { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Arrange(..) => height::BUTTON + space::GAP,
             Self::Section { is_open, .. } => {
                 let end = if before.is_some_and(Self::is_line) { space::INNER } else { 0.0 };
                 end + rows.part + if *is_open { space::TIGHT } else { space::INNER }
@@ -78,7 +78,7 @@ impl Item {
     fn is_line(&self) -> bool {
         match self {
             Self::Field { property, .. } => spot(property) == Spot::Line,
-            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) | Self::Room { .. } => true,
+            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) | Self::Arrange(..) | Self::Room { .. } => true,
             Self::Head { .. } | Self::Buttons { .. } | Self::Section { .. } | Self::Control(_) => false,
         }
     }
@@ -349,7 +349,7 @@ pub(in super::super) fn paint_items(
     scroll: f32,
     items: &[Item],
     thumbs: &ThumbCache,
-    pointer: Option<Vec2>,
+    (pointer, isolated): (Option<Vec2>, bool),
     hits: &mut Vec<Region>,
 ) -> f32 {
     let (t, font, rows) = (ctx.theme, ctx.font, ctx.theme.rows());
@@ -403,8 +403,13 @@ pub(in super::super) fn paint_items(
                         brush.hit(area, hit, format!("{hint}\n{base}"));
                     }
                 }
-                Item::Rig(_) | Item::Area(_) | Item::Unpack(_) => {
+                Item::Rig(_) | Item::Area(_) | Item::Unpack(_) | Item::Arrange(_) => {
                     let area = Rect::new(row.x, y + space::TIGHT, row.width, height::BUTTON);
+                    let mut draw = |area, face, hit, hint| {
+                        let state = brush.over(area);
+                        parts::button(brush.canvas, font, t, area, face, Variant::Secondary, state);
+                        brush.hit(area, hit, hint);
+                    };
                     let (face, hit, hint) = match item {
                         Item::Rig(path) => {
                             let hint = "Bones, ragdoll and outfit of the model";
@@ -412,10 +417,18 @@ pub(in super::super) fn paint_items(
                         }
                         Item::Area(path) => (Face::text("Open Area"), Hit::OpenArea(path.to_string()), "Open the scene file of this area"),
                         Item::Unpack(index) => (Face::text("Unpack"), Hit::RemoveComponent(*index), "Keeps the objects and removes the Scatter3D"),
+                        Item::Arrange(actions) => {
+                            let wide = ((area.width - space::NEAR) * 0.5).max(0.0);
+                            for (column, &(action, name, icon)) in actions.iter().enumerate() {
+                                let area = Rect { x: area.x + column as f32 * (wide + space::NEAR), width: wide, ..area };
+                                let name = if isolated && action == super::Arrange::Isolate { "Exit Isolate" } else { name };
+                                draw(area, Face::text(name).with_icon(icon), Hit::Arrange(action), name);
+                            }
+                            continue;
+                        }
                         _ => continue,
                     };
-                    parts::button(brush.canvas, font, t, area, face, Variant::Secondary, brush.over(area));
-                    brush.hit(area, hit, hint);
+                    draw(area, face, hit, hint);
                 }
                 Item::Control(control) => {
                     let area = Rect::new(row.x, y, row.width, control.height());
