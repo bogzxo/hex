@@ -6,6 +6,7 @@ mod presets;
 mod shelf;
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -13,6 +14,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use glam::Vec3;
 use horizon::assets3d::{AssetPath, CookService, CoverProgress, CoverRequest};
 use horizon::components3d::{Garment3D, GarmentCoverage, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D, OutfitFile};
 use horizon::scene::{ComponentId, EntityId, World};
@@ -98,6 +100,7 @@ pub(super) struct Outfit {
     /// The garment that is compared with the body on a thread.
     finds: Option<CoverCheck>,
     show_cover_warning: bool,
+    same_layer: Option<(AssetPath, AssetPath)>,
     looks: Option<Looks>,
     scenes: MaterialScenes,
     /// What edits the materials, and the garment that it was opened from while it is in front.
@@ -164,21 +167,16 @@ pub(super) fn spoken(garment: &AssetPath) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// How far inside something in a slot is worn, the outermost first.
-const fn depth(slot: GarmentSlot) -> u8 {
-    match slot {
-        GarmentSlot::Outer => 0,
-        GarmentSlot::Full => 1,
-        GarmentSlot::Top => 2,
-        GarmentSlot::Legs => 3,
-        GarmentSlot::Waist => 4,
-        GarmentSlot::Hat => 5,
-        GarmentSlot::Neck => 6,
-        GarmentSlot::Hands => 7,
-        GarmentSlot::Shoes => 8,
-        GarmentSlot::Skin => 9,
-        GarmentSlot::Under => 10,
+/// A pair on the same layer can show through the other where their bounds meet.
+fn same_layer_overlap(garments: &[(&AssetPath, u8, (Vec3, Vec3))]) -> Option<(AssetPath, AssetPath)> {
+    for (at, &(first, layer, (low, high))) in garments.iter().enumerate() {
+        for &(second, other, (other_low, other_high)) in &garments[at + 1..] {
+            if layer == other && low.cmple(other_high).all() && other_low.cmple(high).all() {
+                return Some((first.clone(), second.clone()));
+            }
+        }
     }
+    None
 }
 
 /// The entries of the menu of a garment.
@@ -203,7 +201,7 @@ impl Outfit {
         worn.iter().copied().chain(extra).map(|(path, file)| CoverModels {
             path: path.clone(),
             garment: file.model.clone(),
-            under: worn.iter().filter(|(_, under)| under.slot.is_under(file.slot)).map(|(_, under)| under.model.clone()).collect(),
+            under: worn.iter().filter(|(_, under)| under.is_under(file)).map(|(_, under)| under.model.clone()).collect(),
             opaque_fabric: self.fabric(file).is_none_or(|fabric| fabric.can_hide_underlayers()),
         }).collect()
     }
@@ -345,7 +343,7 @@ impl Outfit {
     /// What is worn, from the outside to the inside.
     fn layers(&self) -> Vec<&AssetPath> {
         let mut worn: Vec<_> = self.now.worn.iter().map(|own| &own.garment).collect();
-        worn.sort_by_key(|path| (self.now.files.get(*path).map(|file| depth(file.slot)), path.as_str().to_owned()));
+        worn.sort_by(|a, b| (Reverse(self.now.files.get(*a).map(|file| file.layer())), *a).cmp(&(Reverse(self.now.files.get(*b).map(|file| file.layer())), *b)));
         worn
     }
 
@@ -433,13 +431,13 @@ impl Outfit {
 
     /// Puts a garment on in place of those that can't be worn with it, or takes it off.
     fn toggle(&mut self, garment: &AssetPath) {
-        let Some(slot) = self.now.files.get(garment).map(|file| file.slot) else { return };
+        let Some(file) = self.now.files.get(garment).cloned() else { return };
         self.step(None);
         let was_worn = self.is_worn(garment);
         let files = &self.now.files;
         let stays = |own: &Garment3D| {
-            let other = files.get(&own.garment).map(|file| file.slot);
-            own.garment != *garment && (was_worn || !other.is_some_and(|other| slot.replaces(other)))
+            let other = files.get(&own.garment);
+            own.garment != *garment && (was_worn || !other.is_some_and(|other| file.replaces(other)))
         };
         self.now.worn.retain(stays);
         self.hidden.remove(garment);
@@ -452,6 +450,10 @@ impl Outfit {
         let Some(mut file) = self.now.files.get(garment).cloned() else { return };
         change(Rc::make_mut(&mut file));
         self.step(Some((garment.clone(), row.to_owned())));
+        if matches!(row, details::SLOT | details::LAYER) && self.is_worn(garment) {
+            let files = &self.now.files;
+            self.now.worn.retain(|own| own.garment == *garment || files.get(&own.garment).is_none_or(|other| !file.replaces(other)));
+        }
         self.now.files.insert(garment.clone(), file);
     }
 
@@ -478,6 +480,10 @@ impl Outfit {
         let chosen = self.chosen.as_ref().and_then(|chosen| self.layers().iter().position(|path| *path == chosen));
         let lines: Rc<dyn LineSource> = Rc::new(self.lines());
         parts.list(LIST, Rows::new(lines).chosen(chosen).empty("Nothing worn. Double-click a garment or drag it onto the figure."));
+        if let Some((first, second)) = &self.same_layer {
+            let message = format!("{} and {} are on the same layer, so one can show through the other. Change Layer in one of them.", spoken(first), spoken(second));
+            parts.words("same layer", message, Tone::Warning);
+        }
         let empty = self.empty_slots();
         if !empty.is_empty() && !self.now.worn.is_empty() {
             parts.words(HELP, format!("Empty slots: {empty}"), Tone::Neutral);
@@ -997,7 +1003,7 @@ impl PageModel for Outfit {
                 && let Some(file) = files.get(garment)
                 && !worn.iter().any(|own| own.garment == *garment)
             {
-                worn.retain(|own| files.get(&own.garment).is_none_or(|other| !file.slot.replaces(other.slot)));
+                worn.retain(|own| files.get(&own.garment).is_none_or(|other| !file.replaces(other)));
                 worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
             }
             if let Some((garment, _)) = editing
@@ -1037,6 +1043,23 @@ impl PageModel for Outfit {
         for part in self.parts.iter().skip(worn.len()) {
             world.set_enabled(*part, false);
         }
+    }
+
+    fn preview_garment_bounds(&mut self, bounds: &dyn Fn(ComponentId) -> Option<(Vec3, Vec3)>) -> bool {
+        let files = if self.shows_saved { &self.saved } else { &self.now.files };
+        let mut garments = Vec::with_capacity(self.shown.len());
+        for (path, part) in self.shown.iter().zip(&self.parts) {
+            if let Some((file, area)) = files.get(path).zip(bounds(*part)) {
+                garments.push((path, file.layer(), area));
+            }
+        }
+        let same_layer = same_layer_overlap(&garments);
+        if same_layer == self.same_layer {
+            return false;
+        }
+        self.same_layer = same_layer;
+        self.revision += 1;
+        true
     }
 
     fn poll(&mut self) -> bool {
@@ -1253,6 +1276,22 @@ impl PageModel for Outfit {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn only_meeting_bounds_on_the_same_layer_warn() {
+        let sweater = AssetPath::new("clothes/sweater.garment.hor");
+        let trousers = AssetPath::new("clothes/wool_pants.garment.hor");
+        let boots = AssetPath::new("clothes/boots.garment.hor");
+        let mut garments = [
+            (&sweater, 5, (Vec3::ZERO, Vec3::ONE)),
+            (&trousers, 4, (Vec3::splat(0.5), Vec3::splat(1.5))),
+            (&boots, 5, (Vec3::splat(2.0), Vec3::splat(3.0))),
+        ];
+        assert_eq!(same_layer_overlap(&garments), None);
+        garments[1].1 = 5;
+        assert_eq!(same_layer_overlap(&garments), Some((sweater, trousers)));
+    }
+
     use super::super::wearer::Written3D;
     use super::*;
     use horizon_ui::details::DetailsEvent;

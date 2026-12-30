@@ -38,15 +38,17 @@ Hair beside or over the face and the short hairs above the forehead. The same fi
 
 ## `Garment3D`
 
-A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two are for the same slot, the last one is worn.
+A garment on a figure, on the entity with its `Mesh3D` and `Animator3D`. A figure has one for each garment. If two use the same slot and layer, the last one is worn.
 
 | | Type | Without it | |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Whether it is active. |
-| `garment` | asset | `""` | The garment, for example `clothes/jacket.garment.hor`. The file names the model, the slot and the material. |
+| `garment` | asset | `""` | The garment, for example `clothes/jacket.garment.hor`. The file names the model, the slot and the material. The optional `layer` belongs in the garment file. |
 | `tint` | color | `0xffffff` | Color multiplied with that of the fabric. |
 | `denier` | float | `0` | Density of a sheer fabric, from 5 to 100. 0 uses the value of the material. |
 | `wear` | float | `1` | How worn the garment is, from 0 (new) to 1. Multiplied with `wear.amount` of the material. |
+
+In a `.garment.hor` file, write a whole-number `layer` from 0 to 9. Higher layers are worn further out. Defaults are 0 for the body, 1 for `under`, 2 for `skin` (tights and socks), 4 for `legs` and `shoes`, 5 for `top`, `full`, `hands`, and `neck`, 6 for `waist`, and 7 for `outer` and `hat`. For example, put `layer: 3` in the garment file for a tucked top under trousers.
 
 ## `Outfit3D`
 

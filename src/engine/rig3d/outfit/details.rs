@@ -14,7 +14,8 @@ use super::{MATERIALS, Outfit, capital, short, spoken};
 use crate::words::counted;
 
 const WEAR: &str = "wear";
-const SLOT: &str = "slot";
+pub(super) const SLOT: &str = "slot";
+pub(super) const LAYER: &str = "layer";
 const FABRIC: &str = "fabric";
 const BONE: &str = "bone";
 const TINT: &str = "tint";
@@ -115,8 +116,16 @@ impl Outfit {
     fn garment_rows(&self, file: &GarmentFile, known: &GarmentFile, covers: &str, blocks: &mut Vec<Block>) {
         let names = GarmentSlot::NAMES.map(str::to_owned).to_vec();
         let slot = Holds::Choice { names, chosen: GarmentSlot::ALL.iter().position(|slot| *slot == file.slot).unwrap_or(0) };
-        let tip = "Only one garment is worn in each slot. full replaces top and legs.";
+        let tip = "A new garment replaces another in the same slot and layer. Full replaces top and legs.";
         blocks.push(row(PageRow::new(SLOT, "Slot", slot).tipped(tip), known.slot != file.slot, known.slot.name()));
+        let default = file.slot.default_layer();
+        let names = std::iter::once("Default".to_owned()).chain((0..=GarmentFile::MAX_LAYER).map(|value| value.to_string())).collect();
+        let layer = Holds::Choice { names, chosen: file.layer.map_or(0, |value| usize::from(value) + 1) };
+        let usual = known.layer.map_or_else(|| "slot default".to_owned(), |value| value.to_string());
+        let of = PageRow::new(LAYER, "Layer", layer).helped(format!("Slot default {default}"))
+            .tipped("Higher layers are worn further out.");
+        blocks.push(row(of, known.layer != file.layer, &usual));
+
         let says = if covers.is_empty() { "nothing" } else { covers };
         let of = PageRow { id: COVERS.into(), ..PageRow::value("Covers skin", says) };
         let usual = if known.covers.is_empty() { "nothing".to_owned() } else { known.covered().join(", ") };
@@ -173,6 +182,7 @@ impl Outfit {
         self.about = None;
         self.change(garment, id, |file| match id {
             SLOT => file.slot = known.slot,
+            LAYER => file.layer = known.layer,
             FABRIC => file.fabric = known.fabric.clone(),
             BONE => file.bone = known.bone.clone(),
             COVERS => file.covers = known.covers,
@@ -205,8 +215,12 @@ impl Outfit {
             }
             DetailsEvent::Chose(id, at) if id == SLOT => {
                 if let Some(slot) = GarmentSlot::ALL.get(at).copied() {
-                    self.put_in(&garment, slot);
+                    self.change(&garment, SLOT, |file| file.slot = slot);
                 }
+            }
+            DetailsEvent::Chose(id, at) if id == LAYER && at <= usize::from(GarmentFile::MAX_LAYER) + 1 => {
+                let layer = at.checked_sub(1).map(|value| value as u8);
+                self.change(&garment, LAYER, |file| file.layer = layer);
             }
             DetailsEvent::Chose(id, at) if id == FABRIC => {
                 let fabric = at.checked_sub(1).and_then(|at| self.now.materials.keys().nth(at)).cloned().unwrap_or_default();
@@ -226,16 +240,6 @@ impl Outfit {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn put_in(&mut self, garment: &AssetPath, slot: GarmentSlot) {
-        self.change(garment, SLOT, |file| file.slot = slot);
-        if self.is_worn(garment) {
-            // Something else may be worn where it lies now.
-            let files = &self.now.files;
-            let is_free = |other: &AssetPath| other == garment || files.get(other).is_none_or(|other| !slot.replaces(other.slot));
-            self.now.worn.retain(|own| is_free(&own.garment));
         }
     }
 }

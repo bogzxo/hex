@@ -59,7 +59,7 @@ pub(in super::super) struct Shown {
 /// A garment with nothing in it that a thumbnail doesn't show, so that a change of its slot makes no other one.
 fn as_seen(model: AssetPath, fabric: AssetPath) -> GarmentFile {
     GarmentFile {
-        slot: GarmentSlot::Top, model, fabric, bone: String::new(), covers: BodyZones::NONE,
+        slot: GarmentSlot::Top, layer: None, model, fabric, bone: String::new(), covers: BodyZones::NONE,
         covers_garments: Default::default(), support: Support3D::default(),
     }
 }
