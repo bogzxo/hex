@@ -151,7 +151,10 @@ pub fn returned(home: &Home, trust: &Trust) -> Result<Option<Returned>> {
 
 /// The folder of an installation, seen from a program in it, `versions/5.0.0/hex-ide.exe` or `bin/hex.exe`.
 pub fn root_of(program: &Path) -> Option<&Path> {
-    program.ancestors().skip(1).find(|folder| folder.join("setup").join("state").is_file() || folder.join("versions").is_dir())
+    program.ancestors().skip(1).find(|folder| {
+        let setup = folder.join("setup");
+        setup.join("state").is_file() || (setup.is_dir() && folder.join("versions").is_dir())
+    })
 }
 
 /// The folder of the installation that a starter belongs to. On macOS the one in the app lies among the other apps, and there the usual folder
@@ -239,17 +242,42 @@ fn run(mut command: Command, program: &Path, wait: bool) -> Result<i32> {
     child.wait().map(|status| status.code().unwrap_or(1)).map_err(|error| disk::fault(program, error))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
 
     #[test]
+    fn an_unrelated_versions_folder_is_not_an_installation() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("versions")).unwrap();
+        fs::create_dir(home.path().join("Downloads")).unwrap();
+        let installer = home.path().join("Downloads/HexRS-Setup");
+        fs::write(&installer, "").unwrap();
+        assert_eq!(root_of(&installer), None);
+    }
+
+    #[test]
+    fn an_installation_is_found_when_its_state_is_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("HexRS Versions");
+        fs::create_dir_all(root.join("setup")).unwrap();
+        fs::create_dir_all(root.join("versions/5.2.0")).unwrap();
+        let program = root.join("versions/5.2.0/hex-ide");
+        fs::write(&program, "").unwrap();
+        assert_eq!(root_of(&program), Some(root.as_path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_starter_link_outside_the_installation_finds_its_root() {
+        use std::os::unix::fs::symlink;
+
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().join("HexRS Versions");
         let commands = folder.path().join(".local/bin");
+        fs::create_dir(folder.path().join("versions")).unwrap();
+        fs::create_dir_all(root.join("setup")).unwrap();
         fs::create_dir_all(root.join("versions")).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
         fs::create_dir_all(&commands).unwrap();
