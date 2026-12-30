@@ -387,11 +387,13 @@ impl RigTab {
         })
     }
 
-    fn hair_region(&self, page: &dyn PageModel, theme: &horizon_ui::Theme, view: Rect) -> Vec<Shape> {
+    fn hair_region(&self, page: &dyn PageModel, view: Rect) -> Vec<Shape> {
+        let Some(region) = page.selected_region() else { return vec![] };
+        let (edge, fill) = horizon_ui::Theme::preview_group(region);
         let sight = self.stage.sight(view);
         let camera = &self.stage.camera;
         let mut sides = [Vec::new(), Vec::new()];
-        for root in page.region_roots() {
+        for root in page.region_points() {
             let Some(pose) = self.stage.extractor.strand_pose_of(self.figure, root.strand) else { continue };
             let place = pose.transform_point3(root.place);
             let normal = pose.transform_vector3(root.normal);
@@ -419,7 +421,7 @@ impl RigTab {
         sides.into_iter().filter_map(|mut points| {
             points.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
             let places: Vec<_> = chain(&mut points.iter()).chain(chain(&mut points.iter().rev())).collect();
-            (places.len() >= 3).then(|| Shape::new(Form::Area(places)).filled(theme.accent.with_alpha(0.14)).lined(1.5, theme.accent))
+            (places.len() >= 3).then(|| Shape::new(Form::Area(places)).filled(fill).lined(1.5, edge))
         }).collect()
     }
 
@@ -722,7 +724,9 @@ impl RigTab {
         if let Some(paged) = self.seen_page() {
             let page = paged.page.borrow();
             (bar.steps, bar.compares, bar.back) = (page.steps(), page.compares(), page.back());
-            if bar.back.is_some() {
+            if self.page == Page::Hair && page.is_changed() {
+                bar.title = format!("{} / edited", page.title());
+            } else if bar.back.is_some() {
                 bar.title = page.title();
             }
         } else if let Some(edit) = self.editor.edit() {
@@ -1438,12 +1442,16 @@ impl FileEditor for RigTab {
                     let pose = strand.and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand)).unwrap_or_else(|| self.place());
                     Shape::new(Form::Dot { at: pose.transform_point3(place), size: 6.0 }).filled(ctx.theme.accent)
                 });
-                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter().chain(line).chain(tie).chain(handles).chain(hints)
+                overlay.shapes = self.hair_region(&*page, view).into_iter().chain(line).chain(tie).chain(handles).chain(hints)
                     .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();
             if held.is_none() {
-                overlay.note = self.pointer.filter(|point| view.contains(*point)).zip(page.note());
+                let pointer = self.pointer.filter(|point| view.contains(*point)).map(|point| {
+                    let side = if point.x < view.center().x { -1.0 } else { 1.0 };
+                    point + Vec2::X * side * 100.0
+                });
+                overlay.note = pointer.zip(page.note());
             }
             overlay.lay(ctx.font, view);
             overlay.paint(ctx, &self.stage.sight(view), None);

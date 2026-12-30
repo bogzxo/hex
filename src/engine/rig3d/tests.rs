@@ -1059,6 +1059,7 @@ fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
     for down in [true, false] {
         send(&mut tab, InputEvent::mouse(MouseButton::Left, down, hair), hair);
     }
+    go_on(&mut tab);
     assert_eq!(tab.page, Page::Hair);
     let ready = |tab: &RigTab| tab.seen_page().unwrap().page.borrow().bounds().is_some();
     let until = Instant::now() + Duration::from_secs(30);

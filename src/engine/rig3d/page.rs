@@ -11,7 +11,7 @@ use std::time::Instant;
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::GarmentFile;
 use horizon::graphics::Image;
-use horizon::hair3d::HairRegionRoot;
+use horizon::hair3d::HairRegionPoint;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
@@ -161,6 +161,7 @@ pub(super) trait PageModel {
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool);
     /// The line at the bottom of its left panel, and whether that is bad news.
     fn status(&self) -> (String, bool);
+    fn wraps_status(&self) -> bool { false }
     /// The name of what is being edited, for the bar.
     fn title(&self) -> String;
     /// The files that it has changes for which they don't have.
@@ -239,7 +240,8 @@ pub(super) trait PageModel {
     fn hair_view_stats(&mut self, _now: Instant, _strands: u32, _gpu_ms: Option<f32>) -> bool { false }
     fn panel_revision(&self) -> u64 { 0 }
     /// Scalp points of the selected hair region, with their strands for the preview pose.
-    fn region_roots(&self) -> Vec<HairRegionRoot> { vec![] }
+    fn region_points(&self) -> Vec<HairRegionPoint> { vec![] }
+    fn selected_region(&self) -> Option<usize> { None }
     fn hair_clothing(&mut self, _worn: Vec<Arc<GarmentFile>>) {}
     fn hint_places(&self) -> Vec<(Option<horizon::render3d::StrandAt>, Vec3)> { vec![] }
     fn drop_reference(&mut self, _file: &Path) -> bool { false }
@@ -275,7 +277,11 @@ impl ViewModel for Half {
         page.build(self.side, parts);
         if self.side == Side::Left {
             let (says, is_bad) = page.status();
-            parts.status(STATUS, says, if is_bad { Tone::Danger } else { Tone::Neutral }, vec![]);
+            if page.wraps_status() && !is_bad {
+                parts.message(STATUS, says, 2);
+            } else {
+                parts.status(STATUS, says, if is_bad { Tone::Danger } else { Tone::Neutral }, vec![]);
+            }
         }
     }
 
