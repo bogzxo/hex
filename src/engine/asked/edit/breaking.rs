@@ -115,7 +115,7 @@ mod tests {
     fn what_can_t_break_changes_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let why = broken(folder.path(), json!([{"do": "break", "entity": "Lamp"}])).unwrap_err();
-        assert!(why.contains("nothing to break"), "{why}");
+        assert!(why.contains("Lamp has no mesh, block or floor plan to break"), "{why}");
         let why = broken(folder.path(), json!([{"do": "break", "entity": "Wall", "simulate": {"cause": "drop", "impulse": 3}}])).unwrap_err();
         assert!(why.contains("only counts for hit and blast"), "{why}");
         assert!(!folder.path().join("assets").exists());

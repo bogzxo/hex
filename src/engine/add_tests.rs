@@ -30,7 +30,7 @@ fn with_a_map(root: &Path) {
 fn entries(view: &EngineWorkspaceView) -> Vec<(String, Option<String>)> {
     let all = view.options(&Popup::Create).into_iter();
     all.filter_map(|(name, hit)| match hit {
-        Hit::Create(kind) if kind.as_deref() != Some(character::woman::ENTRY) => Some((name, kind)),
+        Hit::Create(kind) if !matches!(kind.as_deref(), Some(character::woman::ENTRY | viewport3d::KIT_ENTRY)) => Some((name, kind)),
         _ => None,
     }).collect()
 }
