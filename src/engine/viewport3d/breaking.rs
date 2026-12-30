@@ -892,6 +892,71 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "wall pointer timing on the reference PC with HEX_CUT_TIMING_WALL"]
+    fn a_large_wall_stroke_keeps_each_pointer_move_under_sixteen_milliseconds() {
+        const LIMIT: Duration = Duration::from_millis(16);
+        let wall = std::env::var_os("HEX_CUT_TIMING_WALL").expect("the 93,600-triangle wall OBJ");
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::copy(wall, folder.path().join("wall.obj")).unwrap();
+        let mut shown = Shown::new("scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.obj\" } }\n");
+        shown.view_mut().project = Some(folder.path().to_path_buf());
+        let loaded = Instant::now();
+        loop {
+            shown.look();
+            let mesh = shown.view().view3d.borrow().as_ref()
+                .and_then(|view| view.library.models.borrow().mesh("wall.obj"));
+            if let Some(mesh) = mesh {
+                assert_eq!(mesh.indices.len(), 93_600);
+                break;
+            }
+            assert!(loaded.elapsed() < Duration::from_secs(45), "the wall has not loaded");
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        shown.view_mut().choose(vec![0]);
+        shown.view_mut().begin_region();
+        shown.frame();
+        let area = Shown::BOUNDS;
+        let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+        view.stage.camera = horizon::scene_view::ViewCamera::towards(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO);
+        let points: Vec<_> = (0..=24).map(|index| {
+            let at = Vec3::new(-1.2 + index as f32 * 0.1, 0.8, 0.15);
+            area.min() + view.stage.camera.on_screen(at, area.size()).unwrap()
+        }).collect();
+        region::test_stroke(open(&mut shown));
+        shown.view_mut().begin_region_drag();
+        let mut longest = Duration::ZERO;
+        for (index, point) in points.into_iter().enumerate() {
+            let began = Instant::now();
+            let hit = shown.view_mut().pick_region(point, area);
+            let elapsed = began.elapsed();
+            assert!(hit, "stroke step {index} must hit the wall");
+            if index == 0 {
+                println!("93,600-triangle wall, first pointer step: {:.3} ms", elapsed.as_secs_f64() * 1000.0);
+            }
+            longest = longest.max(elapsed);
+        }
+        println!("93,600-triangle wall, longest pointer step: {:.3} ms", longest.as_secs_f64() * 1000.0);
+        assert!(longest < LIMIT, "the longest pointer step took {longest:?}");
+        shown.view_mut().end_region_drag();
+
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        assert!(shown.view().cut_saving());
+        std::thread::sleep(Duration::from_millis(100));
+        let escape = Instant::now();
+        assert!(shown.view_mut().cancel_region());
+        while shown.view().saves.shape_save.is_some() {
+            shown.view_mut().saves_tick();
+            assert!(escape.elapsed() < Duration::from_secs(45), "the cutter did not release the save slot");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        println!("Escape to another cut: {:.3} ms", escape.elapsed().as_secs_f64() * 1000.0);
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        assert!(shown.view().cut_saving());
+        shown.view_mut().cancel_region();
+        shown.view_mut().finish_saves().unwrap();
+    }
+
+    #[test]
     fn removing_the_last_cut_restores_the_import_without_editing_it() {
         let source = "scene 3d\nentity Crate { Mesh3D mesh { asset: \"crate.obj\" } }\n";
         let (folder, mut shown) = shown(source);
