@@ -43,6 +43,7 @@ const USED: &str = "used by";
 const USERS: &str = "users";
 const PAGE: &str = "material";
 const NOTHING: &str = "nothing";
+const SOURCE: &str = "material source";
 /// The buttons below the variants.
 const NEW: &str = "new";
 const CREATE: &str = "create";
@@ -66,6 +67,7 @@ pub(super) enum Done {
     Made(AssetPath),
     /// Somebody wants to see one of those that have the material.
     Shows(usize),
+    OpenSource(AssetPath),
 }
 
 /// The name of a new variant while somebody types it.
@@ -393,6 +395,9 @@ impl Bench {
                 }
             }
             (USERS, Said::Took(line, _)) => return Done::Shows(line),
+            (SOURCE, Said::Pressed(_)) => {
+                return self.chosen.as_ref().filter(|path| self.saved.contains_key(*path)).cloned().map_or(Done::Looked, Done::OpenSource);
+            }
             (MAKES, Said::Pressed(id)) => match &*id {
                 NEW => self.naming = Some(Naming::default()),
                 CREATE => return self.create(now),
@@ -409,15 +414,21 @@ impl Bench {
     pub fn build_values(&self, now: &Texts, parts: &mut Parts<'_>) {
         match &self.chosen {
             Some(path) if self.read.get(path).is_some() => parts.details(PAGE, self.values_page(now, path)),
-            Some(path) => parts.words(NOTHING, format!("Can't read {}", self.problem().unwrap_or(path.as_str())), Tone::Danger),
+            Some(path) => {
+                let problem = self.problem().map_or_else(|| format!("Can't read {}", path.as_str()), str::to_owned);
+                parts.words(NOTHING, problem, Tone::Danger);
+                if self.saved.contains_key(path) {
+                    parts.actions(SOURCE, vec![Tool::new(SOURCE, "Open as Text").with_variant(Variant::Secondary)]);
+                }
+            }
             None => parts.words(NOTHING, "Select a material to edit its values.", Tone::Neutral),
         }
     }
 
-    pub fn tip(&self, now: &Texts, list: &str, line: usize) -> Option<String> {
+    pub fn tip(&self, now: &Texts, list: &str, line: usize, user_tip: &str) -> Option<String> {
         match list {
             VARIANTS => self.family(now).get(line).map(|path| path.as_str().to_owned()),
-            USERS => Some("Click to edit it on the page Outfit".to_owned()),
+            USERS => Some(user_tip.to_owned()),
             _ => self.wear_tip(list, line),
         }
     }

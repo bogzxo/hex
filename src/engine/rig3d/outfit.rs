@@ -76,6 +76,7 @@ pub(super) struct Outfit {
     /// What edits the materials, and the garment that it was opened from while it is in front.
     bench: Bench,
     edits: Option<AssetPath>,
+    open_source: Option<PathBuf>,
     /// The garments that can't be read, each with what is wrong.
     wrong: Vec<(String, String)>,
     now: State,
@@ -466,6 +467,7 @@ impl Outfit {
                 self.edits = None;
                 self.changed();
             }
+            Done::OpenSource(path) => self.open_source = Some(self.root.join(path.as_str())),
             Done::Looked => self.changed(),
         }
     }
@@ -501,7 +503,7 @@ impl PageModel for Outfit {
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
         if self.edits.is_some() {
-            return self.bench.tip(&self.now.materials, list, line);
+            return self.bench.tip(&self.now.materials, list, line, "Open the garment in the Outfit page");
         }
         if list == CARDS {
             return CardSource::tip(&*self.shelf(), line);
@@ -865,6 +867,10 @@ impl PageModel for Outfit {
         self.about = None;
         self.changed();
         self.said = Some((if redo { "Redo" } else { "Undo" }.to_owned(), false));
+    }
+
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        self.open_source.take()
     }
 
     fn save(&mut self) -> Result<(), String> {

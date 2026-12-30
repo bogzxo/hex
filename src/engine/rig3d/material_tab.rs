@@ -67,6 +67,7 @@ struct MaterialPage {
     said: Option<(String, bool)>,
     /// The file that it was opened for, until the files of the project are known.
     opens: Option<AssetPath>,
+    open_source: Option<PathBuf>,
     /// On what it is shown, and the component that says so.
     part: Option<ComponentId>,
     revision: u64,
@@ -88,6 +89,7 @@ impl MaterialPage {
             shows_saved: false,
             said: None,
             opens: Some(material),
+            open_source: None,
             part: None,
             revision: 0,
         }
@@ -121,7 +123,15 @@ impl MaterialPage {
             }
             Done::Made(_) => self.keep(before, None),
             // The next change is a step of its own.
-            Done::Changed(_) | Done::Looked | Done::Shows(_) => self.about = None,
+            Done::Changed(_) | Done::Looked => self.about = None,
+            Done::Shows(user) => {
+                self.open_source = self.users().get(user).map(|(path, _)| self.root.join(path.as_str()));
+                return;
+            }
+            Done::OpenSource(path) => {
+                self.open_source = Some(self.root.join(path.as_str()));
+                return;
+            }
         }
         self.changed();
     }
@@ -161,7 +171,7 @@ impl PageModel for MaterialPage {
     }
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
-        self.bench.tip(&self.now, list, line)
+        self.bench.tip(&self.now, list, line, "Open the garment as text")
     }
 
     fn has_cards(&self) -> bool {
@@ -255,6 +265,10 @@ impl PageModel for MaterialPage {
         self.about = None;
         self.changed();
         self.said = Some((if redo { "Redo" } else { "Undo" }.to_owned(), false));
+    }
+
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        self.open_source.take()
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -583,6 +597,10 @@ impl FileEditor for MaterialTab {
 
     fn accepts_text(&self) -> bool {
         self.keys.accepts_text(&self.all_panes())
+    }
+
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        self.page.page.borrow_mut().take_source_request()
     }
 
     fn wants_tab(&self) -> bool {

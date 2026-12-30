@@ -134,6 +134,10 @@ pub(super) trait PageModel {
     /// Whether there is a step back, and one forth.
     fn steps(&self) -> [bool; 2];
     fn history(&mut self, redo: bool);
+    /// Opens a project file in the text editor when a panel requests it.
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        None
+    }
     /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
     /// The files that another program changed as well, so that somebody has to decide which one counts. It is said once, and again by

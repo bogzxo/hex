@@ -941,6 +941,10 @@ impl FileEditor for RigTab {
         self.keys.accepts_text(&self.all_panes())
     }
 
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        self.paged()?.page.borrow_mut().take_source_request()
+    }
+
     fn wants_tab(&self) -> bool {
         self.page != Page::Rig || self.keys.keyboard().is_some()
     }
