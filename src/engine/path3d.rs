@@ -379,10 +379,8 @@ impl EngineWorkspaceView {
         let Some(held) = path.pick(&view.stage.sight(area), point) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: path, before, revision, says: String::new() });
-        if document.entities[index].component(super::floor_plan::PLAN).is_some()
-            && let Some(id) = view.scene.id_of(index)
-        {
-            horizon::components3d::preview_plan(&mut view.scene.world, id);
+        if plan {
+            preview_plan_corner(view, index);
         }
         true
     }
@@ -394,6 +392,7 @@ impl EngineWorkspaceView {
         let Some(bend) = &mut view.bend else { return false };
         if bend.revision != document.revision() {
             view.bend = None;
+            horizon::components3d::end_building_preview(&mut view.scene.world);
             return true;
         }
         let sight = view.stage.sight(area);
@@ -414,6 +413,11 @@ impl EngineWorkspaceView {
             if floor_plan { remap_plan_openings(document, bend.index, bend, &path) } else { Ok(()) }
         });
         (bend.says, bend.revision) = (says, document.revision());
+        let index = bend.index;
+        if floor_plan && result.is_ok() {
+            view.scene.read(document);
+            preview_plan_corner(view, index);
+        }
         self.hover = Some(point);
         self.result(result);
         true
@@ -428,6 +432,14 @@ impl EngineWorkspaceView {
             if keep { document.finish_edit(bend.before) } else { document.cancel_edit(bend.before) }
         }
         true
+    }
+}
+
+fn preview_plan_corner(view: &mut Viewport3D, index: usize) {
+    if let Some(id) = view.scene.id_of(index)
+        && let Some(plan) = horizon::components3d::floor_plan(&view.scene.world, id)
+    {
+        horizon::components3d::preview_plan(&mut view.scene.world, id, plan);
     }
 }
 

@@ -622,7 +622,7 @@ impl Inspector {
             if is_open {
                 items.extend(rooms.iter().map(|(name, area)| Item::Room {
                     name: name.clone().into(),
-                    area: format!("{area:.1} m?").into(),
+                    area: format!("{area:.1} m²").into(),
                 }));
             }
         }
