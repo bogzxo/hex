@@ -298,7 +298,7 @@ pub(super) fn paint(
                         let more = Rect::new(area.right() - high, area.y, high, high);
                         let words = Rect::new(area.x + space::INNER, area.y, more.x - area.x - space::INNER, high);
                         chosen_in(ctx, area, words, label, *chosen, over(area));
-                        parts::button(ctx.canvas, ctx.font, t, more, Face::icon(Icon::MORE), Variant::Ghost, over(more));
+                        tool_rows::more_button(ctx, more, over(more));
                         hit(Rect { width: more.x - area.x, ..area }, Part::Row(*which, first + at), label);
                         hit(more, Part::RowMenu(*which, first + at), "More Actions");
                     }
