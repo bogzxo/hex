@@ -3,11 +3,12 @@
 //! to go on, to take an event, to save, to undo, and whether something isn't saved.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -109,15 +110,6 @@ fn copy_relative(root: &Path, target: &Path) -> Result<PathBuf, String> {
     Err(outside())
 }
 
-/// Saves a copy into a new file inside the project.
-pub(super) fn save_project_copy(root: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let relative = copy_relative(root, target)?;
-    match save_project_file(root, &relative, bytes, |on_disk| on_disk.is_none())? {
-        ProjectSave::Written => Ok(()),
-        ProjectSave::Changed(_) => Err(format!("{} already exists. Choose another name.", relative.display())),
-    }
-}
-
 /// Saves a copy to the file chosen in a dialog that already asked whether to replace it.
 pub(super) fn save_confirmed_project_copy(root: &Path, target: &Path, bytes: &[u8]) -> Result<(), String> {
     let relative = copy_relative(root, target)?;
@@ -165,15 +157,34 @@ impl<T: Send + 'static> ProjectTask<T> {
     pub fn is_pending(&self) -> bool { self.pending.is_some() }
 
     pub fn start(&mut self, work: impl FnOnce() -> T + Send + 'static) -> Result<(), String> {
+        self.start_with(work, |work| work()).map_err(|(_, why)| why)
+    }
+
+    pub fn start_with<S: Send + 'static>(
+        &mut self,
+        state: S,
+        work: impl FnOnce(S) -> T + Send + 'static,
+    ) -> Result<(), (S, String)> {
         if self.is_pending() {
-            return Err("A save is already in progress.".into());
+            return Err((state, "A save is already in progress.".into()));
         }
         let (send, receive) = channel();
-        let thread = std::thread::Builder::new().name("hex-project-save".into())
-            .spawn(move || drop(send.send(work())))
-            .map_err(|why| format!("Can't start a project save: {why}"))?;
-        self.pending = Some((thread, receive));
-        Ok(())
+        let state = Arc::new(Mutex::new(Some(state)));
+        let for_thread = state.clone();
+        let thread = std::thread::Builder::new().name("hex-project-save".into()).spawn(move || {
+            let state = for_thread.lock().unwrap().take().expect("state for the save");
+            let _ = send.send(work(state));
+        });
+        match thread {
+            Ok(thread) => {
+                self.pending = Some((thread, receive));
+                Ok(())
+            }
+            Err(why) => {
+                let state = state.lock().unwrap().take().expect("state of the unstarted save");
+                Err((state, format!("Can't start a project save: {why}")))
+            }
+        }
     }
 
     pub fn finish(&mut self, until: Option<Instant>) -> Option<Result<T, String>> {
@@ -192,7 +203,57 @@ impl<T: Send + 'static> ProjectTask<T> {
     }
 }
 
+/// Snapshots wait their turn in the UI, where each result can advance the editor's saved version.
+pub(super) struct ProjectQueue<S, T> {
+    worker: ProjectTask<T>,
+    active: Option<S>,
+    waiting: VecDeque<S>,
+}
+
+impl<S, T> Default for ProjectQueue<S, T> {
+    fn default() -> Self {
+        Self { worker: ProjectTask::default(), active: None, waiting: VecDeque::new() }
+    }
+}
+
+impl<S: Clone + PartialEq + Send + 'static, T: Send + 'static> ProjectQueue<S, T> {
+    pub fn is_pending(&self) -> bool {
+        self.active.is_some() || !self.waiting.is_empty()
+    }
+
+    pub fn requests(&self) -> impl Iterator<Item = &S> {
+        self.active.iter().chain(&self.waiting)
+    }
+
+    pub fn push(&mut self, request: S) {
+        if self.waiting.back().or(self.active.as_ref()) != Some(&request) {
+            self.waiting.push_back(request);
+        }
+    }
+
+    pub fn start_next(&mut self, work: impl FnOnce(S) -> T + Send + 'static) -> Result<(), String> {
+        if self.active.is_none() {
+            if let Some(next) = self.waiting.pop_front() {
+                self.worker.start_with(next.clone(), work).map_err(|(_, why)| why)?;
+                self.active = Some(next);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, until: Option<Instant>) -> Option<Result<T, String>> {
+        let answer = self.worker.finish(until)?;
+        self.active = None;
+        Some(answer)
+    }
+
+    pub fn discard_waiting(&mut self) {
+        self.waiting.clear();
+    }
+}
+
 /// The text to write and the versions that the editor has approved for replacement.
+#[derive(Clone, PartialEq)]
 pub(super) struct TextWrite {
     pub path: PathBuf,
     pub text: String,
@@ -221,21 +282,67 @@ pub(super) enum TextSaveResult {
     Copy { source: PathBuf, target: PathBuf, text: String, result: Result<(), String> },
 }
 
-pub(super) type TextSaves = ProjectTask<TextSaveResult>;
+#[derive(Clone, PartialEq)]
+enum TextSave {
+    Update(Vec<TextWrite>),
+    Copy { source: PathBuf, target: PathBuf, text: String },
+}
 
-impl ProjectTask<TextSaveResult> {
+#[derive(Default)]
+pub(super) struct TextSaves(ProjectQueue<TextSave, TextSaveResult>);
+
+impl TextSaves {
+    pub fn is_pending(&self) -> bool { self.0.is_pending() }
+
+    /// Include a file in Save even if Undo took it back to the disk version while a newer write was pending.
+    pub fn writing(&self, path: &Path) -> bool {
+        self.0.requests().any(|request| match request {
+            TextSave::Update(writes) => writes.iter().any(|write| write.path == path),
+            TextSave::Copy { .. } => false,
+        })
+    }
+
     pub fn writes(&mut self, root: PathBuf, writes: Vec<TextWrite>) -> Result<(), String> {
         if writes.is_empty() {
             return Ok(());
         }
-        self.start(move || TextSaveResult::Update(writes.into_iter().map(|write| write.run(&root)).collect()))
+        self.0.push(TextSave::Update(writes));
+        self.start_next(root)
     }
 
     pub fn copy(&mut self, root: PathBuf, source: PathBuf, target: PathBuf, text: String) -> Result<(), String> {
-        self.start(move || {
-            let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
-            TextSaveResult::Copy { source, target, text, result }
+        self.0.push(TextSave::Copy { source, target, text });
+        self.start_next(root)
+    }
+
+    fn start_next(&mut self, root: PathBuf) -> Result<(), String> {
+        self.0.start_next(move |next| match next {
+            TextSave::Update(writes) => TextSaveResult::Update(writes.into_iter().map(|write| write.run(&root)).collect()),
+            TextSave::Copy { source, target, text } => {
+                let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
+                TextSaveResult::Copy { source, target, text, result }
+            }
         })
+    }
+
+    pub fn finish(&mut self, until: Option<Instant>) -> Option<Result<TextSaveResult, String>> {
+        self.0.finish(until)
+    }
+
+    /// Rebase queued writes against what this page just put on disk.
+    pub fn resume(&mut self, root: PathBuf, saved: impl Fn(&Path) -> Option<Vec<u8>>) -> Result<(), String> {
+        for request in &mut self.0.waiting {
+            if let TextSave::Update(writes) = request {
+                for write in writes {
+                    write.original = saved(&write.path);
+                }
+            }
+        }
+        self.start_next(root)
+    }
+
+    pub fn discard_waiting(&mut self) {
+        self.0.discard_waiting();
     }
 }
 
@@ -244,17 +351,16 @@ mod project_save_tests {
     use super::*;
 
     #[test]
-    fn copies_stay_in_the_project_and_preserve_an_existing_file() {
+    fn copies_stay_in_the_project() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let outside_file = outside.path().join("outside.material.hor");
-        assert!(save_project_copy(root.path(), &outside_file, b"outside").is_err());
-        assert!(save_project_copy(root.path(), Path::new("../outside.material.hor"), b"outside").is_err());
+        assert!(save_confirmed_project_copy(root.path(), &outside_file, b"outside").is_err());
+        assert!(save_confirmed_project_copy(root.path(), Path::new("../outside.material.hor"), b"outside").is_err());
         assert!(!outside_file.exists());
 
         let copy = root.path().join("materials/copy.material.hor");
-        save_project_copy(root.path(), &copy, b"copy").unwrap();
-        assert!(save_project_copy(root.path(), &copy, b"overwrite").is_err());
+        save_confirmed_project_copy(root.path(), &copy, b"copy").unwrap();
         assert_eq!(std::fs::read(copy).unwrap(), b"copy");
     }
 
@@ -272,7 +378,7 @@ mod project_save_tests {
         #[cfg(not(unix))]
         let root = real.clone();
         let target = real.canonicalize().unwrap().join("subfolder/brick.material.hor");
-        save_project_copy(&root, &target, b"mine").unwrap();
+        save_confirmed_project_copy(&root, &target, b"mine").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"mine");
         save_confirmed_project_copy(&root, &target, b"replacement").unwrap();
         assert_eq!(std::fs::read(target).unwrap(), b"replacement");
@@ -286,7 +392,7 @@ mod project_save_tests {
         std::os::unix::fs::symlink(other.path(), root.path().join("external")).unwrap();
         let relative = Path::new("external/brick.material.hor");
         assert!(project_file(root.path(), relative).is_err());
-        assert!(save_project_copy(root.path(), relative, b"outside").is_err());
+        assert!(save_confirmed_project_copy(root.path(), relative, b"outside").is_err());
         assert!(!other.path().join("brick.material.hor").exists());
     }
 
