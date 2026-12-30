@@ -2,6 +2,7 @@
 //! manifest. That says they need no administrator, so Windows doesn't guess from the word Setup that they do, and that this is an installer
 //! for the Windows of today, so it doesn't ask afterwards whether everything went well.
 
+#[cfg(windows)]
 const MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
     <requestedExecutionLevel level="asInvoker" uiAccess="false"/>

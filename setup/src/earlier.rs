@@ -8,6 +8,9 @@
 //! it into the folder for temporary files and starts the `Hex.Installer` there. That is our installer under this name, with everything in
 //! it. The earlier Hex Setup, and the updater on a Mac, put the whole package in the place of the old program instead, and start the `Hex`
 //! that is in it. That is our starter, which starts the installer beside it.
+//!
+//! On Linux the archives up to 5.1 count as an earlier one too. `install.sh`, or somebody by hand, has put one into a folder, and
+//! `installed_files.txt` in it names every file. This Hex may be installed into the same folder, beside those files.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -27,6 +30,10 @@ use crate::system::System;
 
 /// What the earlier installer wrote down about itself.
 pub const RECORD: &str = ".hex-install.json";
+/// What an archive for Linux says about itself, one name on a line.
+pub const ARCHIVE: &str = "installed_files.txt";
+/// The program in an archive.
+pub const ARCHIVE_PROGRAM: &str = "hex-ide";
 /// The name of the earlier program.
 pub const PROGRAM: &str = if cfg!(windows) { "Hex.exe" } else { "Hex" };
 /// The name of the earlier installer, in the folder `installer`.
@@ -75,6 +82,8 @@ struct Record {
 /// An earlier Hex in a folder.
 pub(crate) struct Earlier {
     root: PathBuf,
+    /// The file that names the others.
+    record: &'static str,
     files: Vec<Name>,
     written: SystemTime,
     pub(crate) choices: Choices,
@@ -83,10 +92,16 @@ pub(crate) struct Earlier {
 impl Earlier {
     /// Reads its record. There is nothing if no earlier Hex is there, or only a portable copy, which nobody installed.
     pub(crate) fn read(root: &Path) -> Result<Option<Self>> {
-        let path = disk::inside(root, &Name::new(RECORD).expect("a good name"))?;
-        let bytes = match disk::read_small(&path, RECORD_MOST) {
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
-            other => other.map_err(|error| disk::fault(&path, error))?,
+        let open = |record: &str| -> Result<Option<(PathBuf, Vec<u8>)>> {
+            let path = disk::inside(root, &Name::new(record).expect("a good name"))?;
+            match disk::read_small(&path, RECORD_MOST) {
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+                other => other.map(|bytes| Some((path.clone(), bytes))).map_err(|error| disk::fault(&path, error)),
+            }
+        };
+        let Some((path, bytes)) = open(RECORD)? else {
+            let archive = if cfg!(any(target_os = "linux", feature = "testing")) { open(ARCHIVE)? } else { None };
+            return archive.map(|(path, bytes)| Self::of_archive(root, &path, &bytes)).transpose();
         };
         let strange = |why: String| Fault::BadList(format!("{} {why}", path.display()));
         let record: Record = serde_json::from_slice(&bytes).map_err(|error| strange(format!("can't be read: {error}")))?;
@@ -94,34 +109,56 @@ impl Earlier {
             return Err(strange("belongs to another program".into()));
         }
         let written = fs::metadata(&path).and_then(|about| about.modified()).map_err(|error| disk::fault(&path, error))?;
-        Ok(Some(Self { root: root.into(), files: record.files, written, choices: record.integration.unwrap_or_default() }))
+        Ok(Some(Self { root: root.into(), record: RECORD, files: record.files, written, choices: record.integration.unwrap_or_default() }))
+    }
+
+    fn of_archive(root: &Path, path: &Path, bytes: &[u8]) -> Result<Self> {
+        let strange = |why: &str| Fault::BadList(format!("{} {why}", path.display()));
+        let text = std::str::from_utf8(bytes).map_err(|_| strange("isn't a text"))?;
+        let files: Vec<_> = text.lines().filter(|line| !line.is_empty()).map(|line| Name::new(line.strip_prefix("./").unwrap_or(line)).map_err(|_| strange("names a file outside of the folder"))).collect::<Result<_>>()?;
+        if !files.iter().any(|name| name.as_str() == ARCHIVE_PROGRAM) {
+            return Err(strange("belongs to another program"));
+        }
+        let written = fs::metadata(path).and_then(|about| about.modified()).map_err(|error| disk::fault(path, error))?;
+        Ok(Self { root: root.into(), record: ARCHIVE, files, written, choices: Choices { desktop_hex: false, ..Choices::default() } })
+    }
+
+    fn is_archive(&self) -> bool {
+        self.record == ARCHIVE
+    }
+
+    /// What it is called in a message.
+    fn called(&self) -> &'static str {
+        if self.is_archive() { "The Hex from the archive" } else { "Hex 4" }
     }
 
     /// Whether one of its programs runs.
     pub(crate) fn runs(&self) -> bool {
-        self.files.iter().filter(|name| name.as_str().ends_with(".exe") || [PROGRAM, "installer/Hex.Installer"].contains(&name.as_str())).any(|name| disk::runs(&name.under(&self.root)))
+        self.files.iter().filter(|name| name.as_str().ends_with(".exe") || [PROGRAM, "installer/Hex.Installer", ARCHIVE_PROGRAM].contains(&name.as_str())).any(|name| disk::runs(&name.under(&self.root)))
     }
 
     /// Removes it, and says whether nothing of it is left. What stays now is removed the next time, as its record goes last.
     fn remove(&self, system: &dyn System, talk: &mut dyn Talk) -> bool {
         if self.runs() {
-            talk.say(Event::Note(&format!("Hex 4 in {} is running. It is removed after it is closed", self.root.display())));
+            talk.say(Event::Note(&format!("{} in {} is running. It is removed after it is closed", self.called(), self.root.display())));
             return false;
         }
         let entries = system.withdraw_earlier(&self.root);
         if let Err(why) = &entries {
-            talk.say(Event::Note(&format!("A shortcut or registry entry of Hex 4 couldn't be removed: {why}")));
+            talk.say(Event::Note(&format!("A shortcut or an entry of the earlier Hex couldn't be removed: {why}")));
         }
         let mut left = self.remove_files(system);
-        remove_modules(&self.root, system, &mut left);
-        remove_leftovers(&self.root, system, talk, &mut left);
+        if !self.is_archive() {
+            remove_modules(&self.root, system, &mut left);
+            remove_leftovers(&self.root, system, talk, &mut left);
+        }
         if let Some(first) = left.first() {
-            talk.say(Event::Note(&format!("{} files of Hex 4 are in use and are removed next time, including {}", left.len(), first.display())));
+            talk.say(Event::Note(&format!("{} files of the earlier Hex are in use and are removed next time, including {}", left.len(), first.display())));
         }
         if entries.is_err() || !left.is_empty() {
             return false;
         }
-        disk::remove(&self.root.join(RECORD)).is_ok() && {
+        disk::remove(&self.root.join(self.record)).is_ok() && {
             disk::remove_empty(&self.root);
             true
         }
@@ -238,9 +275,9 @@ impl Work<'_> {
         let (mut found, mut known): (Vec<(PathBuf, Choices)>, _) = (Vec::new(), BTreeSet::new());
         for root in named.map(Path::to_path_buf).into_iter().chain(self.system.earlier()) {
             // An installed program is in one folder, however somebody wrote its path.
-            if self.home.root() != root
-                && known.insert(root.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase())
+            if known.insert(root.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase())
                 && let Ok(Some(earlier)) = Earlier::read(&root)
+                && (self.home.root() != root || earlier.is_archive())
             {
                 found.push((root, earlier.choices));
             }
@@ -278,7 +315,7 @@ impl Work<'_> {
                 }
                 // Nobody knows what is its own there, now or later.
                 Err(why @ (Fault::BadList(_) | Fault::Link(_))) => {
-                    self.talk.say(Event::Note(&format!("Hex 4 in {} was kept. {why}", root.display())));
+                    self.talk.say(Event::Note(&format!("The earlier Hex in {} was kept. {why}", root.display())));
                     true
                 }
                 Err(_) => false,
@@ -291,6 +328,13 @@ impl Work<'_> {
         self.enter();
         Ok(Done::Now)
     }
+}
+
+/// The files of an archive in this folder, by their first part. This Hex can be installed beside them.
+pub(crate) fn archive_in(root: &Path) -> Option<BTreeSet<String>> {
+    let earlier = Earlier::read(root).ok()??;
+    let first = |name: &Name| name.as_str().split('/').next().unwrap_or_default().to_owned();
+    earlier.is_archive().then(|| earlier.files.iter().map(first).chain([ARCHIVE.to_owned()]).collect())
 }
 
 /// Uninstalls the earlier Hex because somebody asked for that, whether or not this one is installed.

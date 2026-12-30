@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 mod windows;
 #[cfg(all(windows, not(feature = "testing")))]
 pub use self::windows::Windows;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::Linux;
 
 /// What Windows, macOS or Linux should know about HexRS.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,7 +103,12 @@ pub fn settings_folder(root: &Path) -> Option<PathBuf> {
 
 /// Where programs of this user are put if nobody says otherwise.
 pub fn usual_root() -> Option<PathBuf> {
-    if cfg!(windows) { user_folder().map(|folder| folder.join("Programs").join("HexRS")) } else { home().map(|home| home.join(".hexrs")) }
+    match std::env::consts::OS {
+        "windows" => user_folder().map(|folder| folder.join("Programs").join("HexRS")),
+        // Not beside the settings, as an uninstall clears this folder.
+        "macos" => user_folder().map(|folder| folder.join("HexRS Versions")),
+        _ => home().map(|home| home.join(".local/opt/hexrs")),
+    }
 }
 
 fn home() -> Option<PathBuf> {
@@ -120,11 +129,11 @@ fn user_folder() -> Option<PathBuf> {
     }
 }
 
-/// Linux and macOS, where the starters are all there is so far.
-#[cfg(all(not(windows), not(feature = "testing")))]
+/// macOS, where the starters are all there is so far.
+#[cfg(all(target_os = "macos", not(feature = "testing")))]
 pub struct Plain;
 
-#[cfg(all(not(windows), not(feature = "testing")))]
+#[cfg(all(target_os = "macos", not(feature = "testing")))]
 impl System for Plain {
     fn free(&self, folder: &Path) -> io::Result<u64> {
         fs4::available_space(folder)
@@ -142,7 +151,6 @@ impl System for Plain {
         Ok(())
     }
 
-    // An earlier Hex on Linux or macOS can be replaced when HexRS runs there.
     fn installed(&self) -> Option<PathBuf> {
         None
     }

@@ -3,12 +3,16 @@
 
 mod common;
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(windows)]
+use std::fs::OpenOptions;
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
 use common::*;
@@ -490,7 +494,7 @@ fn a_folder_that_isn_t_ours_is_never_touched() {
     fs::write(&person.root, "text").unwrap();
     person.setup("--modules hidl").badly(2);
     assert_eq!(fs::read_to_string(&person.root).unwrap(), "text");
-    for folder in ["profile/Local/HexRS/program", "profile/Local"] {
+    for folder in [format!("profile/Local/{SETTINGS}/program").as_str(), "profile/Local"] {
         let person = Person::with(&world, folder, world.list_file().display().to_string());
         let code = person.setup("--modules hidl").code;
         assert!([2, 24].contains(&code), "{folder} gave {code}");

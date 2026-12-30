@@ -351,6 +351,7 @@ impl Trust {
 
     /// The number of the next change.
     #[cfg(feature = "make")]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn next_change(&self) -> usize {
         self.0.len()
     }
@@ -384,6 +385,7 @@ fn parts(text: &str) -> (&str, Vec<&str>) {
 
 /// The line that names new keys and has to be signed with an old one.
 #[cfg(feature = "make")]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn change(number: usize, from: u64, keys: &[String]) -> String {
     format!("{CHANGE}{number} {from} {}", keys.join(" "))
 }

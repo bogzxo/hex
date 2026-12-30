@@ -308,7 +308,7 @@ fn uninstalling_leaves_nothing_but_the_settings_and_foreign_files() {
     let said = person.setup("--uninstall --settings recycle").well();
     assert!(said.out.contains("game.hor") && said.out.contains("notes.txt"), "{said:?}");
     assert_eq!(files(&person.root).len(), 2, "{:?}", files(&person.root));
-    assert_eq!(person.recycled(), ["0-HexRS", "0-changes.json"], "the settings and the changed file can be taken back");
+    assert_eq!(person.recycled(), [format!("0-{SETTINGS}"), "0-changes.json".to_owned()], "the settings and the changed file can be taken back");
     assert!(!person.settings().exists());
 }
 

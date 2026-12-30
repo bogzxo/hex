@@ -409,3 +409,31 @@ fn the_update_of_the_earlier_hex_is_really_ended_from_outside_a_bit_later() {
 fn the_update_of_the_earlier_hex_is_really_ended_from_outside_still_later() {
     the_earlier_update_is_ended_in((2..8).step_by(3));
 }
+
+/// Whatever ends the installer, one of the two starts, and the next try goes on.
+#[test]
+fn while_a_hex_from_an_archive_is_replaced() {
+    let world = World::small(&["5.2.0"]);
+    let line = |person: &Person| format!("--take-over {} --modules engine", person.root.display());
+    at_every_step(&world, |person| person.has_archive(&person.root), |person, ends| person.setup_with(&line(person), ends), |person, world| {
+        person.archive_is_whole(&person.root);
+        person.setup(&line(person)).well();
+        person.archive_is_whole(&person.root);
+        person.starts_here("5.2.0");
+        person.is_exactly(world, "5.2.0", "5.2.0", &MODULES);
+        settings_are_whole(person);
+    });
+    let runs = |person: &Person| {
+        person.has_archive(&person.root);
+        person.setup(&line(person)).well();
+        person.starts_here("5.2.0");
+        person.runs_well_here();
+    };
+    at_every_step(&world, runs, |person, ends| person.setup_with("--finish", ends), |person, _| {
+        person.starts_here("5.2.0");
+        person.setup("--finish").well();
+        person.archive_is_gone(&person.root);
+        person.starts_here("5.2.0");
+        settings_are_whole(person);
+    });
+}
