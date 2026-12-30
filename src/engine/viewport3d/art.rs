@@ -181,7 +181,13 @@ impl EngineWorkspaceView {
                         if let Some(fault) = &panel.fault {
                             return Err(fault.clone());
                         }
-                        let asset = named.ok_or("The asset is still being measured.")?;
+                        let asset = named.ok_or_else(|| {
+                            if view.art_catalogue.entries().contains_key(&panel.asset) {
+                                "Measuring the asset stopped before finishing."
+                            } else {
+                                "The asset is still being measured."
+                            }
+                        })?;
                         Some(asset.bounds.as_ref().copied().map_err(Clone::clone)?)
                     };
                     let art = Art {
@@ -350,6 +356,50 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn the_open_art_panel_remeasures_a_parent_when_a_nested_prefab_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let prefabs = root.path().join("prefabs");
+        std::fs::create_dir(&prefabs).unwrap();
+        let parent = prefabs.join("outer.prefab.hor");
+        let child = prefabs.join("inner.prefab.hor");
+        std::fs::write(&parent, "prefab 3d\nentity Outer: prefabs.inner {}\n").unwrap();
+        let inner = |width| format!("prefab 3d\nentity Inner {{ PrototypeBlock3D block {{ size: ({width}, 2, 2) }} }}\n");
+        std::fs::write(&child, inner(2)).unwrap();
+        let source = "scene 3d\nentity Block { PrototypeBlock3D block {} }\n";
+        let mut shown = Shown::new(source);
+        let view = shown.view_mut();
+        view.document = Some(Document::parse(root.path().join("Blocks.scene.hor"), source.into()).unwrap());
+        view.project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        view.choose(vec![0]);
+        view.dock_mut().set_files(Some(root.path()), vec![parent, child.clone()]);
+        view.begin_art();
+        let asset = "prefabs/outer.prefab.hor";
+        view.take_art(asset);
+        let measured_width = |view: &mut EngineWorkspaceView| {
+            let area = horizon::core::Rect::new(0.0, 0.0, 1440.0, 900.0);
+            let mut ctx = EventCtx::new(area, area, true, true, false, true, horizon_graphics::Font::default());
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                view.tick_building_assets(&mut ctx);
+                let viewport = view.view3d.get_mut().as_ref().unwrap();
+                assert_eq!(viewport.art.as_ref().unwrap().asset, asset);
+                if let Some(entry) = viewport.art_catalogue.get(asset) {
+                    let [a, b] = entry.bounds.as_ref().unwrap();
+                    break b.x - a.x;
+                }
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        assert_eq!(measured_width(view), 2.0);
+        std::fs::write(&child, inner(5)).unwrap();
+        view.scene_files_changed_3d(&[child], false);
+        assert_eq!(measured_width(view), 5.0);
+    }
 
     #[test]
     fn the_art_panel_measures_applies_and_undoes_a_fit_but_refuses_a_changed_scene() {

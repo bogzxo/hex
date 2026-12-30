@@ -319,6 +319,13 @@ impl DocumentWorld3D {
         self.waits_for_part |= self.spec.is_none();
     }
 
+    pub(super) fn document_includes(&self, path: &Path) -> Vec<String> {
+        let root = self.source.disk.root();
+        self.assets.document_dependencies(&path.to_string_lossy()).into_iter().filter_map(|file| {
+            Path::new(&file).strip_prefix(&root).ok().map(|path| path.to_string_lossy().replace('\\', "/"))
+        }).collect()
+    }
+
     /// Brings the world to what the document says. Whether anything was done.
     pub fn read(&mut self, document: &Document) -> bool {
         if self.revision == document.revision() {
