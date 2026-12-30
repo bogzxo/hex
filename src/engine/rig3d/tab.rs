@@ -18,7 +18,7 @@ use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::SceneOverlay;
+use horizon_ui::overlay::{Form, SceneOverlay, Shape};
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
@@ -314,8 +314,7 @@ impl RigTab {
     fn hair_event(&mut self, ctx: &mut EventCtx, event: &Event, view: Rect) -> bool {
         match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left
-                && view.contains(p.position) && !event.modifiers.alt && !self.stage.hand
-                && !self.stage.is_held() && self.room.is_some() =>
+                && view.contains(p.position) && !self.stage.hand && !self.stage.is_held() && self.room.is_some() =>
             {
                 self.hair_pointer.next = Some((p.position, HairPickFor::Start(event.modifiers)));
                 self.hair_pointer.released = false;
@@ -349,6 +348,32 @@ impl RigTab {
             _ => return false,
         }
         true
+    }
+
+    fn hair_region(&self, page: &dyn PageModel, theme: &horizon_ui::Theme, view: Rect) -> Option<Shape> {
+        let sight = self.stage.sight(view);
+        let mut points: Vec<_> = page.region_roots().into_iter().filter_map(|(strand, root)| {
+            let pose = self.stage.extractor.strand_pose_of(self.figure, strand)?;
+            let root = pose.transform_point3(root);
+            Some((sight.on_screen(root)?, root))
+        }).collect();
+        points.sort_unstable_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
+        let chain = |points: &mut dyn Iterator<Item = &(Vec2, Vec3)>| {
+            let mut sides: Vec<(Vec2, Vec3)> = vec![];
+            for &(screen, world) in points {
+                while let [.., (before, _), (end, _)] = sides.as_slice() {
+                    if (end - before).perp_dot(screen - end) > 0.0 {
+                        break;
+                    }
+                    sides.pop();
+                }
+                sides.push((screen, world));
+            }
+            sides.pop();
+            sides.into_iter().map(|(_, place)| place)
+        };
+        let places: Vec<_> = chain(&mut points.iter()).chain(chain(&mut points.iter().rev())).collect();
+        (places.len() >= 3).then(|| Shape::new(Form::Line { places, is_closed: true }).lined(1.5, theme.accent))
     }
 
     fn strand_of(&self, hit: &Pick3D) -> Option<StrandLook> {
@@ -1284,7 +1309,8 @@ impl FileEditor for RigTab {
             let page = paged.page.borrow();
             let mut overlay = SceneOverlay::<u32>::default();
             if self.room.is_some() {
-                overlay.shapes = page.shapes(ctx.theme, &self.place()).into_iter().collect();
+                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter()
+                    .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();
             if held.is_none() {

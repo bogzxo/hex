@@ -12,7 +12,8 @@ use glam::{Affine3A, Vec3};
 use horizon::assets3d::AssetPath;
 use horizon::components3d::Hair3D;
 use horizon::hair3d::{HairEdit, HairTool};
-use horizon::render3d::hair::{Brush, HairStyle};
+use horizon::render3d::StrandAt;
+use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, LONGEST};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
@@ -41,6 +42,10 @@ const RADIUS: &str = "radius";
 const STRENGTH: &str = "strength";
 const FALLOFF: &str = "falloff";
 const MIRROR: &str = "mirror";
+const REGIONS: &str = "regions";
+const LENGTH: &str = "region-length";
+const DENSITY: &str = "region-density";
+const REGION_NAMES: [&str; 5] = ["Fringe", "Crown", "Sides", "Nape", "Tail"];
 /// The least and the most of each. The radius is in meters, the others are shares.
 const RADII: [f64; 2] = [0.005, 0.1];
 const STRENGTHS: [f64; 2] = [0.05, 1.0];
@@ -68,6 +73,13 @@ struct Over {
     place: Vec3,
     ahead: Vec3,
     pose: Affine3A,
+}
+
+struct RegionDrag {
+    region: HairRegion,
+    plane: Vec3,
+    ahead: Vec3,
+    last: f32,
 }
 
 /// What a thread reads: the hair, and the fingerprint of its file.
@@ -131,6 +143,8 @@ pub(super) struct HairPage {
     tool: HairTool,
     brush: Brush,
     held: Option<Held>,
+    region: Option<HairRegion>,
+    region_drag: Option<RegionDrag>,
     /// Where the pointer is on the hair, and the way the camera looks there.
     over: Option<Over>,
     /// How the hair of the selected entity looks, without what makes it longer or thinner than its file says.
@@ -186,6 +200,7 @@ impl HairPage {
         (self.reads, self.is_read) = (Some(receive), true);
         (self.open, self.held, self.over, self.other, self.wrong) = (None, None, None, None, None);
         self.read_notice = None;
+        self.region_drag = None;
         self.check_again = false;
         self.checking = None;
         self.shows_saved = false;
@@ -228,6 +243,19 @@ impl HairPage {
             Block::Row(mirror.changed(self.brush.is_mirrored != usual.is_mirrored)),
         ];
         if let Some(open) = &self.open {
+            if let Some((length, density)) = self.region.and_then(|region| open.edit.region_amounts(region)) {
+                let field = |id, name, value, high| Block::Row(PageRow::new(id, name, Holds::Number {
+                    value: f64::from(value),
+                    range: [0.0, high],
+                    step: 0.05,
+                    unit: Unit::PERCENT,
+                    has_slider: false,
+                    is_whole: false,
+                }));
+                blocks.push(Block::section(REGION_NAMES[self.region.unwrap() as usize]));
+                blocks.push(field(LENGTH, "Length", length, f64::from(LONGEST)));
+                blocks.push(field(DENSITY, "Density", density, f64::from(u8::MAX) / f64::from(DENSE)));
+            }
             let groom = open.edit.groom();
             blocks.push(Block::section("Hair"));
             blocks.push(Block::Row(PageRow::value("Strands", groom.strands().to_string())));
@@ -247,6 +275,22 @@ impl HairPage {
         if !value.is_nan() {
             *own = value.clamp(low, high) as f32;
             self.revision += 1;
+        }
+    }
+
+    fn choose_region(&mut self, region: HairRegion) {
+        if self.region != Some(region) {
+            self.region = Some(region);
+            self.revision += 1;
+        }
+    }
+
+    fn adjust_region(&mut self, length: Option<f32>, density: Option<f32>) {
+        self.let_go(true);
+        if let Some((open, region)) = self.open.as_mut().zip(self.region) {
+            let changed = open.edit.set_region(region, length, density);
+            open.edit.end_stroke();
+            self.revision += u64::from(changed);
         }
     }
 
@@ -444,12 +488,13 @@ impl HairPage {
         let Some(look) = &self.wanted else { return };
         let file = look.groom.as_str();
         let changes_file = !file.is_empty() && file != self.file;
-        if changes_file && (self.held.is_some() || self.has_changes() || self.aside.as_ref().is_some_and(|aside| aside.edit.is_changed())) {
+        if changes_file && (self.held.is_some() || self.region_drag.is_some() || self.has_changes() || self.aside.as_ref().is_some_and(|aside| aside.edit.is_changed())) {
             return;
         }
         if changes_file {
             self.file = file.to_owned();
             (self.aside, self.is_back, self.said) = (None, false, None);
+            self.region = None;
             if self.is_read {
                 self.read();
             }
@@ -503,7 +548,22 @@ impl PageModel for HairPage {
                 parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected));
             }
             Side::Cards => {}
-            Side::Right => parts.details(PAGE, self.page()),
+            Side::Right => {
+                if let Some(open) = &self.open {
+                    parts.head(REGIONS, "Regions", vec![]);
+                    let lines = HairRegion::ALL.into_iter().map(|region| {
+                        let amounts = open.edit.region_amounts(region);
+                        ListLine {
+                            name: REGION_NAMES[region as usize].to_owned(),
+                            is_quiet: amounts.is_none(),
+                            says: amounts.map(|(length, density)| (format!("{length:.1}?  {density:.1}?"), Tone::Neutral)).into_iter().collect(),
+                            ..ListLine::default()
+                        }
+                    }).collect::<Vec<_>>();
+                    parts.list(REGIONS, Rows::new(Rc::new(lines)).chosen(self.region.map(|region| region as usize)));
+                }
+                parts.details(PAGE, self.page());
+            }
         }
     }
 
@@ -517,6 +577,13 @@ impl PageModel for HairPage {
             Said::Chose(Some(index)) if part == TOOL => {
                 self.choose_tool(index);
             }
+            Said::Chose(Some(index)) if part == REGIONS => {
+                if let Some(&region) = HairRegion::ALL.get(index) {
+                    self.choose_region(region);
+                }
+            }
+            Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
+            Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
             Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
             Said::Details(DetailsEvent::Switched(id, is_on)) if id == MIRROR => {
                 self.brush.is_mirrored = is_on;
@@ -718,6 +785,14 @@ impl PageModel for HairPage {
 
     fn grab(&mut self, look: &Look, held: Modifiers) -> bool {
         if self.shows_saved { return false; }
+        if held.alt {
+            let Some(hit) = look.strand else { return false };
+            let Some(region) = self.open.as_ref().and_then(|open| open.edit.strand_region(hit.at.number)) else { return false };
+            self.choose_region(region);
+            self.over = None;
+            self.region_drag = Some(RegionDrag { region, plane: hit.position, ahead: look.ahead, last: hit.position.y });
+            return true;
+        }
         self.see(Some(look));
         let Some(Over { place: last, ahead, pose }) = self.over else { return false };
         self.said = None;
@@ -728,6 +803,17 @@ impl PageModel for HairPage {
     }
 
     fn drag(&mut self, look: &Look) {
+        if let Some(drag) = &mut self.region_drag {
+            if let Some(open) = &mut self.open
+                && let Some(point) = plane_meets(look.ray, drag.plane, drag.ahead)
+                && let Some((length, _)) = open.edit.region_amounts(drag.region)
+            {
+                let length = length + (point.y - drag.last) * 4.0;
+                self.revision += u64::from(open.edit.set_region(drag.region, Some(length), None));
+                drag.last = point.y;
+            }
+            return;
+        }
         let Some(held) = &self.held else { return };
         let pose = held.pose;
         let back = pose.inverse();
@@ -747,7 +833,8 @@ impl PageModel for HairPage {
 
     /// The stroke is one step of Undo.
     fn let_go(&mut self, keeps: bool) {
-        let (Some(_), Some(open)) = (self.held.take(), &mut self.open) else { return };
+        let was_held = self.held.take().is_some() | self.region_drag.take().is_some();
+        let Some(open) = self.open.as_mut().filter(|_| was_held) else { return };
         if keeps {
             open.edit.end_stroke();
             // There is another way to go now.
@@ -781,6 +868,10 @@ impl PageModel for HairPage {
         let groom = self.open.as_ref()?.edit.groom();
         let padding = Vec3::splat(0.04);
         Some((groom.low - padding, groom.high + padding))
+    }
+
+    fn region_roots(&self) -> Vec<(StrandAt, Vec3)> {
+        self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_roots(region))
     }
 
     fn shapes(&self, theme: &Theme, _: &Affine3A) -> Vec<Shape> {
@@ -910,6 +1001,36 @@ mod tests {
         let ring = page.over.unwrap().pose.transform_point3(got);
         assert_eq!(got, guide.place);
         assert!(ring.distance(position) < 1.0e-6);
+    }
+
+    #[test]
+    fn a_drag_on_a_posed_strand_edits_its_whole_region_once() {
+        use super::super::page::StrandLook;
+        let (_, mut page, ..) = page("region");
+        let region = page.open.as_ref().unwrap().edit.strand_region(0).unwrap();
+        let before = page.open.as_ref().unwrap().edit.region_amounts(region).unwrap();
+        let position = Vec3::new(0.4, 1.52, 0.2);
+        let mut look = Look {
+            ray: (position + Vec3::Z, Vec3::NEG_Z),
+            ahead: Vec3::NEG_Z,
+            model: Affine3A::IDENTITY,
+            pick_strands: true,
+            strand: Some(StrandLook { at: StrandAt { number: 0, along: 0.4 }, position, pose: Affine3A::IDENTITY }),
+        };
+        assert!(page.grab(&look, Modifiers { alt: true, ..Modifiers::default() }));
+        assert_eq!(page.region, Some(region));
+        assert!(!page.region_roots().is_empty());
+        look.ray.0 += Vec3::Y * 0.04;
+        page.drag(&look);
+        look.ray.0 += Vec3::Y * 0.04;
+        page.drag(&look);
+        page.let_go(true);
+        assert_eq!(page.steps(), [true, false]);
+        let after = page.open.as_ref().unwrap().edit.region_amounts(region).unwrap();
+        assert!(after.0 > before.0 && after.1 == before.1);
+        page.history(false);
+        assert_eq!(page.open.as_ref().unwrap().edit.region_amounts(region), Some(before));
+        assert!(!page.is_changed());
     }
 
     #[test]

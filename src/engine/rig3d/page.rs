@@ -208,6 +208,8 @@ pub(super) trait PageModel {
     }
     /// The part of the model this page frames, in the model's space.
     fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
+    /// Scalp points of the selected hair region, with their strands for the preview pose.
+    fn region_roots(&self) -> Vec<(horizon::render3d::StrandAt, Vec3)> { vec![] }
     /// What is drawn over the viewport.
     fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
         vec![]
