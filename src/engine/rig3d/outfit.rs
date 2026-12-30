@@ -1076,6 +1076,51 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_save_preserves_outfit_history_and_queues_newer_edits() {
+        use crate::engine::EngineWorkspaceView;
+        use crate::engine::project_names::ProjectNames;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer"), ("shirt", "top")]);
+        own.root = root.path().to_owned();
+        let [coat, shirt] = [path("coat"), path("shirt")];
+        let paths = [own.root.join(coat.as_str()), own.root.join(shirt.as_str())];
+        std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+        let mut names = ProjectNames::default();
+        for (garment, file) in [&coat, &shirt].into_iter().zip(&paths) {
+            std::fs::write(file, own.saved[garment].write().unwrap()).unwrap();
+        }
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        own.change(&coat, "support arms", |file| file.support.arms = 0.3);
+        own.change(&shirt, "support arms", |file| file.support.arms = 0.4);
+
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save().unwrap();
+        // Simulate the file index reporting only the first completed write in this batch.
+        let before = std::fs::read_to_string(&paths[0]).unwrap();
+        std::fs::write(&paths[0], own.now.files[&coat].write().unwrap()).unwrap();
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        std::fs::write(&paths[0], before).unwrap();
+        assert_eq!(own.back.len(), 2);
+        own.change(&coat, "support arms", |file| file.support.arms = 0.6);
+        own.save().unwrap();
+        own.change(&coat, "support arms", |file| file.support.arms = 0.8);
+        drop(disk);
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
+        assert!(own.asks().is_empty() && own.is_changed());
+        let written = GarmentFile::read(&std::fs::read_to_string(&paths[0]).unwrap()).unwrap();
+        assert_eq!(written.support.arms, 0.6);
+        assert_eq!(own.now.files[&coat].support.arms, 0.8);
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        own.history(false);
+        assert_eq!(own.now.files[&coat].support.arms, 0.6);
+        assert!(!own.is_changed());
+    }
+
+    #[test]
     fn undo_restores_a_garment_after_accepting_its_deletion() {
         let folder = tempfile::tempdir().unwrap();
         let mut own = outfit(&[("coat", "outer")]);

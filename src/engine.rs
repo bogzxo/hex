@@ -898,6 +898,7 @@ impl EngineWorkspaceView {
         }
         // The files of a project wait behind another one. Without any, only what isn't saved stays.
         if self.root.is_none() {
+            self.finish_saves();
             self.open_documents.retain(|_, document| document.dirty());
             self.editors.close_saved();
         }

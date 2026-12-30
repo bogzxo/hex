@@ -765,6 +765,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saving_a_new_material_edit_while_another_write_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let original = "material Brick { roughness: 0.8 }";
+        std::fs::write(&file, original).unwrap();
+        let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+        page.bench.learn(Texts::from([(material.clone(), original.into())]), &mut page.now);
+
+        let first = "material Brick { roughness: 0.4 }";
+        let second = "material Brick { roughness: 0.2 }";
+        let disk = EngineWorkspaceView::hold_project_writer();
+        page.now.insert(material.clone(), first.into());
+        page.save().unwrap();
+        page.save().unwrap();
+        page.now.insert(material.clone(), second.into());
+        page.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        drop(disk);
+        assert_eq!(page.finished_saves(None), [Ok(file.clone()), Ok(file.clone())]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), second);
+        assert!(page.asks().is_empty() && !page.is_changed());
+
+        // A conflict cancels the queued follow-up and keeps both versions for the question.
+        let other = "material Brick { roughness: 0.6 }";
+        let disk = EngineWorkspaceView::hold_project_writer();
+        page.now.insert(material.clone(), first.into());
+        page.save().unwrap();
+        page.now.insert(material.clone(), original.into());
+        page.save().unwrap();
+        std::fs::write(&file, other).unwrap();
+        drop(disk);
+        assert!(page.finished_saves(None).is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        assert_eq!(page.asks(), [file]);
+        assert!(page.asks().is_empty() && page.is_changed());
+        assert_eq!(&*page.now[&material], original);
+    }
+
+    #[test]
     fn undo_restores_a_material_after_accepting_its_deletion() {
         let root = tempfile::tempdir().unwrap();
         let material = AssetPath::new("brick.material.hor");

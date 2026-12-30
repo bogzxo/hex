@@ -697,6 +697,11 @@ impl FileEditors {
 }
 
 impl EngineWorkspaceView {
+    #[cfg(test)]
+    pub(crate) fn hold_project_writer() -> std::sync::MutexGuard<'static, ()> {
+        PROJECT_WRITER.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Opens the editor of a file in place of the scene, or brings it back to the front. `make` gets the models of the project.
     #[allow(dead_code)] // for the Rig Editor
     pub(super) fn open_editor(
