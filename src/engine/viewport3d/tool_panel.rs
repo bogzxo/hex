@@ -68,6 +68,7 @@ pub(super) enum Line {
     Add(u8, &'static str, &'static str),
     /// What came of it. With a hint it can be pressed.
     Said(u8, String, &'static str),
+    Readout(String, String),
     /// Something that isn't as somebody may expect it.
     Note(String),
     /// Beside each other. The last one is what the panel is there for.
@@ -118,6 +119,7 @@ pub(super) fn paint(
             Line::Slide(..) | Line::Range(..) => 38.0,
             Line::Pick(..) | Line::Menu(..) => height::BUTTON + space::INNER,
             Line::Switch(..) | Line::Choice(..) | Line::NamedPick(..) | Line::Number(..) | Line::NumberAction { .. } => height::BUTTON,
+            Line::Readout(..) => NOTE_LINE + space::INNER,
             Line::Swatches(..) => tool_rows::SWATCH_ROW,
             Line::Section("") => space::INNER,
             Line::Section(_) => height::BADGE + space::INNER,
@@ -294,6 +296,10 @@ pub(super) fn paint(
                         let area = Rect::new(row.x, row.y + at as f32 * NOTE_LINE, row.width, NOTE_LINE);
                         parts::word(ctx.canvas, ctx.font, area, line, text::SMALL, t.warning());
                     }
+                }
+                Line::Readout(label, value) => {
+                    parts::word(ctx.canvas, ctx.font, row, label, text::SMALL, t.quiet());
+                    parts::word_at_end(ctx.canvas, ctx.font, row, value, text::SMALL, t.ink());
                 }
                 Line::Progress(said) => tool_rows::progress_label(ctx, row, said),
                 Line::Buttons(all) | Line::Actions(all, _) | Line::Footer(all, _) => {

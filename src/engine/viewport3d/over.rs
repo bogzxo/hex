@@ -379,7 +379,7 @@ impl EngineWorkspaceView {
             self.lay_brush(over, theme, view, sight, rows, pointer);
         }
         if let (Some(document), Some(index)) = (&self.document, self.selected()) {
-            for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
+            view.draw_plan(over, document, index, theme);
             for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
             if let Some(distance) = view.shape_handles(over, document, index, sight, theme).or_else(|| view.plan_distance()) {
                 over.plates.push(Plate::new(PlateCorner::BottomLeft).line(distance));
@@ -441,13 +441,14 @@ impl EngineWorkspaceView {
             over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(theme.accent));
         }
         let path = match &view.plan {
-            Some(panel) if panel.handles() => super::super::path3d::Path::of(document, index),
-            Some(_) => None,
+            Some(panel) => panel.corner_height().and_then(|height| {
+                super::super::path3d::Path::of(document, index).map(|path| path.on_plan_edge(height))
+            }),
             None => self.chosen_path().map(|(_, path)| path),
         };
         if let Some(path) = path {
-            for shape in path.shapes(theme) {
-                over.shapes.push(shape);
+            if view.plan.is_none() {
+                over.shapes.extend(path.shapes(theme));
             }
             path.handles(sight, theme, &mut over.handles, Grasp::Path);
             if view.wayside.is_some() {
