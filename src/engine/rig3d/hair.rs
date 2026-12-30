@@ -2028,14 +2028,21 @@ mod tests {
             assert!(began.elapsed() <= Duration::from_millis(16), "drag took {:?}", began.elapsed());
         }
         let shapes = page.shapes(&Theme::default(), &Affine3A::IDENTITY);
-        let [_, Shape { form: Form::Arrow { from, to, .. }, .. }, _, Shape { form: Form::Arrow { from: mirror_from, to: mirror_to, .. }, .. }] =
-            shapes.as_slice() else { panic!("the moving brush and its mirror each show an arrow") };
+        let arrows = shapes.iter().filter_map(|shape| match &shape.form {
+            Form::Arrow { from, to, .. } => Some((from, to)),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let [(from, to), (mirror_from, mirror_to)] = arrows.as_slice() else {
+            panic!("the moving brush and its mirror each show an arrow");
+        };
         assert!((to.x - from.x) * (mirror_to.x - mirror_from.x) < 0.0);
         page.brush.is_mirrored = false;
         assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 2);
         page.brush.is_mirrored = true;
         page.let_go(true);
-        assert_eq!(page.shapes(&Theme::default(), &Affine3A::IDENTITY).len(), 2);
+        let shapes = page.shapes(&Theme::default(), &Affine3A::IDENTITY);
+        assert!(matches!(shapes.as_slice(), [Shape { form: Form::Line { is_closed: true, .. }, .. }, dashes @ ..]
+            if !dashes.is_empty() && dashes.iter().all(|shape| matches!(shape.form, Form::Line { is_closed: false, .. }))));
         assert!(page.is_changed() && page.steps() == [true, false]);
         let combed = page.style().unwrap().clone();
         page.show(&mut world, figure, true);
