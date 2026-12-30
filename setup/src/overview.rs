@@ -91,6 +91,24 @@ pub fn load_of(list: &List, modules: &[String]) -> u64 {
     list.packs.iter().filter(|pack| pack.from.is_none() && pack.files.iter().any(|file| files.contains(file))).map(|pack| pack.size).sum()
 }
 
+/// Each full download belongs to the first selected module in display order that needs one of its files.
+pub fn download_shares<'a>(list: &'a List, selected: &[String]) -> Vec<(&'a str, u64)> {
+    let modules: Vec<_> = list.modules.iter().filter(|module| selected.contains(&module.id)).collect();
+    let mut owners = std::collections::BTreeMap::new();
+    for (at, module) in modules.iter().enumerate() {
+        for file in &module.files {
+            owners.entry(file.sha256).or_insert(at);
+        }
+    }
+    let mut shares: Vec<_> = modules.iter().map(|module| (module.id.as_str(), 0)).collect();
+    for pack in list.packs.iter().filter(|pack| pack.from.is_none()) {
+        if let Some(&at) = pack.files.iter().filter_map(|file| owners.get(file)).min() {
+            shares[at].1 += pack.size;
+        }
+    }
+    shares
+}
+
 /// Looks at the folder that an order is about. It changes nothing.
 pub fn look(order: &Order, trust: &Trust, system: &dyn System) -> Result<Overview> {
     let own = order::this_program()?;

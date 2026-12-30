@@ -6,6 +6,7 @@ use horizon::glam::Vec2;
 use horizon::graphics::Font;
 use horizon::ui::controls::Label;
 use horizon::ui::look::{height, parts, text};
+use horizon::ui::panels::ScrollPanel;
 use horizon::ui::theme::Tone;
 use horizon::ui::{Button, Ui, Variant, Widget, WidgetId};
 
@@ -32,11 +33,14 @@ pub enum Slot {
     Shares,
     Step(usize),
     Note,
+    ModuleList,
+    Foot,
 }
 
 /// A control in its place.
 pub struct Placed {
-    add: Box<dyn FnOnce(&mut Ui) -> WidgetId>,
+    add: Box<dyn FnOnce(&mut Ui, Option<WidgetId>) -> WidgetId>,
+    parent: Option<Slot>,
     area: Rect,
     act: Option<Act>,
     /// What it is called for a test that presses it.
@@ -117,7 +121,8 @@ impl Page {
     }
 
     pub fn put(&mut self, widget: impl Widget, area: Rect) -> &mut Placed {
-        self.placed.push(Placed { add: Box::new(move |ui| ui.add(widget)), area, act: None, name: String::new(), slot: None, font: None, is_on: true });
+        let add = move |ui: &mut Ui, parent| match parent { Some(id) => ui.add_child(id, widget), None => ui.add(widget) };
+        self.placed.push(Placed { add: Box::new(add), parent: None, area, act: None, name: String::new(), slot: None, font: None, is_on: true });
         self.placed.last_mut().expect("it was just put there")
     }
 
@@ -194,6 +199,29 @@ impl Page {
         placed
     }
 
+    /// Gives the module rows their own scrolling viewport, leaving the header and footer in place.
+    pub fn module_rows(&mut self, rows: Vec<(Row, Option<Act>)>, bottom: f32) {
+        let reach = crate::row::Kind::Module.reach();
+        let wide = WIDE + 2.0 * reach;
+        let total: f32 = rows.iter().map(|(row, _)| row.height(wide)).sum();
+        let view = total.min((bottom - self.y).max(0.0));
+        let mut scroll = ScrollPanel::new();
+        scroll.wheel_step = 46.0;
+        scroll.set_viewport_height(view);
+        scroll.set_content_height(total);
+        let x = LEFT - reach;
+        self.put(scroll, Rect::new(x, self.y, wide + 8.0, view)).slot(Slot::ModuleList);
+        self.y += view;
+        let mut y = 0.0;
+        for (row, act) in rows {
+            let high = row.height(wide);
+            let name = row.name.clone();
+            let item = self.put(row, Rect::new(0.0, y, wide, high));
+            (item.parent, item.act, item.name) = (Some(Slot::ModuleList), act, name);
+            y += high;
+        }
+    }
+
     /// A line with a button at its end.
     pub fn row_with(&mut self, mut row: Row, button: &str, act: Act) {
         let wide = Button::new(button).width(&Font::ui()).ceil();
@@ -257,7 +285,7 @@ impl Page {
         shown.clear(ui);
         if let Some(said) = self.said.take() {
             let area = Rect::new(self.left, FOOT, (self.right - self.left - GAP).max(0.0), HIGH - FOOT);
-            self.put(said, area);
+            self.put(said, area).slot(Slot::Foot);
         }
         if self.is_careful && let Some(at) = self.placed.iter().position(|placed| placed.act == self.first) {
             // The last one, where Shift+Tab begins.
@@ -265,7 +293,8 @@ impl Page {
             self.placed.push(careful);
         }
         for placed in self.placed {
-            let id = (placed.add)(ui);
+            let parent = placed.parent.and_then(|slot| shown.slot(slot));
+            let id = (placed.add)(ui, parent);
             ui.set_style(id, at(placed.area));
             if let Some(font) = placed.font {
                 ui.set_font(id, Some(font));
@@ -302,7 +331,7 @@ pub fn at(area: Rect) -> horizon::ui::prelude::Style {
 }
 
 /// One line in the foot, in the middle of its height.
-struct FootNote(String, Tone);
+pub(super) struct FootNote(pub(super) String, Tone);
 
 impl Widget for FootNote {
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {

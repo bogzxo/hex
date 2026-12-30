@@ -16,7 +16,7 @@ use horizon::prelude::GameEngine;
 use horizon::ui::controls::Label;
 
 use crate::act::{Act, Kit, Tab};
-use crate::page::{FOOT, Slot};
+use crate::page::{FOOT, FootNote, Slot};
 use crate::row::{Mark, Row, Shares};
 use crate::window::{Bell, Setup, View};
 use crate::worker::{Help, Job, Say, Trouble, Worker};
@@ -65,7 +65,9 @@ fn listed(list: List, missing: Vec<String>, offline: bool) -> Say {
 fn release_samples(list: &mut List) {
     for (id, name, about, load) in [
         ("forest", "Forest Sample", "Streamed 3D landscape with trees, rivers and a first-person player", 44),
-        ("bistro", "Bistro Sample", "Breakable Paris street and restaurant. Amazon Lumberyard, CC BY 4.0.", 288),
+        ("bistro", "Bistro Sample", "Breakable Paris street and restaurant, by Amazon Lumberyard (CC BY 4.0)", 288),
+        ("clothes", "Clothes", "Clothes and accessories for the wardrobe and sample projects", 76),
+        ("characters", "Characters", "One additional female character with rig, hair and textures", 22),
     ] {
         let sha256 = Digest::of(id.as_bytes());
         list.modules.push(Module {
@@ -74,6 +76,13 @@ fn release_samples(list: &mut List) {
             files: vec![Entry { name: Name::new(format!("samples/{id}/project.hor")).unwrap(), size: (load + 12) * MEGA, sha256, top: false, run: false }],
         });
         list.packs.push(Pack { address: format!("{id}.zst"), size: load * MEGA, sha256: Digest::of(format!("{id} pack").as_bytes()), files: vec![sha256], from: None });
+    }
+    let mut shared = list.module("grounds").unwrap().files[0].clone();
+    shared.name = Name::new("samples/forest/terrain.exe").unwrap();
+    list.modules.iter_mut().find(|module| module.id == "forest").unwrap().files.push(shared);
+    // Independent rounding would also make the visible shares disagree with the footer.
+    for pack in list.packs.iter_mut().take(3) {
+        pack.size += 49_000;
     }
 }
 
@@ -143,8 +152,12 @@ impl Window {
     }
 
     fn enter(&mut self) {
+        self.key(Key::Enter);
+    }
+
+    fn key(&mut self, key: Key) {
         for down in [true, false] {
-            self.engine.push_input(InputEvent::key(Key::Enter, down));
+            self.engine.push_input(InputEvent::key(key, down));
             self.engine.tick(0.016);
         }
         self.tick();
@@ -154,13 +167,21 @@ impl Window {
     fn is_sound(&self) {
         let setup = self.setup();
         let view = &setup.view;
-        let areas: Vec<Rect> = setup.shown.all().iter().map(|id| setup.ui.bounds(*id).unwrap()).collect();
+        let viewport = setup.shown.slot(Slot::ModuleList);
+        let visible = |id| {
+            let area = setup.ui.bounds(id).unwrap();
+            match viewport.filter(|parent| setup.ui.parent(id) == Some(*parent)) {
+                Some(parent) => area.intersection(setup.ui.bounds(parent).unwrap()),
+                None => Some(area),
+            }
+        };
+        let areas: Vec<Rect> = setup.shown.all().iter().filter_map(|id| visible(*id)).collect();
         for area in &areas {
             assert!(area.x >= 290.0 && area.right() <= 892.0 && area.y >= 38.0 && area.bottom() <= 600.5, "{view:?}: {area:?} is outside");
             // The foot begins under everything else.
             assert!(area.bottom() <= FOOT + 0.5 || area.y >= FOOT, "{view:?}: {area:?} lies over the foot");
         }
-        let controls: Vec<(Rect, &str)> = setup.shown.controls.iter().map(|(id, _, name)| (setup.ui.bounds(*id).unwrap(), name.as_str())).collect();
+        let controls: Vec<(Rect, &str)> = setup.shown.controls.iter().filter_map(|(id, _, name)| Some((visible(*id)?, name.as_str()))).collect();
         for (at, (area, name)) in controls.iter().enumerate() {
             assert!(!name.trim().is_empty(), "{view:?}: a control without a name");
             for (other, theirs) in &controls[at + 1..] {
@@ -227,7 +248,7 @@ fn bistro_is_an_unchecked_download_in_online_setup() {
     release_samples(&mut list);
     let total = hexrs_setup::overview::load_of(&list, &list.modules.iter().map(|module| module.id.clone()).collect::<Vec<_>>());
     window.say(listed(list, vec![], false));
-    assert_eq!(window.setup().wanted().len(), 7);
+    assert_eq!(window.setup().wanted().len(), 9);
     assert_eq!(window.setup().sizes(&window.setup().wanted())[0], total - 288 * MEGA);
     window.press("Custom...");
     window.is_sound();
@@ -235,6 +256,17 @@ fn bistro_is_an_unchecked_download_in_online_setup() {
     let row = setup.shown.control(&Act::Module("bistro".into())).unwrap();
     let row = setup.ui.get::<Row>(row).unwrap();
     assert_eq!((row.mark, row.right[0].as_str()), (Mark::Check(false), "288 MB"));
+    let fixed = |window: &Window| [Slot::Shares, Slot::Foot].map(|slot| {
+        let setup = window.setup();
+        setup.ui.bounds(setup.shown.slot(slot).unwrap()).unwrap()
+    });
+    let anchors = fixed(&window);
+    window.key(Key::End);
+    let setup = window.setup();
+    let list_box = setup.ui.bounds(setup.shown.slot(Slot::ModuleList).unwrap()).unwrap();
+    let last = setup.ui.bounds(setup.shown.control(&Act::Module("characters".into())).unwrap()).unwrap();
+    assert!(last.bottom() <= list_box.bottom() + 0.5);
+    assert_eq!(fixed(&window), anchors);
     window.press("Bistro Sample");
     assert!(window.setup().wanted().contains(&"bistro".into()));
     window.is_sound();
@@ -250,12 +282,20 @@ fn bistro_is_an_unchecked_download_in_online_setup() {
         assert_eq!(rows.iter().find(|row| &row.name == name).unwrap().share_color, Some(color));
         colors.push(color);
     }
-    assert_eq!(colors.len(), 8);
+    assert_eq!(colors.len(), 10);
+    let megabytes = |said: &str| said.split_whitespace().next().unwrap().parse::<f64>().unwrap();
+    let shown: f64 = rows.iter().filter(|row| matches!(row.mark, Mark::Fixed | Mark::Check(true)))
+        .map(|row| megabytes(&row.right[0])).sum();
+    let footer = setup.ui.get::<FootNote>(setup.shown.slot(Slot::Foot).unwrap()).unwrap();
+    assert!((shown - megabytes(&footer.0)).abs() < 1e-6);
+    let forest = rows.iter().find(|row| row.name == "Forest Sample").unwrap();
+    assert_eq!(forest.right[0], "44 MB", "Terrain Textures already brings the shared pack");
+    assert_eq!(shares.0.iter().map(|(_, bytes, _)| *bytes).sum::<u64>(), total);
 }
 
 #[test]
 fn offline_setup_leaves_bistro_for_modules_and_updates() {
-    let note = "Bistro Sample isn't included. Add it in Help > Modules and Updates.";
+    let note = "Bistro Sample isn't included. After installation, add it in Hex under Help > Modules and Updates.";
     let mut list = list("5.0.0");
     release_samples(&mut list);
     let mut window = Window::new(&[], None);
@@ -270,6 +310,12 @@ fn offline_setup_leaves_bistro_for_modules_and_updates() {
     let setup = window.setup();
     let label = setup.ui.get::<Label>(setup.shown.slot(Slot::Note).unwrap()).unwrap();
     assert_eq!(label.text(), note);
+    assert!(setup.shown.all().iter().filter_map(|id| setup.ui.get::<Row>(*id)).all(|row| row.right.len() == 1));
+    window.key(Key::PageDown);
+    let setup = window.setup();
+    let list_box = setup.ui.bounds(setup.shown.slot(Slot::ModuleList).unwrap()).unwrap();
+    let last = setup.ui.bounds(setup.shown.control(&Act::Module("characters".into())).unwrap()).unwrap();
+    assert!(last.bottom() <= list_box.bottom() + 0.5);
 
     let mut overview = overview(&["hexrs", "hidl", "engine", "grounds"]);
     overview.is_offline = true;
@@ -281,6 +327,7 @@ fn offline_setup_leaves_bistro_for_modules_and_updates() {
     let row = setup.shown.control(&Act::Module("bistro".into())).unwrap();
     let row = setup.ui.get::<Row>(row).unwrap();
     assert_eq!((row.mark, row.right[0].as_str()), (Mark::Check(false), "288 MB"));
+    window.key(Key::End);
     window.press("Bistro Sample");
     window.press("Terrain Textures");
     window.is_sound();

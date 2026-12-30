@@ -83,7 +83,7 @@
       "id": "bistro",
       "download_only": true,
       "name": "Bistro Sample",
-      "about": "Breakable Paris street and restaurant. Amazon Lumberyard, CC BY 4.0.",
+      "about": "Breakable Paris street and restaurant, by Amazon Lumberyard (CC BY 4.0)",
       "needs": ["engine"],
       "credits": "samples/bistro/credits.json",
       "files": [
