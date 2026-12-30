@@ -1,6 +1,6 @@
 // A word typed and Tab, and it is written out as the code it stands for. `fn` and Tab in a JavaScript file is a function with its
 // name selected, Tab again goes to its arguments and then into its body. The snippets are in snippets.hor, your own in a file of
-// the same form, and Insert Snippet lists all there are for the file on screen.
+// the same form, and Insert Extension Snippet lists the extension's snippets for the file on screen.
 //
 // A place where Tab goes is followed while something is typed into it on its own line. A new line in it, or going off somewhere
 // else, ends the row of places, and Tab is Tab again.
@@ -30,7 +30,7 @@ func edit_mine() {
     hex.open(own_file());
 }
 
-@command("Insert Snippet...")
+@command("Insert Extension Snippet...")
 func insert_one() {
     let found = snippets_for(hex.file());
     let words = core.map.keys(found);
