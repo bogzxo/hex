@@ -58,7 +58,8 @@ impl<T: Send + 'static> Catalogue<T> {
                 let preferred = priority.try_iter().last()
                     .and_then(|file| remaining.iter().position(|known| *known == file));
                 let file = preferred.and_then(|at| remaining.remove(at)).or_else(|| remaining.pop_front()).unwrap();
-                let result = read(&file);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&file)))
+                    .ok().flatten();
                 if send.send((file, result)).is_err() {
                     break;
                 }
@@ -303,11 +304,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn an_aborted_asset_reader_leaves_a_result_for_every_name() {
-        let files = vec!["first.obj".into(), "second.obj".into()];
+    fn a_bad_asset_does_not_stop_the_reader_from_measuring_the_rest() {
+        let files = vec!["first.obj".into(), "second.obj".into(), "third.obj".into()];
         let mut entries = Catalogue::default();
         entries.start(files, |file| {
-            assert_eq!(file, "first.obj", "the reader simulates an unexpected stop");
+            assert_ne!(file, "second.obj", "a model reader can panic on a broken file");
             Some(file.len())
         }).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
@@ -318,6 +319,7 @@ mod tests {
         }
         assert!(entries.get("first.obj").is_some());
         assert_eq!(entries.entries().get("second.obj"), Some(&None));
+        assert!(entries.get("third.obj").is_some());
     }
 
     #[test]
