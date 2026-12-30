@@ -52,7 +52,7 @@ impl Thing {
     }
 }
 
-/// Something with a line through the scene: a river, a road, a fence, or only a path.
+/// Something with a line through the scene: a river, a road, models, a tube, or a bare path.
 #[derive(Clone, Debug)]
 pub(in crate::engine) struct Way {
     pub name: String,
@@ -254,16 +254,27 @@ impl Measurer {
     pub fn path_issues(&self, in_area: impl Fn(Vec3) -> bool) -> Vec<String> {
         let world = self.world();
         let mut issues = Vec::new();
+        let cooks = self.view.library.cooks().lock().ok();
         self.view.scene.each(&mut |seen| {
-            let Some(line) = Path3D::line(world, seen.id).filter(|line| {
-                world.hierarchy_enabled(seen.id) && line.places().iter().copied().any(&in_area)
-            }) else { return };
+            if !world.hierarchy_enabled(seen.id) {
+                return;
+            }
+            let line = Path3D::line(world, seen.id);
+            let is_near = line.as_ref().map_or_else(
+                || world.world_matrix(seen.id).is_some_and(|place| in_area(place.translation.into())),
+                |line| line.places().iter().copied().any(&in_area),
+            );
+            if !is_near {
+                return;
+            }
             let name = self.path_of(seen.id);
+            issues.extend(horizon::components3d::path_issues(world, seen.id).iter().map(|why| format!("{name}: {why}")));
+            if let Some(cooks) = &cooks {
+                issues.extend(cooks.path_cook_issues(world, seen.id).into_iter().map(|why| format!("{name}: {why}")));
+            }
+            let Some(line) = line else { return };
             if horizon::components3d::tight_path_meshes(world, seen.id) {
                 issues.push(format!("{name} has a curve too tight for its inside path mesh offset"));
-            }
-            if horizon::components3d::shallow_road_junction(world, seen.id) {
-                issues.push(format!("{name} crosses a road at less than 20°"));
             }
             if world.get::<horizon::components3d::Road3D>(seen.id).is_none() {
                 return;
@@ -364,4 +375,44 @@ fn shape_name(block: &PrototypeBlock3D) -> String {
         name.extend(letter.to_lowercase());
     }
     name
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn the_world_check_lists_path_geometry_and_terrain_issues() {
+        let root = tempfile::tempdir().unwrap();
+        let document = Document::parse(root.path().join("Roads.scene.hor"), r#"scene 3d
+entity Land { Terrain3D terrain { size: (30, 30), cell: 4 } }
+entity Main {
+    Path3D path { points: [(-10, 0, 0), (10, 0, 0)] },
+    Road3D road { surface: "road.material.hor" },
+}
+entity Crossing {
+    Path3D path { points: [(-10, 0, -1), (10, 0, 1)] },
+    Road3D road { surface: "road.material.hor" },
+}
+entity Away {
+    position: (50, 0, 0),
+    Path3D path {},
+    Road3D road {},
+}
+entity Tight {
+    Path3D path { points: [(20, 0, 20), (22, 0, 20), (22, 0, 22), (20, 0, 22)], closed: true },
+    PathMesh3D kerb { fit: bend, side: right, edge_distance: 7, model: "curb.obj" },
+}
+"#.into()).unwrap();
+        let survey = Measurer::new(Library3D::new(root.path()), &document, &|| false);
+        let issues = survey.path_issues(|_| true).join("\n");
+        for message in [
+            "Main: A crossing angle below 20 degrees",
+            "Main is narrower than two 4.00 m terrain cells",
+            "Away has no terrain below it",
+            "Tight has a curve too tight for its inside path mesh offset",
+        ] {
+            assert!(issues.contains(message), "Missing {message:?} in {issues}");
+        }
+    }
 }

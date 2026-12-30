@@ -28,6 +28,8 @@ const UNDO: &str = "hidl.undo_convert_all";
 const KIND: &str = "quickfix.project";
 /// How long the server may take to start and to read the project.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// How often Hex looks whether the server is ready.
+const LOOKS: Duration = Duration::from_millis(50);
 
 /// Whether a problem is an old field that the server can rewrite in the whole project.
 pub(crate) fn is_old_field(problem: &DiagnosticItem) -> bool {
@@ -89,10 +91,14 @@ impl HexApp {
         }
         if Instant::now() < until {
             self.convert_all.waits_for = Some((item, until));
-            self.ui.request_redraw();
         } else {
             self.set_status("The HIDL language server isn't running, so the project can't be converted", true);
         }
+    }
+
+    /// When to look again whether the server is ready. Nothing that is drawn changes until then.
+    pub(super) fn convert_all_due(&self) -> Option<Duration> {
+        self.convert_all.waits_for.is_some().then_some(LOOKS)
     }
 
     /// Whether the answer of a server was for this.

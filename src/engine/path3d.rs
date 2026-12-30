@@ -19,7 +19,7 @@ pub(super) const PATH: &str = "Path3D";
 /// The components that are as wide as the path beside them.
 const WIDE: &[&str] = &["River3D", ways::ROAD];
 /// The components that are nothing without a path beside them.
-const ALONG: &[&str] = &["River3D", ways::ROAD, ways::FENCE, super::floor_plan::PLAN];
+const ALONG: &[&str] = &["River3D", ways::ROAD, ways::PATH_MESH, ways::TUBE, super::floor_plan::PLAN];
 
 /// How far away the ground may be that a point is pulled over, in metres.
 const FAR: f32 = 1_000.0;
@@ -217,12 +217,16 @@ impl Path {
     /// Its handles in the viewport, as things to pull at that a program knows by `id`.
     pub fn handles<Id: Copy + PartialEq>(&self, sight: &CameraSight, theme: &Theme, into: &mut Handles<Id>, id: impl Fn(Held) -> Id) {
         let Some(line) = self.line() else { return };
+        let stations = self.stations(&line);
         for (held, at) in self.grips(&line) {
             let Some(at) = sight.on_screen(at) else { continue };
             let (name, knob, size, ink) = match held {
                 Held::Point(number) => (format!("Point {}", number + 1), Knob::Round, POINT, theme.text),
                 Held::Between(number) => (format!("New Point After {}", number + 1), Knob::Round, BETWEEN, theme.text.with_alpha(0.6)),
-                Held::Side(number, _) => (format!("Width at Point {}", number + 1), Knob::Diamond, SIDE, theme.accent),
+                Held::Side(number, _) => {
+                    let width = stations.iter().find(|(index, _)| *index == number).map_or(self.width(), |(_, cut)| cut.half * 2.0);
+                    (format!("Width at Point {}: {width:.2} m", number + 1), Knob::Diamond, SIDE, theme.accent)
+                }
             };
             into.push(Handle { id: id(held), name: name.into(), form: HandleForm::Knob { at, knob, size }, ink, cursor: Cursor::Grab });
         }

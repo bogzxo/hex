@@ -668,4 +668,17 @@ mod tests {
         depends(r#""react-dom": "^19""#);
         assert!(chosen(&catalog, "src/style.css").settings.expect("settings")["css"].get("lint").is_none());
     }
+
+    #[test]
+    fn a_tailwind_project_routes_html_to_its_tailwind_server() {
+        let folder = tempfile::tempdir().expect("a project folder");
+        let package = include_str!("../new_project/files/html/tailwind/package.json.tpl").replace("{{kebab}}", "tailwind-page");
+        std::fs::write(folder.path().join("package.json"), package).expect("the template package");
+        let page = folder.path().join("index.html");
+        let mut tools = crate::tools::Tools::new();
+        tools.set_workspace_roots(Some(folder.path().to_path_buf()), Vec::new());
+        let beside = tools.servers_beside(&page);
+        let languages: Vec<_> = beside.iter().map(|spec| (spec.name.as_str(), spec.language_id_for(&page))).collect();
+        assert_eq!(languages, [("tailwind", "html")]);
+    }
 }

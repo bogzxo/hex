@@ -6,6 +6,7 @@ use glam::{Affine3A, Vec2, Vec3};
 use hidl_compiler::gameplay::schema;
 use hidl_compiler::markers::{self, Shape};
 use horizon::assets2d::Loading;
+use horizon::components3d::WearEffect3D;
 use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -15,7 +16,7 @@ use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
-use super::values::{Takes, flat};
+use super::values::{Takes, blocks, flat};
 use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
@@ -639,6 +640,9 @@ impl Scene {
             let Some(field) = fields.iter().find(|field| field.name == name) else {
                 return Err(self.no_field(kind, name, &fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>()));
             };
+            if kind == MATERIAL && name == "wear.effects" {
+                return blocks(value, &WearEffect3D::FIELDS).map_err(wrong);
+            }
             return Takes::Engine(field.kind).written(value, &field.value).map_err(wrong);
         }
         let short = last_word(kind);
@@ -697,6 +701,8 @@ impl Scene {
             fields.insert(0, ("paint".to_owned(), free.to_owned()));
             lies = format!(" on {free}");
         }
+        let has = |scene: &Self, kind: &str| scene.document.entities[id].components.iter().filter(|component| component.kind == kind).count();
+        let mut beside: Vec<String> = path3d::beside(kind).into_iter().filter(|(_, part)| has(self, part) == 0).map(|(name, part)| block_text(&format!("{part} {name}"), &[])).collect();
         if let Some(name) = name.filter(|_| SEVERAL.contains(&kind)) {
             if !name.starts_with(|letter: char| letter.is_alphabetic()) || !name.chars().all(|letter| letter.is_alphanumeric() || letter == '_') {
                 return Err(format!("{name} can't be the name of a component. Use letters, digits and _."));
@@ -706,12 +712,11 @@ impl Scene {
                 return Err(format!("{} has a component {name} already. Change it with set.", node.name));
             }
             let entries = entries_of(fields.iter().map(|(key, value)| (key.as_str(), value.clone())).collect(), true);
-            self.document.add_parts(id, &[block_text(&format!("{kind} {name}"), &entries)])?;
+            beside.push(block_text(&format!("{kind} {name}"), &entries));
+            self.document.add_parts(id, &beside)?;
             return Ok(format!("{kind} {name}{lies}"));
         }
-        let has = |scene: &Self, kind: &str| scene.document.entities[id].components.iter().filter(|component| component.kind == kind).count();
         let count = has(self, kind);
-        let beside: Vec<String> = path3d::beside(kind).into_iter().filter(|(_, part)| has(self, part) == 0).map(|(name, part)| block_text(&format!("{part} {name}"), &[])).collect();
         if !beside.is_empty() {
             self.document.add_parts(id, &beside)?;
         }
@@ -1028,6 +1033,20 @@ mod tests {
     }
 
     #[test]
+    fn a_named_tube_attachment_adds_its_path_once() {
+        let (_, scene, _folder) = after(YARD, json!([
+            {"do": "add", "name": "Bridge"},
+            {"do": "attach", "entity": "Bridge", "component": "Tube3D", "name": "cable", "fields": {"radius": 0.035}},
+            {"do": "attach", "entity": "Bridge", "component": "Tube3D", "name": "pipe"},
+            {"do": "add", "name": "Railway"},
+            {"do": "attach", "entity": "Railway", "component": "PathMesh3D", "name": "rails", "fields": {"model": "rails.glb"}}
+        ]));
+        assert_eq!(scene.text().matches("Path3D").count(), 2, "{}", scene.text());
+        assert!(scene.text().contains("PathMesh3D rails"), "{}", scene.text());
+        assert!(scene.text().contains("Tube3D cable") && scene.text().contains("Tube3D pipe"), "{}", scene.text());
+    }
+
+    #[test]
     fn hair_is_set_by_the_names_that_the_inspector_has() {
         let attach = json!({ "do": "attach", "entity": "Ground", "component": "Hair3D", "fields": { "groom": "models/figure.groom", "wave": 0.4 } });
         let set = json!({ "do": "set", "entity": "Ground", "component": "Hair3D", "fields": { "length": 0.8, "color": "0x102030", "fringe": { "density": 1.4, "length": 0.6 }, "tail": { "length": 0.5 } } });
@@ -1115,8 +1134,13 @@ mod tests {
         assert_eq!(text.matches("bulb.intensity: 500").count(), 2, "{text}");
         assert!(text.contains("size: (60, 1, 60)") && text.contains("enabled: false") && text.contains("position: (0, -1, 0)"), "{text}");
         assert!(text.contains("Door door {\n        speed: 3,\n    }"), "{text}");
-        // What was set on a copy goes back to what the prefab says.
+        // The wear of a material is a list of blocks.
         let mut scene = scene;
+        let wear = json!({ "wear": { "amount": 0.5, "effects": [{ "effect": "scratches", "preset": "old" }, { "effect": "dust", "amount": 0.3 }] } });
+        scene.change(&steps(json!([{ "do": "material", "entity": "Ground", "fields": wear }]))).expect("worn");
+        let text = scene.text();
+        assert!(text.contains("wear.amount: 0.5") && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"), "{text}");
+        // What was set on a copy goes back to what the prefab says.
         scene.change(&steps(json!([{ "do": "set", "entity": "Lamps/Lamp", "fields": { "intensity": null } }]))).expect("taken away");
         assert_eq!(scene.text().matches("bulb.intensity: 500").count(), 1);
     }

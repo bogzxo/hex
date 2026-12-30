@@ -461,7 +461,9 @@ fn way_line(way: &Way, painted: Option<(String, f32)>, odd: &mut Vec<String>) ->
     let what = if has(way, "Road3D") {
         "a road".to_owned()
     } else if has(way, "PathMesh3D") {
-        "a fence".to_owned()
+        "a path with models".to_owned()
+    } else if has(way, "Tube3D") {
+        "a path with a cable, rope or pipe".to_owned()
     } else if let Some((layer, share)) = painted {
         format!("a path with {layer} painted on the ground along {} of it,", percent(share))
     } else {
@@ -521,4 +523,25 @@ fn regions((low, high): (Vec3, Vec3), land: &Option<Land>, (things, waters, ways
     }
     let empty = if empty > 0 { format!(", {empty} others have only ground") } else { String::new() };
     told.list(&format!("Regions of {} x {0} m by their corner with the least x and z{empty}", m(step)), lines, 64, "regions");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_with_cables_or_models_are_named_by_what_they_have() {
+        let mut way = Way {
+            name: "Road to the ridge".into(),
+            kinds: vec!["Path3D".into(), "Tube3D".into()],
+            line: vec![Vec3::ZERO, Vec3::X * 20.0],
+            width: [4.0; 2],
+            length: 20.0,
+        };
+        let mut odd = Vec::new();
+        assert!(way_line(&way, None, &mut odd).contains("a path with a cable, rope or pipe"));
+        way.kinds[1] = "PathMesh3D".into();
+        assert!(way_line(&way, None, &mut odd).contains("a path with models"));
+        assert!(odd.is_empty());
+    }
 }

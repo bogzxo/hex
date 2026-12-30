@@ -19,6 +19,7 @@ pub(in super::super) enum Part {
     /// One of the names beside each other.
     Pick(u8, u8),
     Press(u8),
+    Row(u8, usize),
     /// The line with the name, which the panel is moved by, and the arrow in it.
     Grip,
     Fold,
@@ -39,6 +40,7 @@ pub(super) enum Line {
     Range([u8; 2], String, [f32; 2], &'static str),
     Pick(u8, &'static [&'static str], usize, &'static str),
     Switch(u8, &'static str, bool, &'static str),
+    Choice(u8, usize, String, bool, &'static str),
     /// A name and what is chosen for it, which opens a list.
     Menu(u8, &'static str, String, &'static str),
     /// A model or prefab with a slider, and what it says at the end. Under the pointer that is a cross, which the second number is for.
@@ -85,7 +87,7 @@ pub(super) fn paint(
             Line::Title(_) => height::HEAD,
             Line::Slide(..) | Line::Range(..) => 38.0,
             Line::Pick(..) | Line::Menu(..) => height::BUTTON + space::INNER,
-            Line::Switch(..) => height::BUTTON,
+            Line::Switch(..) | Line::Choice(..) => height::BUTTON,
             Line::Thing { .. } => 30.0,
             Line::Add(..) => 26.0,
             Line::Note(said) | Line::Said(_, said, _) => notes(said).len() as f32 * NOTE_LINE + space::INNER,
@@ -192,6 +194,14 @@ pub(super) fn paint(
                 for at in 0..names.len() {
                     hit(Rect::new(area.x + at as f32 * wide, area.y, wide, area.height), Part::Pick(*which, at as u8), says);
                 }
+            }
+            Line::Choice(which, index, label, chosen, says) => {
+                let area = Rect { height: row.height - space::HAIR, ..row };
+                parts::field(ctx.canvas, t, area, *chosen, over(area));
+                let text_area = Rect::new(row.x + space::INNER, row.y, row.width - 2.0 * space::INNER, area.height);
+                let shown = parts::fit(ctx.font, label, text::SIDE, text_area.width);
+                parts::word(ctx.canvas, ctx.font, text_area, &shown, text::SIDE, t.ink());
+                hit(area, Part::Row(*which, *index), says);
             }
             Line::Switch(which, name, is_on, says) => {
                 parts::word(ctx.canvas, ctx.font, row, name, text::SIDE, t.ink());

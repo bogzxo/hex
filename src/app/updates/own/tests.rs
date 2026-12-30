@@ -304,7 +304,10 @@ mod started {
             Own { platform: "linux-x64", keys: [installer_tests::KEY, ""], version: "5.1.1", loads, fetches, copy, ..own }
         });
         let asked = checks_now(&mut window);
-        for part in ["Hex 5.2.0 is available", "Settings and projects are kept.", "Installer: 1 MB", "Update: 174 MB", "Location: ~/"] {
+        let home = horizon::desktop::PlatformPaths::home().expect("an absolute home directory");
+        let relative = if cfg!(target_os = "macos") { "Library/Application Support/HexRS Versions" } else { ".local/opt/hexrs" };
+        let location = format!("Installation folder\n{}", home.join(relative).display());
+        for part in ["Hex 5.2.0 is available", "Settings and projects are kept.", "Installer: 1 MB", "Update: 174 MB", &location] {
             assert!(asked.contains(part), "{part} isn't in {asked}");
         }
         let place = folder.path().join("data/installer");

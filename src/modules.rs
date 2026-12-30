@@ -293,8 +293,18 @@ fn exe_filename(stem: &str) -> String {
 #[must_use]
 pub fn resolve_module_binary(id: ModuleId, stem: &str) -> Option<PathBuf> {
     let program = std::env::current_exe().ok();
-    beside(id, stem, program.as_deref().and_then(Path::parent))
-        .or_else(|| own_builds().map(|folder| folder.join(exe_filename(stem))).filter(|program| program.is_file()))
+    let folder = program.as_deref().and_then(Path::parent);
+    if let Some(program) = beside(id, stem, folder) {
+        return Some(program);
+    }
+    if crate::profile::in_test_run() {
+        if let Some(programs) = std::env::var_os("HEX_TEST_PROGRAMS") {
+            return beside(id, stem, Some(Path::new(&programs)));
+        }
+        let profile = folder.filter(|folder| folder.ends_with("deps")).and_then(Path::parent);
+        return beside(id, stem, profile);
+    }
+    own_builds().map(|folder| folder.join(exe_filename(stem))).filter(|program| program.is_file())
 }
 
 fn beside(id: ModuleId, stem: &str, folder: Option<&Path>) -> Option<PathBuf> {
@@ -305,7 +315,7 @@ fn beside(id: ModuleId, stem: &str, folder: Option<&Path>) -> Option<PathBuf> {
 /// The folder where the computer that Hex is written on has its newest programs, for tests and trials, which run far
 /// from any `hidl`. A published Hex has its programs beside it and knows nothing of this folder.
 pub(crate) fn own_builds() -> Option<&'static Path> {
-    (cfg!(windows) && cfg!(debug_assertions)).then(|| Path::new(r"D:\Dev\rust\bin"))
+    (cfg!(windows) && cfg!(debug_assertions) && !crate::profile::in_test_run()).then(|| Path::new(r"D:\Dev\rust\bin"))
 }
 
 #[cfg(test)]

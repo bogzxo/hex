@@ -299,6 +299,9 @@ impl EngineWorkspaceView {
                 over.shapes.push(shape);
             }
             path.handles(sight, theme, &mut over.handles, Grasp::Path);
+            if view.wayside.is_some() {
+                over.plates.push(Plate::new(PlateCorner::BottomLeft).line("Drag a point to change the path or a side handle to change its width."));
+            }
         }
         let (dragged, bend) = (view.dragged.as_ref(), view.bend.as_ref());
         over.held = dragged.map(|dragged| Grasp::Tool(dragged.pull.grip)).or(bend.map(|bend| Grasp::Path(bend.held)));
