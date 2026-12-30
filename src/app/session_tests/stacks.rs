@@ -41,6 +41,10 @@ const HIDL_SERVER: Proof = Proof {
     of: ("hidl", "server"), stops: &[("src/main.hor", "http.json_response(")], asks: "/greetings/Ada",
     breaks: breaks("tests/greeting.hor", &NOTHING), ..NOTHING
 };
+const TAILWIND: Proof = Proof {
+    of: ("html", "tailwind"), stack: "Vite", asks: "/src/style.css", tests: 0,
+    breaks: ("", "", ""), says: ".max-w-2xl", ..NOTHING
+};
 
 /// The same with another file for the test that breaks.
 const fn breaks(file: &'static str, of: &Proof) -> (&'static str, &'static str, &'static str) {
@@ -62,7 +66,7 @@ const PROOFS: &[Proof] = &[
     // Hex serves it itself.
     Proof { of: ("javascript", "page"), stack: "Web Page", stops: &[("main.js", "const button = document.querySelector(\"button\");")], tests: 0, breaks: ("", "", ""), says: "", ..NOTHING },
     // A page without code has nothing to stop in. Its style is there once Tailwind has read the page.
-    Proof { of: ("html", "tailwind"), stack: "Vite", asks: "/src/style.css", tests: 0, breaks: ("", "", ""), says: ".max-w-2xl", ..NOTHING },
+    TAILWIND,
     Proof { of: ("python", "fastapi"), stack: "FastAPI", stops: &[("main.py", "f\"Hello")], asks: "/greetings/Ada", breaks: breaks("tests/test_main.py", &NOTHING), ..NOTHING },
     Proof { of: ("python", "flask"), stack: "Flask", stops: &[("app.py", "f\"Hello")], asks: "/greetings/Ada", tests: 2, breaks: ("tests/test_app.py", "{\"text\": \"Hello, Ada!\"}", "{\"text\": \"Hello, Eve!\"}"), ..NOTHING },
     Proof { of: ("python", "django"), stack: "Django", stops: &[("greetings/views.py", "return render(")], asks: "/", breaks: breaks("greetings/tests.py", &NOTHING), says: "Hello, Eve!", ..NOTHING },
@@ -180,7 +184,13 @@ fn prove(folder: &Path, proof: &Proof) {
     window.frame();
     wait_long(&mut window, "the name of the stack", |app| {
         app.tools_refresh_launch_summary();
-        chosen(app).is_some_and(|config| config.stack.is_none_or(|stack| stack.name == proof.stack))
+        chosen(app).is_some_and(|config| {
+            if proof.of == TAILWIND.of {
+                config.stack.is_some_and(|stack| stack.name == proof.stack)
+            } else {
+                config.stack.is_none_or(|stack| stack.name == proof.stack)
+            }
+        })
     });
 
     if !proof.stops.is_empty() {
@@ -230,7 +240,7 @@ fn prove(folder: &Path, proof: &Proof) {
         wait_long(&mut window, "the address", |app| !app.addresses().is_empty());
         let address = app(&mut window).addresses().first().cloned().unwrap_or_default();
         let said = ask(&address, proof.asks).join().unwrap_or_default();
-        assert!(said.contains(proof.says), "{address} says {said}");
+        assert!(said.starts_with("HTTP/1.1 200 ") && said.contains(proof.says), "{address} says {said}");
         after("served");
     }
 
