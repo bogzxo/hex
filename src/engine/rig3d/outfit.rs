@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use horizon::assets3d::{AssetPath, CookService};
+use horizon::assets3d::{AssetPath, CookService, CoverProgress, CoverRequest};
 use horizon::components3d::{Garment3D, GarmentCoverage, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D, OutfitFile};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Color;
@@ -77,7 +77,16 @@ struct CoverCheck {
     focus: Option<AssetPath>,
     body: AssetPath,
     models: Vec<CoverModels>,
-    answer: Receiver<Vec<Result<GarmentCoverage, String>>>,
+    progress: Arc<CoverProgress>,
+    total: usize,
+    reported: usize,
+    answer: Receiver<Result<Vec<Result<GarmentCoverage, String>>, String>>,
+}
+
+impl Drop for CoverCheck {
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -197,11 +206,11 @@ impl Outfit {
         }).collect()
     }
 
-    fn has_unmeasured_pairs(&self) -> bool {
-        self.cover_models(None).into_iter().any(|models| {
+    fn unmeasured_pairs(&self) -> usize {
+        self.cover_models(None).into_iter().map(|models| {
             let file = &self.now.files[&models.path];
-            models.under.iter().any(|under| !file.covers_garments.contains_key(under))
-        })
+            models.under.iter().filter(|under| !file.covers_garments.contains_key(*under)).count()
+        }).sum()
     }
 
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
@@ -212,17 +221,22 @@ impl Outfit {
         if models.is_empty() {
             return;
         }
-        let work: Vec<_> = {
-            let cooks = cooks.lock().unwrap_or_else(PoisonError::into_inner);
-            models.iter().map(|one| cooks.covered_over(&body, &one.garment, &one.under)).collect()
-        };
+        let total = models.iter().map(|one| 1 + one.under.len()).sum();
+        let requests = models.iter().map(|one| CoverRequest { garment: one.garment.clone(), under: one.under.clone() }).collect();
+        let progress = Arc::new(CoverProgress::default());
+        let work = cooks.lock().unwrap_or_else(PoisonError::into_inner).outfit_coverage(&body, requests, progress.clone());
         let (send, receive) = channel();
         self.changed();
-        match std::thread::Builder::new().name("covers".into()).spawn(move || {
-            drop(send.send(work.into_iter().map(|measure| measure()).collect()));
-        }) {
-            Ok(_) => self.finds = Some(CoverCheck { focus: focus.cloned(), body, models, answer: receive }),
+        match std::thread::Builder::new().name("covers".into()).spawn(move || drop(send.send(work()))) {
+            Ok(_) => self.finds = Some(CoverCheck { focus: focus.cloned(), body, models, progress, total, reported: 0, answer: receive }),
             Err(error) => self.said = Some((format!("Can't start a thread: {error}"), true)),
+        }
+    }
+
+    fn cancel_covers(&mut self) {
+        if self.finds.take().is_some() {
+            self.changed();
+            self.said = Some(("Coverage detection canceled".into(), false));
         }
     }
 
@@ -1028,16 +1042,25 @@ impl PageModel for Outfit {
         let (has_images, finds_images) = self.bench.poll();
         self.revision += u64::from(has_images);
         let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy()) || self.wardrobe_task.is_pending();
-        let Some(check) = self.finds.take() else { return draws };
+        let Some(mut check) = self.finds.take() else { return draws };
+        let completed = check.progress.completed();
+        if completed != check.reported {
+            check.reported = completed;
+            self.revision += 1;
+        }
         match check.answer.try_recv() {
             Err(TryRecvError::Empty) => self.finds = Some(check),
-            Ok(found) if self.body.as_ref().is_some_and(|(_, body)| *body == check.body)
+            Ok(Ok(found)) if self.body.as_ref().is_some_and(|(_, body)| *body == check.body)
                 && self.cover_models(check.focus.as_ref()) == check.models => {
                 self.take_covers(&check.models, found, check.focus.as_ref());
             }
-            Ok(_) => {
+            Ok(Ok(_)) => {
                 self.changed();
                 self.said = Some(("The outfit changed during detection. Run Detect Covers again.".into(), true));
+            }
+            Ok(Err(why)) => {
+                self.changed();
+                self.said = Some((why, true));
             }
             Err(TryRecvError::Disconnected) => {
                 self.changed();
@@ -1524,7 +1547,8 @@ mod tests {
             own.toggle(&path(name));
         }
         own.heard(Side::Left, presets::SAVE_OUTFIT, Said::Pressed(presets::SAVE_OUTFIT.into()));
-        assert!(own.show_cover_warning && own.has_unmeasured_pairs());
+        assert!(own.show_cover_warning);
+        assert_eq!(own.unmeasured_pairs(), 3);
         let models = own.cover_models(None);
         assert_eq!(models.iter().map(|own| own.under.len()).collect::<Vec<_>>(), [0, 1, 2]);
         let found = models.iter().map(|own| Ok(GarmentCoverage {
@@ -1532,9 +1556,34 @@ mod tests {
             garments: own.under.iter().cloned().map(|under| (under, BodyZones::NONE)).collect(),
         })).collect();
         own.take_covers(&models, found, None);
-        assert!(!own.has_unmeasured_pairs());
+        assert_eq!(own.unmeasured_pairs(), 0);
         own.history(false);
-        assert!(own.has_unmeasured_pairs());
+        assert_eq!(own.unmeasured_pairs(), 3);
+    }
+
+    #[test]
+    fn detect_covers_from_details_can_be_canceled_without_editing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("shirt", "top")]);
+        let work = horizon::core::threading::WorkScheduler::new(1);
+        let cooks = Arc::new(Mutex::new(CookService::new(dir.path(), work)));
+        own.body = Some((cooks, AssetPath::new("body.glb")));
+        let shirt = path("shirt");
+        own.chosen = Some(shirt.clone());
+        let before = own.now.files.clone();
+        own.wants(DetailsEvent::Pressed("covers".into()));
+        let check = own.finds.as_ref().expect("the details button starts detection");
+        assert_eq!(check.models[0].path, shirt);
+        let progress = check.progress.clone();
+        own.heard(Side::Left, "cancel coverage", Said::Pressed("cancel coverage".into()));
+        assert!(progress.is_cancelled() && own.finds.is_none());
+        assert_eq!(own.now.files, before);
+        assert!(own.back.is_empty() && own.forth.is_empty());
+
+        own.wants(DetailsEvent::Pressed("covers".into()));
+        let progress = own.finds.as_ref().unwrap().progress.clone();
+        drop(own);
+        assert!(progress.is_cancelled());
     }
 
     #[test]

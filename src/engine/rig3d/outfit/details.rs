@@ -22,6 +22,7 @@ const DENIER: &str = "denier";
 const WEARS: &str = "wear amount";
 const EDIT: &str = "edit material";
 pub(super) const COVERS: &str = "covers";
+const COVERED_GARMENTS: &str = "covered garments";
 /// Before the name of a part of the body.
 const SUPPORT: &str = "support ";
 /// Before the id of a row, for the button that takes back its change.
@@ -116,12 +117,22 @@ impl Outfit {
         let tip = "Only one garment is worn in each slot. full replaces top and legs.";
         blocks.push(row(PageRow::new(SLOT, "Slot", slot).tipped(tip), known.slot != file.slot, known.slot.name()));
         let says = if covers.is_empty() { "nothing" } else { covers };
-        let of = PageRow { id: COVERS.into(), ..PageRow::value("Covers", says) };
+        let of = PageRow { id: COVERS.into(), ..PageRow::value("Covers skin", says) };
         let usual = if known.covers.is_empty() { "nothing".to_owned() } else { known.covered().join(", ") };
         blocks.push(row(of.tipped("Parts of the body that aren't drawn while the garment is worn"), known.covers != file.covers, &usual));
-        let finds = if self.finds.is_some() { "Comparing the garment with the body" } else { "" };
+        if !file.covers_garments.is_empty() || file.covers_garments != known.covers_garments {
+            let label = |file: &GarmentFile| counted(file.covers_garments.len(), "measured garment");
+            let note = file.covers_garments.iter().map(|(model, zones)| {
+                let bands = zones.bands().map(|band| band.name()).collect::<Vec<_>>();
+                let coverage = if bands.is_empty() { "nothing".into() } else { bands.join(", ") };
+                format!("{}: {coverage}", model.as_str())
+            }).collect::<Vec<_>>().join("\n");
+            let layers = PageRow { id: COVERED_GARMENTS.into(), ..PageRow::value("Covers garments", &label(file)) }.tipped(note);
+            blocks.push(row(layers, file.covers_garments != known.covers_garments, &label(known)));
+        }
+        let finds = if self.finds.is_some() { "Measuring outfit coverage" } else { "" };
         let detect = Tool::new(COVERS, "Detect Covers").with_variant(Variant::Secondary).off_because(finds);
-        blocks.push(Block::Tools(vec![detect.with_tip("Finds the parts of the body that are completely hidden by the garment")]));
+        blocks.push(Block::Tools(vec![detect.with_tip("Measures which skin and clothing zones each garment hides")]));
     }
 
     fn fabric_rows(&self, garment: &AssetPath, file: &GarmentFile, known: &GarmentFile, blocks: &mut Vec<Block>) {
@@ -164,6 +175,7 @@ impl Outfit {
             FABRIC => file.fabric = known.fabric.clone(),
             BONE => file.bone = known.bone.clone(),
             COVERS => file.covers = known.covers,
+            COVERED_GARMENTS => file.covers_garments = known.covers_garments.clone(),
             _ => {
                 let mut before = known.support;
                 if let Some(at) = part_of(id) {
@@ -178,7 +190,7 @@ impl Outfit {
         let Some(garment) = self.chosen.clone() else { return };
         match of {
             DetailsEvent::Pressed(id) if id == WEAR => self.toggle(&garment),
-            DetailsEvent::Pressed(id) if id == COVERS => self.find_covers(&garment),
+            DetailsEvent::Pressed(id) if id == COVERS => self.find_covers(Some(&garment)),
             DetailsEvent::Pressed(id) if id == EDIT => self.edit_fabric(&garment),
             DetailsEvent::Pressed(id) => {
                 if let Some(id) = id.strip_prefix(RESET) {
