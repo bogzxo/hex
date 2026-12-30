@@ -90,6 +90,14 @@
         { "from": "packaging/credits/bistro.json", "to": "samples/bistro/credits.json" },
         { "from": "LICENSE", "to": "samples/bistro/LICENSE" }
       ]
+    },
+    {
+      "id": "clothes",
+      "name": "Clothes",
+      "about": "Clothes and accessories for the wardrobe and sample projects",
+      "needs": ["engine"],
+      "credits": "clothes/credits.json",
+      "files": [{ "from": "clothes" }]
     }
   ]
 }

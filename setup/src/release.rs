@@ -509,16 +509,17 @@ mod tests {
     }
 
     /// The files that are the same on every system.
-    const PLAIN: [&str; 11] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor", "bistro/project.hor"];
+    const PLAIN: [&str; 12] = ["Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor", "bistro/project.hor", "clothes/scarf/shape.glb"];
 
     fn module_credits(build: &Path) {
-        let name = "packaging/credits/bistro.json";
-        write(build, name);
-        let credits = serde_json::json!({
-            "about": "Sample release test",
-            "works": [{ "name": "Project", "files": ["project.hor"], "by": "Hex", "license": "CC0-1.0", "ours": true }],
-        });
-        fs::write(build.join(name), serde_json::to_vec(&credits).unwrap()).unwrap();
+        for (name, covers) in [("packaging/credits/bistro.json", "project.hor"), ("clothes/credits.json", "scarf")] {
+            write(build, name);
+            let credits = serde_json::json!({
+                "about": "Sample release test",
+                "works": [{ "name": covers, "files": [covers], "by": "Hex", "license": "CC0-1.0", "ours": true }],
+            });
+            fs::write(build.join(name), serde_json::to_vec(&credits).unwrap()).unwrap();
+        }
     }
 
     /// A small file for each that a build makes.
@@ -563,7 +564,7 @@ mod tests {
             };
             let to = format!("{platform}-to");
             let made = list(&order(&format!("{platform}-kept"), &to, platform, "5.2.0")).unwrap();
-            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 8));
+            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 9));
             check_sample_modules(&made);
             assert!(place(&to).join(format!("hexrs-files-{platform}.json")).is_file());
             let mut programs: Vec<_> = made.modules.iter().flat_map(|module| &module.files).filter(|entry| entry.run).map(|entry| entry.kept().to_string()).collect();
@@ -598,7 +599,7 @@ mod tests {
         };
         fs::write(folder.path().join("changes.md"), "## HexRS 5.0.2\n### New\n- Three.\n## HexRS 5.0.1\n### New\n- Two.\n## HexRS 5.0\n### New\n- One.\n").unwrap();
         let first = list(&order("5.0.0", "a")).unwrap();
-        assert_eq!((first.serial, first.modules.len()), (1, 8));
+        assert_eq!((first.serial, first.modules.len()), (1, 9));
         check_sample_modules(&first);
         assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published(WINDOWS)).is_file());
         assert!(list(&order("5.0.0", "b")).unwrap_err().to_string().contains("there already"));
@@ -616,10 +617,15 @@ mod tests {
     }
 
     fn check_sample_modules(list: &List) {
-        let module = list.modules.iter().find(|module| module.id == "bistro").unwrap();
-        assert!(!module.always && module.needs.iter().any(|need| need == "engine"));
-        let files = ["samples/bistro/project.hor", "samples/bistro/credits.json", "samples/bistro/LICENSE"];
-        assert!(files.iter().all(|name| module.files.iter().any(|file| !file.top && file.name.as_str() == *name)));
+        let expected: [(&str, &[&str]); 2] = [
+            ("bistro", &["samples/bistro/project.hor", "samples/bistro/credits.json", "samples/bistro/LICENSE"]),
+            ("clothes", &["clothes/scarf/shape.glb", "clothes/credits.json"]),
+        ];
+        for (id, files) in expected {
+            let module = list.modules.iter().find(|module| module.id == id).unwrap();
+            assert!(!module.always && module.needs.iter().any(|need| need == "engine"));
+            assert!(files.iter().all(|name| module.files.iter().any(|file| !file.top && file.name.as_str() == *name)));
+        }
     }
 
     /// A file that the plan doesn't name is missing from an installation without anybody being told, as the skills once were.
