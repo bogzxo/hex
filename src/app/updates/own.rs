@@ -1,5 +1,6 @@
 //! Updates for macOS and Linux, which have no installer. A release has a small signed file for each of these systems that names its
-//! version. Hex loads it with the rhythm that the installer has on Windows and says when there is a newer version. It installs nothing.
+//! version. Hex loads it with the rhythm that the installer has on Windows and says when there is a newer version. If the file names an installer
+//! as well, Hex can download and open that, see [`installer`]. Hex itself installs nothing.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Look, Newer, Status};
 use crate::editor::write_atomic;
+
+pub(super) mod installer;
+
+use installer::{Fetches, Installer};
 
 /// The name of the system in the names of the downloads.
 const PLATFORM: Option<&str> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -37,11 +42,13 @@ struct Kept {
     looked: Option<u64>,
     /// The version of the newest release at the last look.
     found: Option<String>,
+    /// What that release said about its installer.
+    installer: Option<Installer>,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Self { look: true, starts: 0, looked: None, found: None }
+        Self { look: true, starts: 0, looked: None, found: None, installer: None }
     }
 }
 
@@ -51,6 +58,14 @@ struct Released {
     program: String,
     platform: String,
     version: String,
+    #[serde(default)]
+    installer: serde_json::Value,
+}
+
+/// What a release has for this system.
+struct Found {
+    version: String,
+    installer: Option<Installer>,
 }
 
 /// Loads an address. There may be nothing there.
@@ -63,13 +78,18 @@ pub(super) struct Own {
     keys: [&'static str; 2],
     version: &'static str,
     loads: Loads,
+    fetches: Fetches,
+    /// The app or the folder that this Hex runs from.
+    copy: PathBuf,
 }
 
 impl Own {
     /// For a Hex from a package, which has its notices beside it. One that somebody has built looks for nothing.
     pub(super) fn of(beside: &Path, settings: &Path) -> Option<Self> {
         let platform = PLATFORM.filter(|_| beside.join("THIRD_PARTY.md").is_file())?;
-        Some(Self { platform, file: settings.join(FILE), keys: KEYS, version: crate::VERSION, loads: load })
+        let program = std::env::current_exe().ok()?;
+        let copy = installer::copy_of(&program)?.to_path_buf();
+        Some(Self { platform, file: settings.join(FILE), keys: KEYS, version: crate::VERSION, loads: load, fetches: installer::fetch, copy })
     }
 
     fn read(&self) -> Kept {
@@ -110,16 +130,19 @@ impl Own {
         let mut error = None;
         if is_due {
             match self.newest() {
-                Ok(found) => kept = self.change(|kept| (kept.starts, kept.looked, kept.found) = (0, Some(now), found)),
+                Ok(found) => {
+                    let (version, installer) = found.map(|found| (found.version, found.installer)).unzip();
+                    kept = self.change(|kept| (kept.starts, kept.looked, kept.found, kept.installer) = (0, Some(now), version, installer.flatten()));
+                }
                 Err(why) => error = Some(why),
             }
         }
-        let newer = kept.found.filter(|found| is_newer(found, self.version)).map(|version| Newer { version, load: 0 });
+        let newer = kept.found.filter(|found| is_newer(found, self.version)).map(|version| Newer { version, load: 0, installer: kept.installer });
         Status { version: self.version.to_owned(), newer, error, look: Some(kept.look), ..Status::default() }
     }
 
-    /// The version of the newest release, if that has a package for this system.
-    fn newest(&self) -> Result<Option<String>, String> {
+    /// The newest release, if that has a package for this system.
+    fn newest(&self) -> Result<Option<Found>, String> {
         let name = format!("hexrs-{}.json", self.platform);
         let address = format!("{NEWEST}/{name}");
         let Some(bytes) = (self.loads)(&address)? else { return Ok(None) };
@@ -135,7 +158,7 @@ impl Own {
         if released.program != "hexrs" || released.platform != self.platform || numbers(&released.version).is_none() {
             return Err("the version file is for another program".to_owned());
         }
-        Ok(Some(released.version))
+        Ok(Some(Found { version: released.version, installer: Installer::read(released.installer) }))
     }
 }
 
@@ -167,5 +190,7 @@ fn load(address: &str) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+#[cfg(test)]
+mod installer_tests;
 #[cfg(test)]
 mod tests;
