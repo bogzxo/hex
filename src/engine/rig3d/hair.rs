@@ -994,6 +994,14 @@ impl PageModel for HairPage {
         Some((groom.low - padding, groom.high + padding))
     }
 
+    fn note(&self) -> Option<String> {
+        if self.uses_handles || self.shows_saved || self.over.is_none() {
+            return None;
+        }
+        let tool = self.held.as_ref().map_or(self.tool, |held| held.tool);
+        Some(format!("{} ? {:.1} cm ? {:.0}%", tool.name(), self.brush.radius * 100.0, self.brush.strength * 100.0))
+    }
+
     fn guide_handles(&self) -> Vec<GuideHandle> {
         self.handle_strand.filter(|_| self.uses_handles && !self.shows_saved)
             .map_or_else(Vec::new, |strand| self.handle_options(strand))
@@ -1231,6 +1239,7 @@ mod tests {
         assert!(!page.grab(&look(0.9, high), Modifiers::default()) && page.shapes(&Theme::default(), &Affine3A::IDENTITY).is_empty());
         let began = Instant::now();
         page.hover(Some(&look(0.03, high)));
+        assert_eq!(page.note().as_deref(), Some("Comb ? 3.0 cm ? 100%"));
         assert!(began.elapsed() <= Duration::from_millis(16), "hover took {:?}", began.elapsed());
         assert!(page.grab(&look(0.03, high), Modifiers::default()));
         for step in 0..10 {
