@@ -467,6 +467,7 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return waits };
         let Some(index) = chosen else {
             view.leave_chunks();
+            view.stage.extractor.set_cut_draft(None);
             return waits;
         };
         if !view.scene.is_up_to_date(document) {
@@ -476,6 +477,7 @@ impl EngineWorkspaceView {
         let id = view.scene.id_of(index);
         let Some(id) = id else {
             view.leave_chunks();
+            view.stage.extractor.set_cut_draft(None);
             return waits;
         };
         let (of, revision) = (pipeline::path(document, index), document.revision());
@@ -497,10 +499,12 @@ impl EngineWorkspaceView {
         open.region.writing = cut_saving;
         if open.region.active {
             let check = open.region.follow_bake(&view.library.root, &view.scene, id);
+            let preview = open.region.follow_preview(view, document, index, id);
             view.breaking = Some(open);
             Pieces3D::look_at(&mut view.scene.world, None);
-            return [waits, check, cut_saving.then_some(LOADING)].into_iter().flatten().reduce(f32::min);
+            return [waits, check, preview, cut_saving.then_some(LOADING)].into_iter().flatten().reduce(f32::min);
         }
+        view.stage.extractor.set_cut_draft(None);
         open.is_baking = view.baking.is_some();
         let baked = open.breaks.baked.clone();
         if baked.is_empty() {

@@ -1,5 +1,6 @@
 //! Regional cuts share the Break panel with the whole-model tool.
 
+use std::any::TypeId;
 use std::cell::OnceCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -7,11 +8,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::assets3d::{AssetPath, BakeState, cut_state};
-use horizon::blockout3d::pieces::RegionShape;
-use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, cuts_of};
+use horizon::assets3d::{AssetPath, BakeState, CutsOf, MadeMesh, Whole, cut_state};
+use horizon::blockout3d::pieces::{RegionShape, Removed};
+use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, PrototypeBlock3D, block_tree, cuts_of};
 use horizon::render3d::nanite::CollisionMesh;
-use horizon::scene::EntityId;
+use horizon::scene::{ComponentId, EntityId};
 use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
 use horizon_ui::{Cursor, Theme};
@@ -23,7 +24,7 @@ use super::super::super::library3d::Library3D;
 use super::super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::super::world3d::DocumentWorld3D;
 use super::super::ground::meets;
-use super::super::{Grasp, Hold, OverScene};
+use super::super::{Grasp, Hold, OverScene, Viewport3D};
 use super::super::measure::Measurer;
 use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, LOADING, Line, Part, THICK, grown, number, pipeline, share_of, stem_of};
 
@@ -73,6 +74,14 @@ struct SizeKnob {
     knob: Knob,
 }
 
+struct DraftPreview {
+    revision: u64,
+    cut: Cut3D,
+    selected: Option<String>,
+    changed: Instant,
+    asked: bool,
+}
+
 struct Sizing {
     handle: SizeKnob,
     from: Vec2,
@@ -86,6 +95,7 @@ pub(super) struct Regions {
     placed: bool,
     advanced: bool,
     sizing: Option<Sizing>,
+    preview: Option<DraftPreview>,
     picking: bool,
     stroke_started: bool,
     mesh: Option<Arc<CollisionMesh>>,
@@ -191,6 +201,33 @@ impl Regions {
 
     pub(super) fn wants_placement(&self) -> bool {
         self.active && self.picking && !self.writing && !self.unused.reviewing()
+    }
+
+    pub(super) fn follow_preview(&mut self, view: &mut Viewport3D, document: &Document, index: usize, id: EntityId) -> Option<f32> {
+        let saved = self.selected.as_ref().and_then(|name| self.saved.iter().find(|(known, _)| known == name));
+        let unchanged = saved.is_some_and(|(_, cut)| *cut == self.draft);
+        if !self.placed || self.writing || self.unused.reviewing() || unchanged {
+            self.preview = None;
+            view.stage.extractor.set_cut_draft(None);
+            return None;
+        }
+        let revision = document.revision();
+        let new = self.preview.as_ref().is_none_or(|old| old.revision != revision || old.cut != self.draft || old.selected != self.selected);
+        if new {
+            self.preview = Some(DraftPreview { revision, cut: self.draft.clone(), selected: self.selected.clone(), changed: Instant::now(), asked: false });
+            view.stage.extractor.set_cut_draft(None);
+        }
+        let preview = self.preview.as_mut()?;
+        if preview.asked {
+            return None;
+        }
+        if preview.changed.elapsed() < super::REST || view.hold.is_some() {
+            return Some(LOADING);
+        }
+        preview.asked = true;
+        let recipe = cut_draft(view, document, index, id, preview);
+        view.stage.extractor.set_cut_draft(recipe);
+        Some(0.0)
     }
 
     pub(super) fn placement_hint(&self) -> Option<&'static str> {
@@ -470,6 +507,44 @@ impl Regions {
         }
         shapes
     }
+}
+
+fn cut_draft(
+    view: &Viewport3D, document: &Document, index: usize, id: EntityId, preview: &DraftPreview,
+) -> Option<(ComponentId, Arc<MadeMesh>)> {
+    let world = &view.scene.world;
+    let entity = world.entity(id)?;
+    let mesh = entity.component_infos().find(|part| part.enabled && part.type_id == TypeId::of::<Mesh3D>())
+        .and_then(|part| world.component::<Mesh3D>(part.id).filter(|mesh| !mesh.asset.is_empty()).map(|mesh| (part.id, &mesh.asset)));
+    let component = mesh.map(|(part, _)| part).or_else(|| {
+        entity.component_infos().find(|part| part.enabled && part.type_id == TypeId::of::<PrototypeBlock3D>()).map(|part| part.id)
+    })?;
+    let mut of = if let Some(of) = cuts_of(world, id) {
+        of
+    } else {
+        let of = match mesh {
+            Some((_, asset)) => Whole::Model(asset.clone()),
+            None => Whole::Block(block_tree(world, id)?),
+        };
+        let (scale, _, _) = world.world_matrix(id)?.to_scale_rotation_translation();
+        CutsOf { of, cuts: Vec::new(), repair: None, scale: scale.abs(), support_up: Vec3::Y }
+    };
+    let proposed = preview.cut.cut();
+    if let Some(name) = &preview.selected {
+        let part = document.entities[index].components.iter().position(|part| part.kind == CUT && &part.name == name)?;
+        let id = view.scene.components_of(document, index).get(part).copied().flatten()?;
+        let at = entity.component_infos().filter(|part| part.enabled && part.type_id == TypeId::of::<Cut3D>()).position(|part| part.id == id)?;
+        *of.cuts.get_mut(at)? = proposed;
+    } else {
+        of.cuts.push(proposed);
+    }
+    // The draft shows the hole itself. Settling and support checks run once when the cut is applied.
+    for cut in &mut of.cuts {
+        cut.region.removed = Removed::Vanish;
+        cut.region.support_width = None;
+    }
+    of.repair = Some(of.repair.unwrap_or(0.001).max(preview.cut.thickness).min(10.0));
+    Some((component, Arc::new(MadeMesh::CutDraft(Box::new(of)))))
 }
 
 fn cut_label(name: &str, index: usize) -> String {
