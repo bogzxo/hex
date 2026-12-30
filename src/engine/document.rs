@@ -1575,6 +1575,14 @@ impl Document {
         }
     }
 
+    /// The scene has another name in its landscapes and in the workspace.
+    pub(super) fn rename_scene(&mut self, new: PathBuf) {
+        for edits in self.landscapes.values() {
+            edits.rename_scene(&self.path, &new);
+        }
+        self.path = new;
+    }
+
     /// A picture or a terrain of it has another name now, together with its files.
     pub(super) fn rename_kept(&mut self, old: &str, new: &str, root: &Path) {
         self.rename_strokes(old, new);

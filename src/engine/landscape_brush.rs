@@ -425,6 +425,55 @@ mod tests {
     }
 
     #[test]
+    fn renaming_the_scene_keeps_its_landscape_strokes() {
+        use super::super::{EngineWorkspaceView, moved::Names};
+
+        let root = tempfile::tempdir().unwrap();
+        let before = root.path().join("Country.scene.hor");
+        let after = root.path().join("Valley.scene.hor");
+        let directory = "landscape/Country";
+        let text = "scene 3d\nentity Country { Landscape3D land { edits: \"landscape/Country\" } }\n";
+        std::fs::write(root.path().join("project.hor"), "project {}\n").unwrap();
+        std::fs::write(&before, text).unwrap();
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(root.path())));
+        let stream = Streaming3D { active: Default::default(), names: vec![], source: Arc::new(TestCells) };
+        let land = Landscape3D { edits: AssetPath::new(directory), ..Landscape3D::default() };
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.path().to_path_buf()), None);
+        view.load(before.clone());
+        let paint = |view: &mut EngineWorkspaceView, x| {
+            let doc = view.document.as_mut().unwrap();
+            let mut brush = Stroke::begin(doc, root.path(), (0, 0), &land, &stream, Target::Grass).unwrap();
+            brush.dab(&stream, &[Vec3::new(x, 0., 8.)], 4., 1., 1., false).unwrap();
+            brush.finish(doc, text.into(), true).unwrap();
+        };
+        paint(&mut view, 8.);
+        paint(&mut view, 16.);
+
+        std::fs::rename(&before, &after).unwrap();
+        view.take_names(&Names::new(root.path(), &[(before, after.clone())]).unwrap());
+        {
+            let doc = view.document.as_ref().unwrap();
+            assert_eq!(doc.path, after);
+            assert_eq!(doc.source, text);
+            assert!(doc.dirty());
+            assert_eq!(doc.landscape_copies().len(), 1);
+        }
+        paint(&mut view, 136.);
+        let doc = view.document.as_mut().unwrap();
+        for _ in 0..3 {
+            doc.move_history(false).unwrap();
+        }
+        doc.move_history(true).unwrap();
+        assert!(view.save());
+        assert!(!view.document.as_ref().unwrap().dirty());
+        let saved = Edits::open(&store, directory).unwrap();
+        assert_eq!(saved.paint([4, 4]).grass, Some(255));
+        assert_eq!(saved.paint([8, 4]), Paint::default());
+        assert_eq!(saved.paint([68, 4]), Paint::default());
+    }
+
+    #[test]
     fn a_recovered_stroke_keeps_the_scene_as_the_owner() {
         use super::super::EngineWorkspaceView;
 

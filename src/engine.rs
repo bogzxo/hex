@@ -1118,7 +1118,7 @@ impl EngineWorkspaceView {
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in shown.chain(self.open_documents.values_mut()) {
             if let Some(new) = names.of(&root, &document.path) {
-                document.path = new;
+                document.rename_scene(new);
             }
             for (old, new) in names.paths() {
                 document.rename_kept(old, new, &root);
