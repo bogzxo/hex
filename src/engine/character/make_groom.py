@@ -6,7 +6,8 @@ The `.npz` has the guide curves the hair cards of the figure were made from: `gu
 starts), `line` (the middle of the ponytail) and `V` (the corners of the cards). The `.glb` has the same cards on the finished
 figure. Each guide becomes about seven strands, and about fifty where it hangs beside the face, because few guides carry those
 locks. More long strands start along the hairline and where the skin would show, and short fine hairs stand in front of them. The order
-is random, so the first n strands of the file are an even selection. The layout of the file is described in `hair/groom.rs` of `horizon-render3d`."""
+is random, so the first n strands of the file are an even selection. Each strand also names two guides beside its own, so that it goes along
+when somebody moves them. The layout of the file is described in `hair/groom.rs` of `horizon-render3d`."""
 import json, struct, sys, zlib
 import numpy as np
 
@@ -252,6 +253,30 @@ class Room:
         return light / whole
 
 
+def followed(strands, guide, guides):
+    """For each strand its guide and two more beside it, the shares of these two, and where along its guide it begins and ends."""
+    count, n = guides.shape[:2]; flat = guides.reshape(count, -1).astype(np.float32); square = (flat ** 2).sum(1); near = np.zeros((count, 8), int)
+    for i in range(0, count, 500):   # The mean distance of guides, point by point.
+        far = square[i:i + 500, None] + square - 2 * flat[i:i + 500] @ flat.T; far[np.arange(len(far)), np.arange(i, i + len(far))] = 9
+        near[i:i + 500] = np.argsort(far, 1)[:, :8]
+    # Where on its guide the root and the tip of a strand are nearest.
+    t = np.linspace(0, n - 1, 256); k = np.minimum(t.astype(int), n - 2); fine = guides[:, k] + (guides[:, k + 1] - guides[:, k]) * (t - k)[None, :, None]
+    ends = np.zeros((len(strands), 2), int); all_, shares = np.zeros((len(strands), 3), int), np.zeros((len(strands), 2), int); all_[:, 0] = guide
+    for i in range(0, len(strands), 2000):
+        s = slice(i, i + 2000); own = fine[guide[s]]; q = strands[s]
+        ends[s] = np.stack([((own - q[:, None, e]) ** 2).sum(2).argmin(1) for e in (0, -1)], 1)
+        # Four places of the strand against the same places of each guide.
+        at = np.round(ends[s, :1] + (ends[s, 1:] - ends[s, :1]) * np.linspace(0, 1, 4)).astype(int); some = q[:, np.linspace(0, n - 1, 4).round().astype(int)]
+        beside = np.c_[guide[s], near[guide[s]]]; far = np.sqrt(((fine[beside[:, :, None], at[:, None]] - some[:, None]) ** 2).sum(3)).mean(2)
+        # A guide that is far from the own one belongs to other hair.
+        apart = np.sqrt(((flat[beside] - flat[guide[s]][:, None]) ** 2).sum(2) / n); far = np.where(apart > .02, 9, far)
+        two = np.argsort(far[:, 1:], 1)[:, :2] + 1; row = np.arange(len(q))[:, None]; weight = 1 / (far[row, np.c_[np.zeros(len(q), int), two]] + .002) ** 2
+        weight[:, 1:] *= far[row, two] < 1; weight /= weight.sum(1, keepdims=True)
+        all_[s, 1:] = np.where(weight[:, 1:] > 0, beside[row, two], guide[s][:, None]); shares[s] = np.floor(weight[:, 1:] * 255)
+    ends[:, 1] = np.maximum(ends[:, 1], ends[:, 0])
+    return all_, shares, ends
+
+
 def octahedral(n):
     n = n / np.abs(n).sum(-1, keepdims=True); xy = n[..., :2]
     folded = (1 - np.abs(xy[..., ::-1])) * np.where(xy >= 0, 1, -1); xy = np.where(n[..., 2:] >= 0, xy, folded)
@@ -262,6 +287,11 @@ def planes(values):
     """Differences along each curve, the low bytes first and then the high ones, which packs much better."""
     d = np.diff(values, axis=1, prepend=np.zeros_like(values[:, :1])); b = d.astype(d.dtype.newbyteorder("<")).tobytes()
     return b"".join(b[i::d.dtype.itemsize] for i in range(d.dtype.itemsize))
+
+
+def follow_tables(strands, guide, guides):
+    all_, shares, ends = followed(strands, guide, guides)
+    return all_.astype("<u2").tobytes(), shares.astype(np.uint8).tobytes(), ends.astype(np.uint8).tobytes()
 
 
 def main(source, figure, target):
@@ -296,9 +326,10 @@ def main(source, figure, target):
     width = np.broadcast_to(RNG.uniform(.75, 1, (len(q), 1)) * np.where(is_short, .6, 1)[:, None], q.shape[:2])
     byte = lambda v: np.round(np.clip(v, 0, 1) * 255).astype(np.uint8)
     body = b"".join([planes(fine(q)), planes(weights), planes(octahedral(normal)), planes(byte(open_)), planes(byte(width)),
-                     guide.astype("<u2").tobytes(), planes(fine(guides))])
+                     *follow_tables(q, guide, guides), planes(fine(guides))])
     text = lambda s: bytes([len(s)]) + s.encode()
-    start = b"GROOM\0\0\1" + struct.pack("<5I", len(q), POINTS, len(guides), len(BONES), len(pairs)) + struct.pack("<6f", *low_, *high)
+    # Nothing is changed yet: no moved or marked guides, no partings and no rings.
+    start = b"GROOM\0\0\2" + struct.pack("<10I", len(q), POINTS, len(guides), len(BONES), len(pairs), 0, 0, 0, 0, 0) + struct.pack("<6f", *low_, *high)
     start += text(SLOT) + b"".join(map(text, BONES)) + bytes(np.array(pairs, np.uint8).reshape(-1))
     packed = zlib.compress(body, 9); open(target, "wb").write(start + packed)
     print(f"{len(q)} strands of {POINTS} points, {len(guides)} guides, box {low_.round(3)} to {high.round(3)}")
