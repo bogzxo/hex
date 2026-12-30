@@ -4231,6 +4231,25 @@ mod script_saved_tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Paint sidecars enter the file listing so a game already in Play hears of their changes.
+    #[test]
+    fn the_folder_watcher_reports_new_and_removed_growth_to_play() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::write(root.join("project.hor"), "project {}\n").unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.to_owned()), None);
+        look(&mut view);
+
+        std::fs::create_dir(root.join("growth")).unwrap();
+        let paint = root.join("growth/wall.growth");
+        std::fs::write(&paint, growth_paint::empty(0.08).bytes()).unwrap();
+        assert_eq!(look(&mut view).assets, ["growth/wall.growth"]);
+
+        std::fs::remove_file(&paint).unwrap();
+        assert_eq!(look(&mut view).assets, ["growth/wall.growth"]);
+    }
+
     /// Git and every text editor write the files beside a model, and the scene goes on with what they say.
     #[test]
     fn a_rig_file_written_outside_cooks_its_model_again() {
