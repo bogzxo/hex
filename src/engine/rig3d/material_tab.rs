@@ -22,7 +22,7 @@ use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::EngineWorkspaceView;
-use super::super::file_editor::{FileEditor, TextSaveResult, TextSaves};
+use super::super::file_editor::{ProjectSave, FileEditor, TextSaveResult, TextSaves};
 use super::super::library3d::Library3D;
 use super::super::material3d::file::{ENDING, Texts, name_of};
 use super::super::material3d::shots::Shots;
@@ -205,7 +205,7 @@ impl PageModel for MaterialPage {
     }
 
     fn learn(&mut self, names: &Index) {
-        if self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
+        if self.writes.is_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
         let texts = names.looks.texts();
@@ -276,7 +276,10 @@ impl PageModel for MaterialPage {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        self.writes.writes(self.root.clone(), self.bench.save_plans(&self.now))
+        let writes = self.bench.save_plans(&self.now, |path| self.writes.writing(path));
+        self.writes.writes(self.root.clone(), writes)?;
+        self.about = None;
+        Ok(())
     }
 
     fn saves_pending(&self) -> bool {
@@ -284,29 +287,49 @@ impl PageModel for MaterialPage {
     }
 
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
-        let Some(answer) = self.writes.finish(until) else { return vec![] };
-        match answer {
-            Ok(TextSaveResult::Update(writes)) => {
-                let results: Vec<_> = writes.into_iter().filter_map(|write| self.bench.finish_write(write).transpose()).collect();
-                let count = results.iter().filter(|result| result.is_ok()).count();
-                if count > 0 {
-                    self.changed();
-                    self.about = None;
-                    self.said = Some((format!("Saved {}", counted(count, "file")), false));
-                }
-                results
-            }
-            Ok(TextSaveResult::Copy { source, target, text, result }) => {
-                let done = result.and_then(|()| {
-                    if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
-                        self.take_other(&source)?;
+        let mut results = Vec::new();
+        while let Some(answer) = self.writes.finish(until) {
+            let complete = match &answer {
+                Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
+                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
+                Err(_) => false,
+            };
+            let done = match answer {
+                Ok(TextSaveResult::Update(writes)) => {
+                    let done: Vec<_> = writes.into_iter().filter_map(|write| self.bench.finish_write(write).transpose()).collect();
+                    let count = done.iter().filter(|result| result.is_ok()).count();
+                    if count > 0 {
+                        self.changed();
+                        self.said = Some((format!("Saved {}", counted(count, "file")), false));
                     }
-                    Ok(target)
-                });
-                vec![done]
+                    done
+                }
+                Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                    let done = result.and_then(|()| {
+                        if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
+                            self.take_other(&source)?;
+                        }
+                        Ok(target)
+                    });
+                    vec![done]
+                }
+                Err(why) => vec![Err(why)],
+            };
+            let succeeded = complete && done.iter().all(Result::is_ok);
+            results.extend(done);
+            if !succeeded {
+                self.writes.discard_waiting();
+                break;
             }
-            Err(why) => vec![Err(why)],
+            if let Err(why) = self.writes.resume(self.root.clone(), |path| {
+                self.bench.saved_bytes(path)
+            }) {
+                self.writes.discard_waiting();
+                results.push(Err(why));
+                break;
+            }
         }
+        results
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -741,6 +764,46 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_a_new_material_edit_while_another_write_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let original = "material Brick { roughness: 0.8 }";
+        std::fs::write(&file, original).unwrap();
+        let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+        page.bench.learn(Texts::from([(material.clone(), original.into())]), &mut page.now);
+
+        let first = "material Brick { roughness: 0.4 }";
+        let second = "material Brick { roughness: 0.2 }";
+        let disk = EngineWorkspaceView::hold_project_writer();
+        page.now.insert(material.clone(), first.into());
+        page.save().unwrap();
+        page.save().unwrap();
+        page.now.insert(material.clone(), second.into());
+        page.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        drop(disk);
+        assert_eq!(page.finished_saves(None), [Ok(file.clone()), Ok(file.clone())]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), second);
+        assert!(page.asks().is_empty() && !page.is_changed());
+
+        // A conflict cancels the queued follow-up and keeps both versions for the question.
+        let other = "material Brick { roughness: 0.6 }";
+        let disk = EngineWorkspaceView::hold_project_writer();
+        page.now.insert(material.clone(), first.into());
+        page.save().unwrap();
+        page.now.insert(material.clone(), original.into());
+        page.save().unwrap();
+        std::fs::write(&file, other).unwrap();
+        drop(disk);
+        assert!(page.finished_saves(None).is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+        assert_eq!(page.asks(), [file]);
+        assert!(page.asks().is_empty() && page.is_changed());
+        assert_eq!(&*page.now[&material], original);
+    }
 
     #[test]
     fn undo_restores_a_material_after_accepting_its_deletion() {

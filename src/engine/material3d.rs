@@ -272,9 +272,15 @@ impl Bench {
         }
     }
 
-    pub fn save_plans(&mut self, now: &Texts) -> Vec<TextWrite> {
+    pub fn saved_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        self.saved.get(&AssetPath::new(&path.to_string_lossy())).map(|text| text.as_bytes().to_vec())
+    }
+
+    pub fn save_plans(&mut self, now: &Texts, writing: impl Fn(&Path) -> bool) -> Vec<TextWrite> {
         self.asks.clear();
-        self.changes(now).map(|path| self.plan(now, path, false)).collect()
+        now.iter().filter_map(|(path, text)| {
+            (self.saved.get(path) != Some(text) || writing(Path::new(path.as_str()))).then(|| self.plan(now, path, false))
+        }).collect()
     }
 
     pub fn finish_write(&mut self, saved: TextWritten) -> Result<Option<PathBuf>, String> {
@@ -297,7 +303,7 @@ impl Bench {
     #[cfg(test)]
     pub fn save(&mut self, now: &Texts) -> Result<usize, String> {
         let mut count = 0;
-        for plan in self.save_plans(now) {
+        for plan in self.save_plans(now, |_| false) {
             let written = plan.run(&self.root);
             count += usize::from(self.finish_write(written)?.is_some());
         }

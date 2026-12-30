@@ -417,6 +417,53 @@ fn on_disk(folder: &Folder) -> RigFile {
 }
 
 #[test]
+fn the_rig_saves_the_latest_queued_version_and_keeps_later_edits() {
+    let folder = Folder::new("queued");
+    let rig = person(&[("LeftForeArm", "Lever"), ("RightForeArm", "Crank")]);
+    let mut editor = open(&folder, &rig);
+    editor.select(Some(Part::Role(FOREARMS[0])));
+    press(&mut editor, Press::Confirm);
+    let disk = EngineWorkspaceView::hold_project_writer();
+    editor.save_in_background(false).unwrap();
+    editor.save_in_background(false).unwrap();
+    assert!(!folder.file().exists());
+    editor.select(Some(Part::Role(FOREARMS[1])));
+    press(&mut editor, Press::Confirm);
+    editor.save_in_background(false).unwrap();
+    editor.key(Key::Z, CTRL);
+    drop(disk);
+    let done = editor.finished_saves(None);
+    assert_eq!(done.len(), 2, "the duplicate snapshot never writes");
+    assert!(done.iter().all(Result::is_ok));
+    assert_eq!(on_disk(&folder).bones.len(), 2);
+    assert!(editor.is_changed() && !editor.asks());
+    assert_eq!(editor.edit().unwrap().file().bones.len(), 1);
+}
+
+#[test]
+fn closing_a_rig_tab_waits_for_a_save_queued_after_undo() {
+    let folder = Folder::new("close-queued");
+    let mut view = EngineWorkspaceView::new();
+    view.project = Some(folder.0.clone());
+    let file = view.open_changed_rig(&folder.0);
+    let model = folder.0.join(MODEL);
+    let (locked, ready) = std::sync::mpsc::channel();
+    let disk = std::thread::spawn(move || {
+        let _hold = EngineWorkspaceView::hold_project_writer();
+        locked.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    ready.recv().unwrap();
+    assert!(view.save_aside());
+    view.history(false);
+    assert!(view.save_aside());
+    view.close_file(model.clone());
+    assert!(!view.editors.is_open(&model));
+    assert!(!file.exists());
+    disk.join().unwrap();
+}
+
+#[test]
 fn a_file_that_another_program_changed_is_only_written_over_by_who_says_so() {
     let folder = Folder::new("mine");
     let rig = person(&[("LeftForeArm", "Lever")]);

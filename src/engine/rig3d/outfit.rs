@@ -737,7 +737,7 @@ impl PageModel for Outfit {
     }
 
     fn learn(&mut self, names: &Index) {
-        if self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
+        if self.writes.is_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
         let texts = names.looks.texts();
@@ -912,10 +912,16 @@ impl PageModel for Outfit {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let mut writes = self.changes().map(|path| self.garment_plan(path, false)).collect::<Result<Vec<_>, _>>()?;
+        let writing = |path: &Path| self.writes.writing(path);
+        let mut writes = self.now.files.iter()
+            .filter(|(path, file)| self.saved.get(*path) != Some(*file) || writing(Path::new(path.as_str())))
+            .map(|(path, _)| self.garment_plan(path, false))
+            .collect::<Result<Vec<_>, _>>()?;
         self.asks.clear();
-        writes.extend(self.bench.save_plans(&self.now.materials));
-        self.writes.writes(self.root.clone(), writes)
+        writes.extend(self.bench.save_plans(&self.now.materials, writing));
+        self.writes.writes(self.root.clone(), writes)?;
+        self.about = None;
+        Ok(())
     }
 
     fn saves_pending(&self) -> bool {
@@ -923,29 +929,53 @@ impl PageModel for Outfit {
     }
 
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
-        let Some(answer) = self.writes.finish(until) else { return vec![] };
-        match answer {
-            Ok(TextSaveResult::Update(writes)) => {
-                let results: Vec<_> = writes.into_iter().filter_map(|write| self.finish_write(write).transpose()).collect();
-                let count = results.iter().filter(|result| result.is_ok()).count();
-                if count > 0 {
-                    self.changed();
-                    self.about = None;
-                    self.said = Some((format!("Saved {}", counted(count, "file")), false));
-                }
-                results
-            }
-            Ok(TextSaveResult::Copy { source, target, text, result }) => {
-                let done = result.and_then(|()| {
-                    if self.copy_text(&source).is_ok_and(|current| current == text) {
-                        self.take_other(&source)?;
+        let mut results = Vec::new();
+        while let Some(answer) = self.writes.finish(until) {
+            let complete = match &answer {
+                Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
+                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
+                Err(_) => false,
+            };
+            let done = match answer {
+                Ok(TextSaveResult::Update(writes)) => {
+                    let done: Vec<_> = writes.into_iter().filter_map(|write| self.finish_write(write).transpose()).collect();
+                    let count = done.iter().filter(|result| result.is_ok()).count();
+                    if count > 0 {
+                        self.changed();
+                        self.said = Some((format!("Saved {}", counted(count, "file")), false));
                     }
-                    Ok(target)
-                });
-                vec![done]
+                    done
+                }
+                Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                    let done = result.and_then(|()| {
+                        if self.copy_text(&source).is_ok_and(|current| current == text) {
+                            self.take_other(&source)?;
+                        }
+                        Ok(target)
+                    });
+                    vec![done]
+                }
+                Err(why) => vec![Err(why)],
+            };
+            let succeeded = complete && done.iter().all(Result::is_ok);
+            results.extend(done);
+            if !succeeded {
+                self.writes.discard_waiting();
+                break;
             }
-            Err(why) => vec![Err(why)],
+            if let Err(why) = self.writes.resume(self.root.clone(), |path| {
+                if path.to_string_lossy().ends_with(MATERIALS) {
+                    return self.bench.saved_bytes(path);
+                }
+                let garment = AssetPath::new(&path.to_string_lossy());
+                self.saved_texts.get(&garment).map(|text| text.as_bytes().to_vec())
+            }) {
+                self.writes.discard_waiting();
+                results.push(Err(why));
+                break;
+            }
         }
+        results
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -1044,6 +1074,51 @@ mod tests {
         assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert!(own.asks().is_empty());
         assert!(std::fs::read_to_string(&target).unwrap().contains("another.glb"));
+    }
+
+    #[test]
+    fn a_batch_save_preserves_outfit_history_and_queues_newer_edits() {
+        use crate::engine::EngineWorkspaceView;
+        use crate::engine::project_names::ProjectNames;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer"), ("shirt", "top")]);
+        own.root = root.path().to_owned();
+        let [coat, shirt] = [path("coat"), path("shirt")];
+        let paths = [own.root.join(coat.as_str()), own.root.join(shirt.as_str())];
+        std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+        let mut names = ProjectNames::default();
+        for (garment, file) in [&coat, &shirt].into_iter().zip(&paths) {
+            std::fs::write(file, own.saved[garment].write().unwrap()).unwrap();
+        }
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        own.change(&coat, "support arms", |file| file.support.arms = 0.3);
+        own.change(&shirt, "support arms", |file| file.support.arms = 0.4);
+
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save().unwrap();
+        // Simulate the file index reporting only the first completed write in this batch.
+        let before = std::fs::read_to_string(&paths[0]).unwrap();
+        std::fs::write(&paths[0], own.now.files[&coat].write().unwrap()).unwrap();
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        std::fs::write(&paths[0], before).unwrap();
+        assert_eq!(own.back.len(), 2);
+        own.change(&coat, "support arms", |file| file.support.arms = 0.6);
+        own.save().unwrap();
+        own.change(&coat, "support arms", |file| file.support.arms = 0.8);
+        drop(disk);
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
+        assert!(own.asks().is_empty() && own.is_changed());
+        let written = GarmentFile::read(&std::fs::read_to_string(&paths[0]).unwrap()).unwrap();
+        assert_eq!(written.support.arms, 0.6);
+        assert_eq!(own.now.files[&coat].support.arms, 0.8);
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        own.history(false);
+        assert_eq!(own.now.files[&coat].support.arms, 0.6);
+        assert!(!own.is_changed());
     }
 
     #[test]

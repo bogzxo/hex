@@ -21,7 +21,7 @@ use horizon_input::{Key, Modifiers};
 use horizon_ui::overlay::Clicks;
 
 use super::clips::{rig_of_text, rig_text};
-use super::file_editor::{ProjectSave, ProjectTask, project_file, same_project_text, save_confirmed_project_copy, save_project_file};
+use super::file_editor::{ProjectSave, ProjectQueue, project_file, same_project_text, save_confirmed_project_copy, save_project_file};
 pub(super) use wearer::{Swap, Wearer};
 
 mod bones;
@@ -142,7 +142,8 @@ pub(super) struct RigEditor {
     disk: Option<String>,
     /// A snapshot saved in the background while newer edits were made.
     saved_async: Option<RigFile>,
-    writes: ProjectTask<RigSaveResult>,
+    writes: ProjectQueue<RigSave, RigSaveResult>,
+    reread_after_save: bool,
     /// The bones that the file on the disk maps by hand, which the model is cooked with.
     cooked: ByHand,
     /// The text that another program left there since then, while there are changes here that it doesn't have. Neither is
@@ -172,6 +173,12 @@ pub(super) struct RigEditor {
     wrong: Option<String>,
     /// The model came without a skeleton. It may get one while Hex is open.
     boneless: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum RigSave {
+    File { rig: RigFile, text: Option<String>, confirmed: Option<Option<String>> },
+    Copy { rig: RigFile, target: PathBuf, text: String },
 }
 
 enum RigSaveResult {
@@ -244,7 +251,8 @@ impl RigEditor {
             cooked: ByHand::new(),
             other: None,
             saved_async: None,
-            writes: ProjectTask::default(),
+            writes: ProjectQueue::default(),
+            reread_after_save: false,
             asks: false,
             stage: Stage::default(),
             part: None,
@@ -715,23 +723,16 @@ impl RigEditor {
 
     pub fn save_in_background(&mut self, confirmed: bool) -> Result<(), String> {
         self.let_go();
-        if !confirmed && !self.is_changed() {
+        if !confirmed && !self.is_changed() && !self.saves_pending() {
             return Ok(());
         }
         let Some(edit) = &self.edit else { return Ok(()) };
-        let text = edit.text()?;
-        let rig = edit.file().clone();
-        let root = self.root.clone();
-        let relative = PathBuf::from(self.file());
-        let original = self.disk.clone();
-        let other = self.other.clone().filter(|_| confirmed);
-        self.writes.start(move || {
-            let result = write_rig(&root, &relative, text.as_deref(), |on_disk| {
-                same_project_text(on_disk, original.as_deref().map(str::as_bytes))
-                    || other.as_ref().is_some_and(|text| same_project_text(on_disk, text.as_deref().map(str::as_bytes)))
-            });
-            RigSaveResult::File { rig, text, result }
-        })
+        self.writes.push(RigSave::File {
+            rig: edit.file().clone(),
+            text: edit.text()?,
+            confirmed: self.other.clone().filter(|_| confirmed),
+        });
+        self.start_save()
     }
 
     pub fn save_copy_in_background(&mut self, target: &Path) -> Result<(), String> {
@@ -739,33 +740,66 @@ impl RigEditor {
         let Some(edit) = &self.edit else { return Ok(()) };
         let rig = edit.file().clone();
         let text = rig.write()?;
-        let (root, target) = (self.root.clone(), target.to_owned());
-        self.writes.start(move || {
-            let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
-            RigSaveResult::Copy { rig, target, result }
+        self.writes.push(RigSave::Copy { rig, target: target.to_owned(), text });
+        self.start_save()
+    }
+
+    fn start_save(&mut self) -> Result<(), String> {
+        let root = self.root.clone();
+        let relative = PathBuf::from(self.file());
+        let original = self.disk.clone();
+        self.writes.start_next(move |save| match save {
+            RigSave::File { rig, text, confirmed } => {
+                let result = write_rig(&root, &relative, text.as_deref(), |on_disk| {
+                    same_project_text(on_disk, original.as_deref().map(str::as_bytes))
+                        || confirmed.as_ref().is_some_and(|text| same_project_text(on_disk, text.as_deref().map(str::as_bytes)))
+                });
+                RigSaveResult::File { rig, text, result }
+            }
+            RigSave::Copy { rig, target, text } => {
+                let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
+                RigSaveResult::Copy { rig, target, result }
+            }
         })
     }
 
     pub fn saves_pending(&self) -> bool { self.writes.is_pending() }
 
-    pub fn finished_save(&mut self, until: Option<Instant>) -> Option<Result<Vec<PathBuf>, String>> {
-        let answer = self.writes.finish(until)?;
-        Some(answer.and_then(|answer| match answer {
-            RigSaveResult::File { rig, text, result } => self.finish_write(rig, text, result?),
-            RigSaveResult::Copy { rig, target, result } => {
-                result?;
-                if self.edit.as_ref().is_some_and(|edit| edit.file() == &rig) {
-                    self.take_other()?;
+    pub fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<Vec<PathBuf>, String>> {
+        let mut results = Vec::new();
+        while let Some(answer) = self.writes.finish(until) {
+            let done = answer.and_then(|answer| match answer {
+                RigSaveResult::File { rig, text, result } => self.finish_write(rig, text, result?),
+                RigSaveResult::Copy { rig, target, result } => {
+                    result?;
+                    if self.edit.as_ref().is_some_and(|edit| edit.file() == &rig) {
+                        self.take_other()?;
+                    }
+                    Ok(vec![target])
                 }
-                Ok(vec![target])
+            });
+            let succeeded = matches!(&done, Ok(files) if !files.is_empty());
+            results.push(done);
+            if !succeeded {
+                self.writes.discard_waiting();
+                break;
             }
-        }))
+            if let Err(why) = self.start_save() {
+                self.writes.discard_waiting();
+                results.push(Err(why));
+                break;
+            }
+        }
+        if !self.saves_pending() && std::mem::take(&mut self.reread_after_save) {
+            self.changed(&[]);
+        }
+        results
     }
 
     #[cfg(test)]
     pub fn save(&mut self) -> Result<Vec<PathBuf>, String> {
         self.save_in_background(false)?;
-        self.finished_save(None).unwrap_or(Ok(vec![]))
+        self.finished_saves(None).into_iter().collect::<Result<Vec<_>, _>>().map(|files| files.into_iter().flatten().collect())
     }
 
     fn finish_write(&mut self, rig: RigFile, text: Option<String>, result: ProjectSave) -> Result<Vec<PathBuf>, String> {
@@ -813,7 +847,7 @@ impl RigEditor {
     #[cfg(test)]
     pub fn keep_mine(&mut self) -> Result<Vec<PathBuf>, String> {
         self.save_in_background(true)?;
-        self.finished_save(None).unwrap_or(Ok(vec![]))
+        self.finished_saves(None).into_iter().collect::<Result<Vec<_>, _>>().map(|files| files.into_iter().flatten().collect())
     }
 
     /// Goes on with what is in the file now, as one step that can be undone.
@@ -836,6 +870,10 @@ impl RigEditor {
     /// These files of the project are others now, or any of them if there are none.
     pub fn changed(&mut self, files: &[PathBuf]) {
         if !files.is_empty() && !files.contains(&self.path()) {
+            return;
+        }
+        if self.saves_pending() {
+            self.reread_after_save = true;
             return;
         }
         let model = self.root.join(&self.model);

@@ -1121,7 +1121,7 @@ impl FileEditor for RigTab {
 
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
         let mut saves: Vec<_> = self.pages.iter().flat_map(|(_, paged)| paged.page.borrow_mut().finished_saves(until)).collect();
-        if let Some(result) = self.editor.finished_save(until) {
+        for result in self.editor.finished_saves(until) {
             match result {
                 Ok(files) => {
                     self.written(&files);
