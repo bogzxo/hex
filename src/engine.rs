@@ -502,7 +502,7 @@ struct Regions {
 #[derive(Clone)]
 enum Edit {
     ToolNumber(u8),
-    CutName,
+    CutName(usize),
     /// Which values the Inspector or the tab Environment shows.
     Values,
     Component,
@@ -1922,6 +1922,11 @@ impl EngineWorkspaceView {
         on.or_else(|| self.on_scene(point))
     }
 
+    fn cut_list_at(&self, point: Vec2) -> bool {
+        use viewport3d::{CUT_ROWS, Chip, tool_panel::Part};
+        matches!(self.hit(point), Some(Hit::View3D(Chip::Tool(Part::List(CUT_ROWS) | Part::Row(CUT_ROWS, _) | Part::RowMenu(CUT_ROWS, _)))))
+    }
+
     /// Whether a point is on the scene itself, with nothing over it.
     fn is_bare(&self, view: Rect, point: Vec2) -> bool {
         view.contains(point) && self.hit(point).is_none() && self.popup.is_none() && self.edit.is_none()
@@ -2202,7 +2207,7 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
-            Edit::CutName => {
+            Edit::CutName(_) => {
                 if let Err(why) = self.type_cut_name(editor.text()) {
                     editor.fault = Some(why);
                     self.edit = Some(editor);
@@ -2948,6 +2953,10 @@ impl Widget for EngineWorkspaceView {
         if self.editors.is_in_front() {
             return vec![];
         }
+        use viewport3d::{CUT_ROWS, Chip, tool_panel::Part};
+        if let Some(Hit::View3D(Chip::Tool(Part::Row(CUT_ROWS, row) | Part::RowMenu(CUT_ROWS, row)))) = self.hit(point) {
+            return self.cut_row_menu(row);
+        }
         if let Some(Hit::Property(property)) = self.hit(point) {
             let mut entries = Vec::new();
             if self
@@ -3003,6 +3012,11 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if self.act_on_cut_row(id) {
+            ctx.focus();
+            ctx.redraw();
+            return true;
+        }
         if matches!(id, "property-script-line" | "property-scene-line") {
             let property = self.context_property.borrow_mut().take();
             let line = property.and_then(|property| self.line_of(&property, id == "property-script-line"));
@@ -3035,6 +3049,11 @@ impl Widget for EngineWorkspaceView {
         // A press beside the card with the colors keeps the one that was chosen, before anything else is changed.
         if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {
             self.end_pick(true);
+        }
+        match &event.event {
+            InputEvent::Pointer(p) if p.phase == Phase::Down => self.focus_cut_list(self.cut_list_at(p.position)),
+            InputEvent::Focus(false) => self.focus_cut_list(false),
+            _ => {}
         }
         if self.point_at_text(ctx, event) || self.array_before(ctx, event) || self.scatter_before(ctx, event) {
             return;

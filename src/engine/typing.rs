@@ -201,7 +201,7 @@ impl Editor {
     pub fn asks(&self) -> &str {
         match &self.kind {
             Edit::ToolNumber(_) => "Number",
-            Edit::CutName => "Cut name",
+            Edit::CutName(_) => "Cut name",
             Edit::Values => "Search properties",
             Edit::Component => "Search components",
             Edit::New => "Search entity types",
@@ -244,7 +244,10 @@ impl EngineWorkspaceView {
     pub(super) fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
         let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
         match &editor.kind {
-            Edit::CutName => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Press(super::viewport3d::RENAME_CUT)))),
+            Edit::CutName(row) => {
+                use super::viewport3d::{CUT_ROWS, Chip, tool_panel::Part};
+                find(&Hit::View3D(Chip::Tool(Part::Row(CUT_ROWS, *row))))
+            }
             Edit::ToolNumber(which) => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Number(*which)))),
             Edit::Values => find(&Hit::FindValues),
             Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset | Edit::SelectionSet | Edit::RenameSet(_) | Edit::SavedView(_) => None,

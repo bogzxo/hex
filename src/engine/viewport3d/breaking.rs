@@ -868,8 +868,8 @@ mod tests {
         assert_eq!(document.source, cut);
         shown.frame();
 
-        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
-        shown.view_mut().press_break(Part::Press(region::REMOVE));
+        let menu = shown.view().cut_row_menu(0);
+        assert!(shown.view_mut().act_on_cut_row(&menu[2].id));
         until(&mut shown, "region removed", |open| !region::is_pending(open));
         assert_eq!(shown.source(), before);
         shown.view_mut().document.as_mut().unwrap().undo();
@@ -995,8 +995,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), model);
 
         shown.frame();
-        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
-        shown.view_mut().press_break(Part::Press(region::REMOVE));
+        let menu = shown.view().cut_row_menu(0);
+        assert!(shown.view_mut().act_on_cut_row(&menu[2].id));
         shown.view_mut().finish_saves().unwrap();
         assert!(shown.source().contains("asset: \"crate.obj\""));
         assert!(!shown.source().contains("Cut3D "));
@@ -1093,7 +1093,7 @@ mod tests {
         shown.view_mut().press_break(Part::Press(region::ADD));
         shown.view_mut().finish_saves().unwrap();
         until(&mut shown, "cut is up to date", |open| region::bake_state(open) == Some(BakeState::UpToDate));
-        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
+        shown.view_mut().press_break(Part::Row(region::SAVED_FIRST, 0));
         let original = region::selected_seed(open(&mut shown));
         let changed = original.wrapping_add(7);
         let write_seed = |shown: &mut Shown| {
