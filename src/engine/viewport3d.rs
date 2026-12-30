@@ -987,9 +987,9 @@ impl Viewport3D {
         if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
             wake(frame, again);
         }
-        // Nothing ticks here, so somebody has to say when the fences follow their paths and the ground.
+        // Nothing ticks here, so somebody has to say when path models follow their paths and the ground.
         show_path_geometry(&mut self.scene.world);
-        let waits_for_fences = show_path_meshes(&mut self.scene.world);
+        let waits_for_path_models = show_path_meshes(&mut self.scene.world);
         // The strands come from a file, which may be another one at any time.
         if self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
@@ -1013,11 +1013,11 @@ impl Viewport3D {
         let provide = |world: &mut World| library.provide(world);
         // The heights of land come from files, which may be others at any time.
         let has_land = self.scene.world.resources.get::<TerrainHeights3D>().is_some_and(|heights| !heights.is_empty());
-        if self.stage.extractor.waits_for_heights() || has_land || waits_for_fences || has_path_geometry(&self.scene.world) {
+        if self.stage.extractor.waits_for_heights() || has_land || waits_for_path_models || has_path_geometry(&self.scene.world) {
             provide(&mut self.scene.world);
         }
-        if waits_for_fences && !show_path_meshes(&mut self.scene.world) {
-            // The model has a size now, and the rest of its fence is still to be seen.
+        if waits_for_path_models && !show_path_meshes(&mut self.scene.world) {
+            // The model has a size now, and the rest of the path models are still to be seen.
             frame.wake_after = Some(0.0);
         }
         let grows = !self.stage.extractor.grass().is_empty()

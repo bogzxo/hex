@@ -513,6 +513,31 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn loading_cells_limits_sections_of_an_always_loaded_path() {
+        let source = format!("{SCENE}entity Wire {{ loading: always, Path3D path {{ points: [(-900, 4, 0), (900, 4, 0)] }}, Tube3D cable {{ collision: false }} }}\n");
+        let (planned, document) = planned(&source, "");
+        let index = document.entities.iter().position(|node| node.name == "Wire").unwrap();
+        let path = document.path.clone();
+        let near_tower = planned.cells_of(&["Tower".into()]).into_iter().collect();
+        let mut cells = Cells {
+            planned: Some(Arc::new(planned)),
+            path: path.clone(),
+            parts: HashMap::from([(path, Part { loaded: near_tower, ..Part::default() })]),
+            ..Cells::default()
+        };
+        let mut scene = DocumentWorld3D::new(Path::new("."));
+        assert!(cells.show(&mut scene).is_some());
+        scene.read(&document);
+        horizon::components3d::show_path_geometry(&mut scene.world);
+        let wire = scene.id_of(index).unwrap();
+        let near = scene.world.children_of(wire).unwrap().len();
+        assert!(near > 0);
+        horizon::components3d::limit_path_sections(&mut scene.world, None);
+        horizon::components3d::show_path_geometry(&mut scene.world);
+        assert!(scene.world.children_of(wire).unwrap().len() > near);
+    }
+
+    #[test]
     fn a_terrain_is_drawn_in_the_loaded_cells() {
         let source = format!("{SCENE}entity Land {{ Terrain3D ground {{ size: (2048, 2048), cell: 2, heights: \"terrain/Valley\" }} }}\n");
         let (planned, _) = planned(&source, "");

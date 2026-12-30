@@ -1,5 +1,4 @@
-//! Roads and fences along a path, as the panel of a path and the tools of an agent make them: which terrain is below, what it needs
-//! to be painted, and which water the way goes through.
+//! Roads, models and tubes along a path. The panel and agent tools use these helpers to find terrain, layers and water.
 
 use std::path::Path;
 
@@ -13,7 +12,7 @@ use super::ground3d::{self, GROUND, Kept, free_path};
 use super::world3d::DocumentWorld3D;
 
 pub(super) const ROAD: &str = "Road3D";
-pub(super) const FENCE: &str = "PathMesh3D";
+pub(super) const PATH_MESH: &str = "PathMesh3D";
 pub(super) const TUBE: &str = "Tube3D";
 pub(super) const LAYER: &str = "TerrainLayer3D";
 

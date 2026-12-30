@@ -2258,6 +2258,7 @@ dependencies = [
  "horizon-mesh3d",
  "horizon-nature",
  "i_overlay",
+ "rstar",
  "serde",
  "thiserror 2.0.21",
 ]

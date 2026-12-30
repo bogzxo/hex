@@ -52,7 +52,7 @@ impl Thing {
     }
 }
 
-/// Something with a line through the scene: a river, a road, a fence, or only a path.
+/// Something with a line through the scene: a river, a road, models, a tube, or a bare path.
 #[derive(Clone, Debug)]
 pub(in crate::engine) struct Way {
     pub name: String,
@@ -254,15 +254,22 @@ impl Measurer {
         let world = self.world();
         let mut issues = Vec::new();
         self.view.scene.each(&mut |seen| {
-            let Some(line) = Path3D::line(world, seen.id).filter(|line| {
-                world.hierarchy_enabled(seen.id) && line.places().iter().copied().any(&in_area)
-            }) else { return };
+            if !world.hierarchy_enabled(seen.id) {
+                return;
+            }
+            let line = Path3D::line(world, seen.id);
+            let is_near = line.as_ref().map_or_else(
+                || world.world_matrix(seen.id).is_some_and(|place| in_area(place.translation.into())),
+                |line| line.places().iter().copied().any(&in_area),
+            );
+            if !is_near {
+                return;
+            }
             let name = self.path_of(seen.id);
+            issues.extend(horizon::components3d::path_issues(world, seen.id).iter().map(|why| format!("{name}: {why}")));
+            let Some(line) = line else { return };
             if horizon::components3d::tight_path_meshes(world, seen.id) {
                 issues.push(format!("{name} has a curve too tight for its inside path mesh offset"));
-            }
-            if horizon::components3d::shallow_road_junction(world, seen.id) {
-                issues.push(format!("{name} crosses a road at less than 20°"));
             }
             if world.get::<horizon::components3d::Road3D>(seen.id).is_none() {
                 return;

@@ -15,7 +15,7 @@ use super::super::library3d::Library3D;
 use super::super::nature_set::{self, Offer};
 use super::super::sculpt3d::{self, Lies, Work};
 use super::super::viewport3d::Viewport3D;
-use super::super::ways::{self, FENCE, Paves, ROAD, TUBE, TubePreset};
+use super::super::ways::{self, PATH_MESH, Paves, ROAD, TUBE, TubePreset};
 use super::super::{biomes3d, document, path3d};
 
 /// The most points of a line.
@@ -134,17 +134,31 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     if asked.what == What::AddModels {
         return nature_set::add(folder);
     }
+    let path_part_request = matches!(asked.what, What::PathMesh | What::Cable | What::Pipe);
+    if path_part_request && !lent.document.is_3d() {
+        return Err("Paths need a 3D scene.".into());
+    }
     if let Some(target) = asked.target.as_deref()
-        && matches!(asked.what, What::PathMesh | What::Cable | What::Pipe)
+        && path_part_request
     {
         let path: Vec<_> = target.split('/').map(str::to_owned).collect();
         let index = lent.document.at_path(&path).ok_or_else(|| format!("Path {target} not found."))?;
-        if lent.document.entities[index].component(path3d::PATH).is_none() {
-            return Err(format!("{target} needs a Path3D."));
-        }
+        let path = lent.document.entities[index].components.iter().position(|part| part.kind == path3d::PATH)
+            .ok_or_else(|| format!("{target} needs a Path3D."))?;
         let (name, kind, fields) = path_part(folder, asked)?;
         let fields: Vec<_> = fields.iter().map(|(field, value)| (*field, value.as_str())).collect();
-        lent.document.add_component_with_fields(index, kind, &fields)?;
+        let before = lent.document.source.clone();
+        let edit = (|| {
+            if asked.what == What::Pipe {
+                lent.document.preview_field(index, Some(path), "corners", "sharp".into())?;
+            }
+            lent.document.bring_component(index, kind, &fields, false)
+        })();
+        if let Err(why) = edit {
+            lent.document.cancel_edit(before);
+            return Err(why);
+        }
+        lent.document.finish_edit(before);
         return Ok(format!("Added {name} to {target}."));
     }
     // A height map is of the whole terrain.
@@ -156,6 +170,11 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         return Err(format!("{wrong} is too little. radius and amount are more than 0."));
     }
     let spots = asked.points.iter().map(|numbers| spot(numbers)).collect::<Result<Vec<_>, _>>()?;
+    if path_part_request && spots.iter().all(|spot| spot.is_high) {
+        let line = spots.iter().map(|spot| spot.at).collect::<Vec<_>>();
+        let before = lent.document.source.clone();
+        return place_path_part(&mut lent.document, folder, asked, &line, true, before);
+    }
     let mut land = Land::find(folder, &mut lent.document, &spots, goes_on)?;
     let before = land.before.clone();
     let done = match asked.what {
@@ -183,14 +202,6 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
 type Fields = Vec<(&'static str, String)>;
 
 fn path_part(root: &Path, asked: &Shaping) -> Result<(&'static str, &'static str, Fields), String> {
-    let reference = |path: &str| {
-        let file = Path::new(path.split('#').next().unwrap_or_default());
-        let local = file.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        if !local || !root.join(file).is_file() {
-            return Err(format!("File {path} was not found in the project."));
-        }
-        Ok(document::quoted(path))
-    };
     if asked.what == What::PathMesh {
         let fit = asked.fit.as_deref().unwrap_or("repeat");
         let side = asked.side.as_deref().unwrap_or("center");
@@ -202,15 +213,15 @@ fn path_part(root: &Path, asked: &Shaping) -> Result<(&'static str, &'static str
             asked.at_points.is_none().then(|| ways::a_fence(root)).flatten()
         });
         if let Some(model) = model {
-            fields.push(("model", reference(&model)?));
+            fields.push(("model", asset_reference(root, &model)?));
         }
         if let Some(pole) = asked.at_points.as_deref() {
-            fields.push(("at_points", reference(pole)?));
+            fields.push(("at_points", asset_reference(root, pole)?));
         }
         if fields.len() == 2 {
             return Err("Select a model using the with or at_points field.".into());
         }
-        if let Some(spacing) = asked.spacing.or(asked.amount) {
+        if let Some(spacing) = asked.spacing {
             if !spacing.is_finite() || spacing < 0.0 {
                 return Err("Spacing must be zero or greater.".into());
             }
@@ -219,7 +230,7 @@ fn path_part(root: &Path, asked: &Shaping) -> Result<(&'static str, &'static str
         if let Some(collision) = asked.collision {
             fields.push(("collision", collision.to_string()));
         }
-        return Ok(("Path Mesh", FENCE, fields));
+        return Ok(("Path Mesh", PATH_MESH, fields));
     }
 
     let preset = if asked.what == What::Cable { TubePreset::Cable } else { TubePreset::Pipe };
@@ -248,9 +259,50 @@ fn path_part(root: &Path, asked: &Shaping) -> Result<(&'static str, &'static str
         ways::replace_field(&mut fields, "collision", collision.to_string());
     }
     if let Some(material) = asked.surface.as_deref() {
-        fields.push(("material", reference(material)?));
+        fields.push(("material", material_reference(root, material)?));
     }
     Ok((preset.name(), TUBE, fields))
+}
+
+fn asset_reference(root: &Path, path: &str) -> Result<String, String> {
+    let file = Path::new(path.split('#').next().unwrap_or_default());
+    let local = file.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !local || !root.join(file).is_file() {
+        return Err(format!("File {path} was not found in the project."));
+    }
+    Ok(document::quoted(path))
+}
+
+fn material_reference(root: &Path, material: &str) -> Result<String, String> {
+    if !material.ends_with(".material.hor") {
+        return Err(format!("{material} must name a .material.hor file."));
+    }
+    asset_reference(root, material)
+}
+
+fn place_path_part(document: &mut Document, root: &Path, asked: &Shaping, line: &[Vec3], exact_heights: bool, before: String) -> Result<String, String> {
+    if line.len() < 2 || line.iter().all(|point| point.abs_diff_eq(line[0], 1e-5)) {
+        return Err("Give at least two distinct points.".into());
+    }
+    let (label, kind, mut fields) = path_part(root, asked)?;
+    let name = document.free_name(document.root_of_prefab(), label);
+    let mut path = vec![ways::points(line)];
+    if asked.what == What::Pipe {
+        path.push("corners: sharp".to_owned());
+    }
+    if exact_heights && kind == TUBE {
+        ways::replace_field(&mut fields, "follows_terrain", "false".into());
+        if asked.what == What::Cable && asked.height.is_none() {
+            ways::replace_field(&mut fields, "height", "0".into());
+        }
+    }
+    let fields = fields.into_iter().map(|(field, value)| format!("{field}: {value}")).collect();
+    if let Err(why) = document.preview_with(&name, line[0], None, &[("Path3D", path), (kind, fields)]) {
+        document.cancel_edit(before);
+        return Err(why);
+    }
+    document.finish_edit(before);
+    Ok(format!("Added {name} along a {} m path.", metres(line.windows(2).map(|pair| pair[0].distance(pair[1])).sum())))
 }
 
 /// A terrain that is worked on.
@@ -562,10 +614,7 @@ impl<'a> Land<'a> {
         let path = vec![ways::points(&line), format!("width: {}", metres(width))];
         let mut road_fields = Vec::new();
         if let Some(surface) = asked.surface.as_deref() {
-            if !surface.ends_with(".material.hor") || !self.root.join(surface).is_file() {
-                return Err(format!("Road material {surface} not found."));
-            }
-            road_fields.push(format!("surface: {}", document::quoted(surface)));
+            road_fields.push(format!("surface: {}", material_reference(&self.root, surface)?));
         }
         self.document.preview_with(&name, line[0], None, &[("Path3D", path), (ROAD, road_fields)])?;
         let parent = self.document.root_of_prefab();
@@ -595,19 +644,7 @@ impl<'a> Land<'a> {
 
     fn path_part(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
         let line = self.way(spots)?;
-        let (label, kind, mut fields) = path_part(&self.root, asked)?;
-        let name = self.document.free_name(self.document.root_of_prefab(), label);
-        let mut path = vec![ways::points(&line)];
-        if asked.what == What::Pipe {
-            path.push("corners: sharp".to_owned());
-        }
-        if asked.what == What::Cable && asked.height.is_none() && spots.iter().all(|spot| spot.is_high) {
-            ways::replace_field(&mut fields, "height", "0".into());
-        }
-        let fields = fields.into_iter().map(|(field, value)| format!("{field}: {value}")).collect();
-        self.document.preview_with(&name, line[0], None, &[("Path3D", path), (kind, fields)])?;
-        self.document.finish_edit(self.before.clone());
-        Ok(format!("Added {name} along a {} m path.", metres(line.windows(2).map(|pair| pair[0].distance(pair[1])).sum())))
+        place_path_part(self.document, &self.root, asked, &line, false, self.before.clone())
     }
 
     /// The points of something that goes from one place to another.
@@ -820,20 +857,61 @@ mod tests {
     #[test]
     fn a_path_mesh_uses_a_project_model_and_can_be_added_to_a_path() {
         let (folder, mut lent) = yard();
-        let asked = json!({"do": "path_mesh", "points": [[-30, 0], [30, 0]], "amount": 4});
+        let asked = json!({"do": "path_mesh", "points": [[-30, 0], [30, 0]], "spacing": 4});
         assert!(doing(folder.path(), &mut lent, asked.clone()).expect_err("no model").contains("Select a model"));
         std::fs::create_dir(folder.path().join("models")).expect("a folder");
         std::fs::write(folder.path().join("models/wood_fence.glb"), "").expect("a model");
         let said = doing(folder.path(), &mut lent, asked).expect("a path mesh");
         assert!(said.contains("60 m"), "{said}");
         assert!(lent.text().contains("PathMesh3D") && lent.text().contains("spacing: 4"), "{}", lent.text());
-        let name = lent.document.entities.iter().find(|entity| entity.component(FENCE).is_some()).unwrap().name.clone();
+        let name = lent.document.entities.iter().find(|entity| entity.component(PATH_MESH).is_some()).unwrap().name.clone();
+        let before = lent.text().to_owned();
+        doing(folder.path(), &mut lent, json!({"do": "path_mesh", "target": name, "points": [], "side": "left", "fit": "bend", "with": "models/wood_fence.glb"})).unwrap();
+        assert_eq!(lent.text().matches("PathMesh3D").count(), 2);
+        assert!(lent.text().contains("fit: bend") && lent.text().contains("side: left"));
+        lent.document.undo();
+        assert_eq!(lent.text(), before);
         let cable = json!({"do": "cable", "target": name, "points": [], "count": 3});
         doing(folder.path(), &mut lent, cable).unwrap();
         assert!(lent.text().contains("Tube3D") && lent.text().contains("count: 3"));
         lent.document.undo();
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
+    fn airborne_paths_keep_their_heights_without_terrain() {
+        let (folder, mut lent) = yard();
+        let original = "scene 3d
+";
+        lent.document = Document::parse(lent.document.path.clone(), original.into()).unwrap();
+        std::fs::write(folder.path().join("rail.glb"), "").unwrap();
+        for (what, reference) in [("cable", None), ("pipe", None), ("path_mesh", Some("rail.glb"))] {
+            let asked = json!({"do": what, "points": [[1, 5, 2], [4, 7, 6]], "with": reference});
+            doing(folder.path(), &mut lent, asked).unwrap();
+            assert!(lent.text().contains("(3, 2, 4)"), "{}", lent.text());
+            assert_eq!(lent.document.unsaved_lands().count(), 0);
+            lent.document.undo();
+            assert_eq!(lent.text(), original);
+        }
+    }
+
+    #[test]
+    fn attaching_a_pipe_sets_sharp_corners_in_the_same_edit() {
+        let (folder, mut lent) = yard();
+        let original = "scene 3d
+
+entity Span { Path3D path {} }
+";
+        lent.document = Document::parse(lent.document.path.clone(), original.into()).unwrap();
+        std::fs::write(folder.path().join("wrong.glb"), "").unwrap();
+        assert!(doing(folder.path(), &mut lent, json!({"do": "pipe", "target": "Span", "points": [], "surface": "wrong.glb"}))
+            .unwrap_err().contains(".material.hor"));
+        assert_eq!(lent.text(), original);
+        doing(folder.path(), &mut lent, json!({"do": "pipe", "target": "Span", "points": []})).unwrap();
+        assert!(lent.text().contains("corners: sharp") && lent.text().contains("Tube3D"));
+        lent.document.undo();
+        assert_eq!(lent.text(), original);
     }
 
     /// The ground that a hole takes away is where it lies.

@@ -665,6 +665,8 @@ impl Scene {
             fields.insert(0, ("paint".to_owned(), free.to_owned()));
             lies = format!(" on {free}");
         }
+        let has = |scene: &Self, kind: &str| scene.document.entities[id].components.iter().filter(|component| component.kind == kind).count();
+        let mut beside: Vec<String> = path3d::beside(kind).into_iter().filter(|(_, part)| has(self, part) == 0).map(|(name, part)| block_text(&format!("{part} {name}"), &[])).collect();
         if let Some(name) = name.filter(|_| SEVERAL.contains(&kind)) {
             if !name.starts_with(|letter: char| letter.is_alphabetic()) || !name.chars().all(|letter| letter.is_alphanumeric() || letter == '_') {
                 return Err(format!("{name} can't be the name of a component. Use letters, digits and _."));
@@ -674,12 +676,11 @@ impl Scene {
                 return Err(format!("{} has a component {name} already. Change it with set.", node.name));
             }
             let entries = entries_of(fields.iter().map(|(key, value)| (key.as_str(), value.clone())).collect(), true);
-            self.document.add_parts(id, &[block_text(&format!("{kind} {name}"), &entries)])?;
+            beside.push(block_text(&format!("{kind} {name}"), &entries));
+            self.document.add_parts(id, &beside)?;
             return Ok(format!("{kind} {name}{lies}"));
         }
-        let has = |scene: &Self, kind: &str| scene.document.entities[id].components.iter().filter(|component| component.kind == kind).count();
         let count = has(self, kind);
-        let beside: Vec<String> = path3d::beside(kind).into_iter().filter(|(_, part)| has(self, part) == 0).map(|(name, part)| block_text(&format!("{part} {name}"), &[])).collect();
         if !beside.is_empty() {
             self.document.add_parts(id, &beside)?;
         }
@@ -993,6 +994,20 @@ mod tests {
         let why = scene.change(&steps(value)).expect_err("it can't be done");
         assert_eq!(scene.text(), YARD, "half of it was done");
         why
+    }
+
+    #[test]
+    fn a_named_tube_attachment_adds_its_path_once() {
+        let (_, scene, _folder) = after(YARD, json!([
+            {"do": "add", "name": "Bridge"},
+            {"do": "attach", "entity": "Bridge", "component": "Tube3D", "name": "cable", "fields": {"radius": 0.035}},
+            {"do": "attach", "entity": "Bridge", "component": "Tube3D", "name": "pipe"},
+            {"do": "add", "name": "Railway"},
+            {"do": "attach", "entity": "Railway", "component": "PathMesh3D", "name": "rails", "fields": {"model": "rails.glb"}}
+        ]));
+        assert_eq!(scene.text().matches("Path3D").count(), 2, "{}", scene.text());
+        assert!(scene.text().contains("PathMesh3D rails"), "{}", scene.text());
+        assert!(scene.text().contains("Tube3D cable") && scene.text().contains("Tube3D pipe"), "{}", scene.text());
     }
 
     #[test]

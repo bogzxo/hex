@@ -1991,7 +1991,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
-            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences | viewport3d::Offers::Interiors, file) => Some(self.project.as_deref()?.join(file)),
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::PathModels | viewport3d::Offers::AddPathModel | viewport3d::Offers::Interiors, file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
     }
