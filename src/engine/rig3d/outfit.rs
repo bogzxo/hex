@@ -2,6 +2,7 @@
 //! What is worn here is only tried on. The files are written with Save.
 
 mod details;
+mod presets;
 mod shelf;
 
 use std::cell::RefCell;
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use horizon::assets3d::{AssetPath, CookService};
-use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D};
+use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D, OutfitFile};
 use horizon::render3d::nanite::mesh3d::rig::BodyZones;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Color;
@@ -27,7 +28,7 @@ use horizon_ui::menus::MenuEntries;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Cards, Field, Parts, Rows, Said};
 
-use super::super::file_editor::{ProjectSave, TextSaveResult, TextSaves, TextWrite, TextWritten, project_file};
+use super::super::file_editor::{ProjectSave, ProjectTask, TextSaveResult, TextSaves, TextWrite, TextWritten, project_file};
 use super::super::material3d::file::{ENDING as MATERIALS, Texts, name_of};
 use super::super::material3d::shots::{Shots, Shown};
 use super::super::material3d::{Bench, Done, User};
@@ -37,6 +38,7 @@ use super::page::{PageModel, Side};
 use super::{Swap, Wearer};
 use crate::words::counted;
 use details::COVERS;
+pub(super) use presets::WardrobeDialog;
 use shelf::Shelf;
 
 /// The parts of the panels.
@@ -92,6 +94,10 @@ pub(super) struct Outfit {
     asks: Vec<AssetPath>,
     conflicts: BTreeMap<AssetPath, Option<Vec<u8>>>,
     writes: TextSaves,
+    outfits: BTreeMap<AssetPath, Result<OutfitFile, String>>,
+    wardrobe_dialog: Option<WardrobeDialog>,
+    wardrobe_task: ProjectTask<Result<presets::WardrobeWritten, String>>,
+    import: Option<presets::ImportDraft>,
     /// The entity of the scene, and what it wears there. The last one stays known while another one is selected.
     wearer: Option<(Wearer, Vec<Garment3D>)>,
     is_selected: bool,
@@ -313,7 +319,8 @@ impl Outfit {
     fn at(&self, list: &str, line: usize) -> Option<AssetPath> {
         match list {
             LIST => self.layers().get(line).map(|path| (*path).clone()),
-            _ => self.shelf().garment(line).cloned(),
+            CARDS => self.shelf().garment(line).cloned(),
+            _ => None,
         }
     }
 
@@ -392,6 +399,8 @@ impl Outfit {
             parts.words(HELP, format!("Empty slots: {empty}"), Tone::Neutral);
         }
         parts.rule("rule");
+        self.build_outfits(parts);
+        parts.rule("scene rule");
         let Some((wearer, there)) = self.wearer.as_ref().filter(|_| self.is_selected) else {
             return parts.words(APPLIES, "To dress an entity in this outfit, select one with this model in the scene.", Tone::Neutral);
         };
@@ -408,6 +417,7 @@ impl Outfit {
 
     fn build_shelf(&self, parts: &mut Parts<'_>) {
         parts.field(SEARCH, Field { is_search: true, hint: "Search by name, slot or fabric", ..Field::new(&self.search) });
+        self.build_import(parts);
         let chip = |id: &str, name: &str, is_chosen: bool| Tool::new(id, name).chosen(is_chosen);
         let mut chips = vec![chip(ALL, ALL, self.slot.is_none())];
         for slot in GarmentSlot::ALL {
@@ -562,6 +572,9 @@ impl PageModel for Outfit {
         if list == CARDS {
             return CardSource::tip(&*self.shelf(), line);
         }
+        if list == presets::OUTFITS {
+            return self.outfit_tip(line);
+        }
         let garment = self.at(list, line)?;
         Some(format!("{}\nClick to edit, double-click to take it off", garment.as_str()))
     }
@@ -571,6 +584,9 @@ impl PageModel for Outfit {
             let before = self.now.clone();
             let done = self.bench.heard(&mut self.now.materials, part, said);
             return self.material_done(before, done);
+        }
+        if self.wardrobe_heard(part, &said) {
+            return;
         }
         match said {
             Said::Typed(text) => {
@@ -762,10 +778,12 @@ impl PageModel for Outfit {
     }
 
     fn learn(&mut self, names: &Index) {
-        if self.writes.is_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
+        if self.saves_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
         let texts = names.looks.texts();
+        self.outfits = texts.iter().filter(|(path, _)| path.ends_with(OutfitFile::ENDING))
+            .map(|(path, text)| (AssetPath::new(path), OutfitFile::read(text))).collect();
         let materials: Texts = texts.iter().filter(|(path, _)| path.ends_with(MATERIALS)).map(|(path, text)| (AssetPath::new(path), Rc::from(&**text))).collect();
         let mut files = BTreeMap::new();
         let mut saved_texts = Texts::new();
@@ -880,7 +898,7 @@ impl PageModel for Outfit {
         }
         let (has_images, finds_images) = self.bench.poll();
         self.revision += u64::from(has_images);
-        let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy());
+        let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy()) || self.wardrobe_task.is_pending();
         let Some((garment, answer)) = self.finds.take() else { return draws };
         match answer.try_recv() {
             Err(TryRecvError::Empty) => self.finds = Some((garment, answer)),
@@ -942,6 +960,14 @@ impl PageModel for Outfit {
         self.open_source.take()
     }
 
+    fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, WardrobeDialog)> {
+        self.wardrobe_request()
+    }
+
+    fn picked_wardrobe_path(&mut self, dialog: WardrobeDialog, path: &Path) {
+        self.take_wardrobe_file(dialog, path);
+    }
+
     fn save(&mut self) -> Result<(), String> {
         let writing = |path: &Path| self.writes.writing(path);
         let mut writes = self.now.files.iter()
@@ -956,7 +982,7 @@ impl PageModel for Outfit {
     }
 
     fn saves_pending(&self) -> bool {
-        self.writes.is_pending()
+        self.writes.is_pending() || self.wardrobe_task.is_pending()
     }
 
     fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
@@ -1005,6 +1031,7 @@ impl PageModel for Outfit {
                 break;
             }
         }
+        results.extend(self.finish_wardrobe(until));
         results
     }
 
@@ -1073,6 +1100,58 @@ mod tests {
 
     fn path(name: &str) -> AssetPath {
         AssetPath::new(&format!("clothes/{name}.garment.hor"))
+    }
+
+    #[test]
+    fn a_saved_outfit_can_be_worn_again_with_its_tint_density_and_wear() {
+        let root = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer"), ("dress", "full")]);
+        own.root = root.path().to_owned();
+        own.toggle(&path("dress"));
+        own.toggle(&path("coat"));
+        own.now.worn[0].tint = Color::rgba(0.2, 0.3, 0.4, 1.0);
+        own.now.worn[0].denier = 30.0;
+        own.now.worn[1].wear = 0.45;
+        let worn = own.now.worn.clone();
+
+        own.heard(Side::Left, presets::SAVE_OUTFIT, Said::Pressed(presets::SAVE_OUTFIT.into()));
+        let (dialog, save) = own.take_wardrobe_dialog().unwrap();
+        assert_eq!(dialog.title, "Save as Outfit");
+        let file = root.path().join("winter.outfit.hor");
+        own.picked_wardrobe_path(save, &file);
+        assert_eq!(own.finished_saves(None), [Ok(file.clone())]);
+        assert_eq!(OutfitFile::read(&std::fs::read_to_string(&file).unwrap()).unwrap().garments, worn);
+
+        own.toggle(&path("dress"));
+        own.toggle(&path("coat"));
+        own.heard(Side::Left, presets::OUTFITS, Said::Took(0, Taken::Pressed));
+        assert_eq!(own.now.worn, worn);
+        own.history(false);
+        assert!(own.now.worn.is_empty());
+    }
+
+    #[test]
+    fn importing_a_project_model_creates_its_garment_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[]);
+        own.root = root.path().to_owned();
+        let folder = root.path().join("models");
+        std::fs::create_dir(&folder).unwrap();
+        let model = folder.join("coat.obj");
+        let bytes = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        std::fs::write(&model, bytes).unwrap();
+        own.heard(Side::Cards, presets::IMPORT, Said::Pressed(presets::IMPORT.into()));
+        let (dialog, import) = own.take_wardrobe_dialog().unwrap();
+        assert_eq!(dialog.title, "Import Garment");
+        own.picked_wardrobe_path(import, &model);
+        own.heard(Side::Cards, presets::IMPORT_SLOT, Said::Pressed("outer".into()));
+        own.heard(Side::Cards, presets::MAKE, Said::Pressed(presets::MAKE.into()));
+        let path = folder.join("coat.garment.hor");
+        assert_eq!(own.finished_saves(None), [Ok(path.clone())]);
+        assert_eq!(std::fs::read(model).unwrap(), bytes.as_slice());
+        let file = GarmentFile::read(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!((file.model.as_str(), file.slot), ("models/coat.obj", GarmentSlot::Outer));
+        assert_eq!(own.title(), "coat.garment.hor");
     }
 
     #[test]

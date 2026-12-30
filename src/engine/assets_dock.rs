@@ -86,6 +86,7 @@ pub(super) enum Category {
     Materials,
     /// Clothes.
     Garments,
+    Outfits,
     Sprites,
     Audio,
     Tilemaps,
@@ -97,7 +98,7 @@ pub(super) enum Category {
 }
 
 impl Category {
-    const ALL: [(Self, &str); 13] = [
+    const ALL: [(Self, &str); 14] = [
         (Self::All, "All types"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
@@ -105,6 +106,7 @@ impl Category {
         (Self::Environments, "Environments"),
         (Self::Materials, "Materials"),
         (Self::Garments, "Garments"),
+        (Self::Outfits, "Outfits"),
         (Self::Sprites, "Sprites"),
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
@@ -133,6 +135,9 @@ impl Category {
         }
         if file.ends_with(".garment.hor") {
             return Some(Self::Garments);
+        }
+        if file.ends_with(horizon::components3d::OutfitFile::ENDING) {
+            return Some(Self::Outfits);
         }
         match file.rsplit_once('.')?.1 {
             "hor" => Some(Self::Scripts),

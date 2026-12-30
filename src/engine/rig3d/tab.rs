@@ -976,6 +976,18 @@ impl FileEditor for RigTab {
         self.paged()?.page.borrow_mut().take_source_request()
     }
 
+    fn take_file_dialog(&mut self) -> Option<super::super::file_editor::EditorFileDialog> {
+        let page = &self.paged()?.page;
+        let (request, dialog) = page.borrow_mut().take_wardrobe_dialog()?;
+        let page = Rc::downgrade(page);
+        let picked = Box::new(move |path: &Path| {
+            if let Some(page) = page.upgrade() {
+                page.borrow_mut().picked_wardrobe_path(dialog, path);
+            }
+        });
+        Some(super::super::file_editor::EditorFileDialog { request, picked })
+    }
+
     fn wants_tab(&self) -> bool {
         self.page != Page::Rig || self.keys.keyboard().is_some()
     }

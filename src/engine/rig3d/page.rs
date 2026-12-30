@@ -139,6 +139,10 @@ pub(super) trait PageModel {
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }
+    fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, super::outfit::WardrobeDialog)> {
+        None
+    }
+    fn picked_wardrobe_path(&mut self, _dialog: super::outfit::WardrobeDialog, _path: &Path) {}
     /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
     fn saves_pending(&self) -> bool { false }

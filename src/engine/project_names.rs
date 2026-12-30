@@ -179,7 +179,7 @@ impl Index {
         // The tab that shows them is built again only for others.
         new.presets = if presets.is_like(&self.presets) { self.presets.clone() } else { presets };
 
-        let is_look = |path: &&PathBuf| matches!(Category::path(path), Some(Category::Materials | Category::Garments));
+        let is_look = |path: &&PathBuf| matches!(Category::path(path), Some(Category::Materials | Category::Garments | Category::Outfits));
         let place = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         let texts: BTreeMap<_, _> = files.iter().filter(is_look).filter_map(read).map(|(path, text)| (place(&path), text)).collect();
         new.looks = if texts == *self.looks.0 { self.looks.clone() } else { Looks::new(texts) };
