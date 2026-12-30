@@ -379,7 +379,7 @@ impl HairPage {
                 has_slider,
                 is_whole: false,
             });
-            let multiple = Unit::times("?", 1.0);
+            let multiple = Unit::times("\u{d7}", 1.0);
             let columns = ["Length", "Density"];
             let highs = [f64::from(LONGEST), f64::from(u8::MAX) / f64::from(DENSE)];
             let rows = HairRegion::ALL.into_iter().map(|region| {
@@ -392,7 +392,7 @@ impl HairPage {
                     if let Some((length, density)) = amounts {
                         field(REGION_FIELDS[at][col], name, [length, density][col], highs[col], multiple, false)
                     } else {
-                        PageRow::value(name, "?")
+                        PageRow::value(name, "\u{2013}")
                     }
                 });
                 (pick, fields)
@@ -877,7 +877,7 @@ impl HairPage {
         self.check_again |= self.checking.take().is_some();
         self.saving = Some(Saving { task, style });
         self.shows_saved = false;
-        self.say(format!("Saving {}?", self.title()), false);
+        self.say(format!("Saving {}\u{2026}", self.title()), false);
         Ok(())
     }
 
