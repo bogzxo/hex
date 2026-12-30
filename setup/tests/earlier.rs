@@ -165,6 +165,7 @@ fn if_this_one_can_t_be_installed_the_earlier_one_starts_again() {
     let middle = program + (bytes.len() - program) / 2;
     bytes[middle] ^= 1;
     fs::write(&cut, bytes).unwrap();
+    runnable(&cut);
     let signed_by_somebody_else = strange.offline();
     use hexrs_setup::testing::{FREE, ROOM};
     for (installer, code, variable) in [(&good, 21, Some((FREE, "1000"))), (&good, 21, Some((ROOM, "500000"))), (&cut, 20, None), (&signed_by_somebody_else, 20, None)] {

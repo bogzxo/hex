@@ -423,13 +423,14 @@ fn while_a_hex_from_an_archive_is_replaced() {
         person.is_exactly(world, "5.2.0", "5.2.0", &MODULES);
         settings_are_whole(person);
     });
-    let runs = |person: &Person| {
-        person.has_archive(&person.root);
+    // The state has the whole path of the old folder, so a copy of an installation would remove the one that it comes from.
+    let finishes = |person: &Person, ends: &[(&str, String)]| {
         person.setup(&line(person)).well();
         person.starts_here("5.2.0");
         person.runs_well_here();
+        person.setup_with("--finish", ends)
     };
-    at_every_step(&world, runs, |person, ends| person.setup_with("--finish", ends), |person, _| {
+    at_every_step(&world, |person| person.has_archive(&person.root), finishes, |person, _| {
         person.starts_here("5.2.0");
         person.setup("--finish").well();
         person.archive_is_gone(&person.root);

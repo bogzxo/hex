@@ -752,6 +752,10 @@ fn refuse_bad_place(root: &Path) -> Result<()> {
     if root.parent().is_none() {
         return bad("is a whole drive. Choose a folder on it");
     }
+    // The app lies among the other apps and has to find the versions from there.
+    if cfg!(all(target_os = "macos", not(feature = "testing"))) && system::usual_root().is_some_and(|usual| usual != root) {
+        return bad("can't be chosen. On macOS Hex is installed in Library/Application Support/HexRS Versions");
+    }
     let plain = |path: &Path| path.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     let within = |inner: &str, outer: &str| inner == outer || inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with(['\\', '/']));
     if let Some(settings) = system::settings_folder(root).and_then(|folder| std::path::absolute(folder).ok()) {

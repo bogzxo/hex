@@ -15,6 +15,7 @@ use horizon::ui::theme::Tone;
 use crate::act::{Act, Kit, Tab};
 use crate::page::{Page, Slot, WIDE};
 use crate::row::{Kind, Mark, Row, Shares};
+use crate::texts::{HERE, Switch, commands_need_path};
 use crate::window::{HUES, Setup, View};
 use crate::worker::Help;
 
@@ -23,16 +24,7 @@ const TOP: f32 = 46.0;
 const TABS: f32 = 40.0;
 pub const UNDER_TABS: f32 = TOP - 6.0 + TABS;
 
-/// The switches: its name for the command line, its label, and what there is to know about it.
-const SWITCHES: [(&str, &str, &str); 6] = [
-    ("start-menu", "Start menu shortcut", ""),
-    ("desktop", "Desktop shortcut", ""),
-    ("command", "Add hex and hidl to PATH", "Open terminals need a restart"),
-    ("files", "Open .hor files with Hex", ""),
-    ("images", "Add Hex to \"Open with\" for images", "The default app for images is unchanged"),
-    ("explorer", "Add \"Open in Hex\" to the context menu", "For files and folders in File Explorer"),
-];
-const LOOK: (&str, &str, &str) = ("look", "Check for updates at every third start", "Requests one small file from github.com. No usage data is sent.");
+const LOOK: Switch = ("look", "Check for updates at every third start", "Requests one small file from github.com. No usage data is sent.");
 
 impl Setup {
     pub fn page(&self) -> Page {
@@ -65,15 +57,15 @@ impl Setup {
         let overview = self.overview.as_ref();
         let earlier = overview.is_some_and(|overview| overview.earlier.is_some());
         let below = match earlier {
-            true => "Replaces the installed Hex 4. Its settings are imported, and projects aren't changed.",
+            true => HERE.earlier.replaced,
             false => "Code editor and game engine. Administrator rights aren't required.",
         };
         page.head("Install Hex", below);
         let is_free = overview.is_none_or(|overview| overview.kind != Folder::Foreign);
         if self.is_unfolded {
             page.space(14.0);
-            for switch in SWITCHES.into_iter().chain([LOOK]) {
-                self.switch(&mut page, switch);
+            for switch in HERE.switches.iter().chain([&LOOK]) {
+                self.switch(&mut page, *switch);
             }
             page.foot(&short(&self.root()), Tone::Neutral);
             page.main("Install", Act::Install, self.list.is_some() && is_free);
@@ -84,12 +76,15 @@ impl Setup {
         self.kits(&mut page);
         page.space(14.0);
         let button = Button::new("Browse...");
-        let wide = button.width(&horizon::graphics::Font::ui()).ceil();
+        // Without the button there is no gap either.
+        let wide = if HERE.chooses_folder { button.width(&horizon::graphics::Font::ui()).ceil() } else { -10.0 };
         let area = Rect::new(312.0, page.y, WIDE, height::BUTTON);
         let mut path = TextBox::new(shown(&self.root()).to_string_lossy());
         path.set_read_only(true);
         page.put(path, Rect::new(area.x, area.y, area.width - wide - 10.0, area.height));
-        page.button_at(Rect::new(area.right() - wide, area.y, wide, area.height), button, "Browse...", Act::Folder);
+        if HERE.chooses_folder {
+            page.button_at(Rect::new(area.right() - wide, area.y, wide, area.height), button, "Browse...", Act::Folder);
+        }
         page.y = area.bottom() + 8.0;
         match overview {
             Some(overview) if overview.kind == Folder::Foreign => page.warning("Folder not empty. Choose an empty folder."),
@@ -98,7 +93,7 @@ impl Setup {
             None => page.quiet(" "),
         }
         page.space(16.0);
-        let more = Row::new(Kind::Step, Mark::Fold(false), "Options").live(true).right(["Shortcuts, PATH, updates".into()]);
+        let more = Row::new(Kind::Step, Mark::Fold(false), "Options").live(true).right([HERE.options.into()]);
         page.row(more, Some(Act::More));
         if let Some(trouble) = &self.list_trouble {
             page.foot(if trouble.help == Help::Connection { "Can't load the module list: no connection" } else { "Can't load the module list" }, Tone::Warning);
@@ -233,17 +228,18 @@ impl Setup {
             let [_, disk] = self.sizes(&modules);
             page.head(&format!("Hex {} is installed", end.version), &format!("{} modules, {}, {:.0} s", modules.len(), size(disk), end.seconds.max(1.0)));
             page.space(18.0);
-            if self.is_on("start-menu") {
-                page.row(Row::new(Kind::Step, Mark::Done, "Start menu").right(["HexRS".into()]), None);
+            let (place, is_always) = HERE.start;
+            if is_always || self.is_on("start-menu") {
+                page.row(Row::new(Kind::Step, Mark::Done, place).right(["HexRS".into()]), None);
             }
             if self.is_on("command") {
-                page.row(Row::new(Kind::Step, Mark::Done, "Terminal").right(["hex, hidl".into()]), None);
+                page.row(Row::new(Kind::Step, Mark::Done, if commands_need_path() { "Terminal, after ~/.local/bin is added to PATH" } else { "Terminal" }).right(["hex, hidl".into()]), None);
             }
             page.row(Row::new(Kind::Step, Mark::Done, "Modules and updates").right(["Help menu".into()]), None);
             page.space(14.0);
             page.quiet(match self.overview.as_ref().is_some_and(|overview| overview.earlier.is_some()) {
-                true => "Hex 4 is removed after the first successful start of this version. Its settings and history are kept.",
-                false => "HexRS-Setup.exe can be deleted.",
+                true => HERE.earlier.removed_later,
+                false => HERE.leftover,
             });
             page.aside("Open Folder", Act::OpenFolder(root));
             page.main("Start Hex", Act::StartHex, true);
@@ -305,8 +301,8 @@ impl Setup {
             }
             Tab::Update => self.update_page(&mut page, installed),
             Tab::Shortcuts => {
-                for switch in SWITCHES {
-                    self.switch(&mut page, switch);
+                for switch in HERE.switches {
+                    self.switch(&mut page, *switch);
                 }
                 page.also("Close", Act::Close);
             }
@@ -391,7 +387,7 @@ impl Setup {
             let row = |stay: bool, name: &str, note: String| Row::new(Kind::Choice, Mark::Radio(self.keeps_settings == stay), name).note(note).lit(self.keeps_settings == stay).live(true);
             page.row(row(true, "Keep", format!("Settings and installation options stay and are used by the next installation. {}", short(folder))), Some(Act::Settings(true)));
             page.space(4.0);
-            page.row(row(false, "Move to Recycle Bin", "Includes the Time Machine with earlier versions of files and unsaved texts".into()), Some(Act::Settings(false)));
+            page.row(row(false, HERE.trash.0, "Includes the Time Machine with earlier versions of files and unsaved texts".into()), Some(Act::Settings(false)));
         }
         page.careful("Cancel", Act::Keep);
         page.also("Uninstall", Act::Uninstall);
@@ -403,9 +399,9 @@ impl Setup {
         page.head("Hex is uninstalled", if self.left.files.is_empty() { "" } else { "Some files in the folder don't belong to Hex or are in use. They are kept." });
         page.space(18.0);
         page.row(Row::new(Kind::Step, Mark::Done, "Program and modules").right(["Removed".into()]), None);
-        page.row(Row::new(Kind::Step, Mark::Done, "Shortcuts and PATH").right(["Removed".into()]), None);
+        page.row(Row::new(Kind::Step, Mark::Done, HERE.removed).right(["Removed".into()]), None);
         if self.earlier.is_none() {
-            let state = if self.left.settings.is_some() { "Kept" } else if self.keeps_settings { "None" } else { "In Recycle Bin" };
+            let state = if self.left.settings.is_some() { "Kept" } else if self.keeps_settings { "None" } else { HERE.trash.1 };
             page.row(Row::new(Kind::Step, Mark::Done, "Settings").right([state.into()]), None);
         }
         if let Some(folder) = self.left.settings.clone().or_else(|| self.left.files.first().map(|_| self.root())) {
@@ -455,7 +451,7 @@ impl Setup {
         }
         let installed = self.overview.as_ref().and_then(|overview| overview.installed.as_ref());
         if self.earlier.is_some() || self.overview.as_ref().is_some_and(|overview| overview.earlier.is_some()) {
-            page.text("The installed Hex 4 isn't changed and can still be used.");
+            page.text(HERE.earlier.unchanged);
         } else if let Some(installed) = installed.filter(|_| run.is_some_and(|run| run.what != What::Uninstall)) {
             page.text(&format!("The installed Hex {} isn't changed.", installed.version));
         }

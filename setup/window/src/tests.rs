@@ -411,9 +411,9 @@ fn the_settings_are_asked_about_when_they_are_measured() {
     let mut window = Window::new(&["--uninstall"], None);
     window.say(Say::Looked(Ok(Box::new(overview(&["hexrs", "hidl"])))));
     assert!(matches!(window.asked(), Some(Job::Settings(_))));
-    assert!(window.setup().shown.named("Move to Recycle Bin").is_none());
+    assert!(window.setup().shown.named(crate::texts::HERE.trash.0).is_none());
     window.say(Say::Settings(Some((std::env::temp_dir(), 64 * MEGA))));
-    assert!(window.setup().shown.named("Move to Recycle Bin").is_some());
+    assert!(window.setup().shown.named(crate::texts::HERE.trash.0).is_some());
     let ui = &window.setup().ui;
     let cancel = window.setup().shown.control(&Act::Keep);
     assert!(ui.focused() == cancel && ui.focus_visible(), "the ring shows what Enter does");

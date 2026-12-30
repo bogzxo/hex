@@ -32,22 +32,22 @@ Actions:
                      --started counts a start of Hex, --third checks at every third one
 
 Options:
-  --into FOLDER      installation folder
+  --into FOLDER      installation folder, on Windows and Linux
   --from SOURCE      URL, path of a signed list, or offline installer
   --take-over FOLDER replace the Hex in this folder, which came without an installer. It is removed after the new version has run once
-  --settings recycle with --uninstall, also move settings and the Time Machine to the Recycle Bin
+  --settings recycle with --uninstall, also move settings and the Time Machine to the Recycle Bin or the trash
 
-Integration, each with its opposite, such as --desktop and --no-desktop:
-  --start-menu       Start menu shortcut (default)
-  --desktop          desktop shortcut
-  --command          hex command in the terminal (default)
-  --files            open .hor files with Hex (default)
-  --images           list Hex under Open With for images
-  --explorer         add Open in Hex to the context menu of files and folders
+Integration, each with its opposite, such as --files and --no-files:
+  --start-menu       Start menu shortcut, on Linux the application menu entry (default)
+  --desktop          desktop shortcut, on Windows
+  --command          hex and hidl commands in the terminal (default)
+  --files            open .hor files with Hex, on Windows and Linux (default)
+  --images           list Hex under Open With for images, on Windows
+  --explorer         add Open in Hex to the context menu of files and folders, on Windows
   --look             check for updates at every third start (default)
   --load             download updates in the background (default)
 
-An installed Hex 4, or one from an archive for Linux, is replaced: it is removed after the new version has run once. Its settings are kept.
+An installed Hex 4, or one from an archive for Linux or a disk image for macOS, is replaced: it is removed after the new version has run once. Its settings are kept.
 
 Exit codes:
   0  success                        23  Hex is running
