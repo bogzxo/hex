@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use glam::Affine3;
 use horizon::assets3d::thumbnails::{ThumbnailScene, ThumbnailStore, too_large, triangles};
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
-use horizon::components3d::{Material3D, MaterialCoat3D, MaterialEmission3D, MaterialGlass3D};
+use horizon::components3d::Material3D;
 use horizon::render3d::GpuLayer;
+#[cfg(test)]
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::nanite::mesh3d::rig::Rig;
 use horizon::render3d::nanite::{CollisionMesh, CookOptions};
@@ -61,34 +62,6 @@ pub(super) enum News {
 fn next_slot(slots: &[String], taken: &[String]) -> Option<usize> {
     let mut free = slots.iter().enumerate().filter(|(at, slot)| !taken.iter().any(|name| if name.is_empty() { *at == 0 } else { name == *slot }));
     free.next().map(|(at, _)| at)
-}
-
-/// A material that a model came with, as an entity has it. No field can name its pictures, so it keeps those of the model.
-fn own_material(from: &ImportedMaterial) -> Material3D {
-    // A model has its colours in linear light and a scene as one mixes them on a screen.
-    let shown = |light: f32| {
-        let light = light.clamp(0.0, 1.0);
-        if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
-    };
-    let [r, g, b, a] = from.base_color.to_array();
-    let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
-    Material3D {
-        base_color: [shown(r), shown(g), shown(b), a].into(),
-        metallic: from.metallic,
-        roughness: from.roughness,
-        normal_strength: from.normal_strength,
-        occlusion: from.occlusion,
-        emission: MaterialEmission3D { color: from.emissive.to_array().map(shown).into(), strength: from.emissive_strength },
-        coat: MaterialCoat3D { strength: from.clearcoat, roughness: from.clearcoat_roughness },
-        glass: MaterialGlass3D { opacity: from.opacity, ior: from.ior },
-        alpha_cutout: from.alpha_cutout,
-        two_sided: from.two_sided,
-        translucency: from.translucency,
-        unlit: from.unlit,
-        uv_scale: from.uv_scale,
-        model_maps: maps.iter().any(Option::is_some),
-        ..Material3D::default()
-    }
 }
 
 impl Models {
@@ -153,7 +126,7 @@ impl Models {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
         let of = |slot: usize| {
-            let own = cooked.materials.get(slot).and_then(Option::as_ref).map(own_material);
+            let own = cooked.materials.get(slot).and_then(Option::as_ref).map(Material3D::from_model);
             Material3D { slot: cooked.slots[slot].clone(), ..own.unwrap_or_default() }
         };
         Some(next_slot(&cooked.slots, taken).map(of))
@@ -297,10 +270,10 @@ mod tests {
     #[test]
     fn a_leaf_that_is_taken_over_says_how_much_light_comes_through() {
         let leaf = ImportedMaterial { translucency: 0.6, two_sided: true, base_color_map: Some(0), ..Default::default() };
-        let own = Material3D { slot: "Leaves".into(), ..own_material(&leaf) };
+        let own = Material3D { slot: "Leaves".into(), ..Material3D::from_model(&leaf) };
         let text = crate::engine::schema3d::changed("Material3D", own);
         let of = |field: &str| text.iter().find(|(name, _)| name == field).map(|(_, value)| value.as_str());
         assert_eq!((of("slot"), of("translucency"), of("two_sided"), of("model_maps")), (Some("\"Leaves\""), Some("0.6"), Some("true"), Some("true")));
-        assert_eq!(own_material(&ImportedMaterial::default()).translucency, 0.0);
+        assert_eq!(Material3D::from_model(&ImportedMaterial::default()).translucency, 0.0);
     }
 }
