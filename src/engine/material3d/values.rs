@@ -48,7 +48,7 @@ const GROUPS: [Group; 14] = [
         ("maps.metallic", "Metallic"),
         ("maps.occlusion", "Occlusion"),
         ("maps.height", "Height"),
-        ("normal_strength", "Normal Strength"),
+        ("normal_strength", "Normal Scale"),
         ("occlusion", "Occlusion Strength"),
         ("uv_scale", "UV Scale"),
     ]),
