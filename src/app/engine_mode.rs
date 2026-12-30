@@ -941,7 +941,7 @@ impl super::HexApp {
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if answer == ChangedAnswer::KeepMine {
-            if view.keep_mine(path) {
+            if view.keep_mine(path) && !view.is_unsaved(path) {
                 self.set_status(format!("Saved {}", path.display()), false);
             }
         } else if view.take_other(path) {

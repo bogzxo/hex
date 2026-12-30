@@ -253,7 +253,11 @@ impl EngineWorkspaceView {
     /// Says how a save went that began with `handed_over`, waiting no longer than nobody notices or, for who needs the
     /// file, until it is there. Whether nothing failed so far.
     pub(super) fn end_save(&mut self, handed_over: Result<(), String>, wait: bool) -> bool {
-        let (_, mut errors) = self.collect_saves((!wait).then(|| Instant::now() + NOT_NOTICED));
+        self.end_save_by(handed_over, (!wait).then(|| Instant::now() + NOT_NOTICED))
+    }
+
+    fn end_save_by(&mut self, handed_over: Result<(), String>, until: Option<Instant>) -> bool {
+        let (_, mut errors) = self.collect_saves(until);
         if let Err(error) = handed_over {
             self.saves.news.push(SaveNews::Failed(error.clone()));
             errors.push(error);
@@ -307,7 +311,11 @@ impl EngineWorkspaceView {
 
     /// The same as [`end_save`](Self::end_save) after something was done with the editors of files.
     fn end_editors(&mut self, done: Result<(), String>, wait: bool) -> bool {
-        let fine = self.end_save(done, wait);
+        let fine = if !wait && self.editors.saves_pending() {
+            self.end_save_by(done, Some(Instant::now()))
+        } else {
+            self.end_save(done, wait)
+        };
         self.ask_for_editors().is_ok() && fine
     }
 
@@ -361,10 +369,10 @@ impl EngineWorkspaceView {
     /// and is asked about again.
     pub(crate) fn keep_mine(&mut self, path: &Path) -> bool {
         self.is_behind = true;
-        self.finish_saves();
         if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine(path)) {
             return self.end_editors(kept, false);
         }
+        self.finish_saves();
         let (saves, document) = self.kept(path);
         let Some(document) = document else { return false };
         let handed_over = match std::fs::read_to_string(path) {
@@ -406,11 +414,11 @@ impl EngineWorkspaceView {
         if self.previews_only() {
             return false;
         }
-        self.finish_saves();
         if self.editors.of_file(path).is_some() {
             let result = self.write_editor_as(path, target);
             return self.end_editors(result, false);
         }
+        self.finish_saves();
         let named = with_ending(target, path);
         if super::same_file(&named, path) {
             return self.keep_mine(path);
