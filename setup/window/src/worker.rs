@@ -47,10 +47,11 @@ pub type Checked = Result<Option<(Box<List>, Offer)>, Trouble>;
 #[derive(Debug)]
 pub enum Say {
     Looked(Result<Box<Overview>, Trouble>),
-    Listed(Result<Box<List>, Trouble>),
+    Listed(Result<Box<order::Listed>, Trouble>),
     Checked(Checked),
     Loaded { done: u64, all: u64 },
     Waits { seconds: u64, why: String },
+    BundleDownload(Vec<String>),
     InPlace(String),
     Gone,
     Done(Result<Outcome, Trouble>),
@@ -194,6 +195,7 @@ impl Talk for Line {
                 Say::Loaded { done, all }
             }
             Event::Waits { seconds, why } => Say::Waits { seconds, why: why.into() },
+            Event::BundleDownload(names) => Say::BundleDownload(names.iter().copied().map(str::to_owned).collect()),
             Event::InPlace(id) => Say::InPlace(id.into()),
             Event::Gone(_) => Say::Gone,
             Event::Note(_) => return,
@@ -211,7 +213,7 @@ fn serve(job: Job, arguments: &[String], line: &mut Line) -> Option<Say> {
     let world = hexrs_setup::world();
     Some(match job {
         Job::Look(order) => Say::Looked(world.and_then(|(trust, system)| overview::look(&order, &trust, &*system)).map(Box::new).map_err(Trouble::from)),
-        Job::List(order) => Say::Listed(world.and_then(|(trust, _)| order::list_for(&order, &trust)).map(Box::new).map_err(Trouble::from)),
+        Job::List(order) => Say::Listed(world.and_then(|(trust, _)| order::listed_for(&order, &trust)).map(Box::new).map_err(Trouble::from)),
         Job::Check(mut order) => {
             order.what = What::Check;
             let checked = world.and_then(|(trust, system)| match order::perform(&order, arguments, &trust, &*system, line)? {

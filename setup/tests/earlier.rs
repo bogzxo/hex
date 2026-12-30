@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use common::*;
-use hexrs_setup::earlier::{INSTALLER, RECORD};
+use hexrs_setup::earlier::{ARCHIVE, ARCHIVE_PROGRAM, INSTALLER, RECORD};
 use hexrs_setup::make::{may_be_published, package};
 use hexrs_setup::testing::{LIST, SLOW};
 
@@ -33,7 +33,8 @@ fn unpack(zip: &Path, below: &str, to: &Path) {
         if let Some(name) = name.strip_prefix(below) {
             let path = to.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::io::copy(&mut file, &mut fs::File::create(path).unwrap()).unwrap();
+            std::io::copy(&mut file, &mut fs::File::create(&path).unwrap()).unwrap();
+            runnable(&path);
         }
     }
 }
@@ -42,6 +43,7 @@ fn unpack(zip: &Path, below: &str, to: &Path) {
 fn the_updater_of_the_earlier_hex_brings_this_one_and_then_the_earlier_one_goes() {
     let mut world = World::new();
     world.real_setup = true;
+    world.bistro = true;
     world.release("5.0.0");
     let zip = package(&world.offline(), Path::new(START), &world.published()).unwrap();
     may_be_published(&world.published()).unwrap();
@@ -159,11 +161,12 @@ fn if_this_one_can_t_be_installed_the_earlier_one_starts_again() {
     let good = world.offline();
     let (cut, strange) = (world.folder.path().join("cut.exe"), World::with(&["5.0.0"]));
     let mut bytes = fs::read(&good).unwrap();
-    // In the middle of the downloads, which lie behind the program.
-    let program = fs::metadata(SETUP).unwrap().len() as usize;
-    let middle = program + (bytes.len() - program) / 2;
-    bytes[middle] ^= 1;
+    // In the middle of the first download. As soon as the module Hex is in its place, this one is installed and starts, whatever comes after.
+    let first = fs::read(world.published().join(&world.version("5.0.0").list.packs[0].address)).unwrap();
+    let at = bytes.windows(first.len()).position(|part| part == first).expect("the downloads lie behind the program");
+    bytes[at + first.len() / 2] ^= 1;
     fs::write(&cut, bytes).unwrap();
+    runnable(&cut);
     let signed_by_somebody_else = strange.offline();
     use hexrs_setup::testing::{FREE, ROOM};
     for (installer, code, variable) in [(&good, 21, Some((FREE, "1000"))), (&good, 21, Some((ROOM, "500000"))), (&cut, 20, None), (&signed_by_somebody_else, 20, None)] {
@@ -214,6 +217,71 @@ fn without_a_good_record_nothing_is_removed() {
     fs::remove_file(person.earlier(EARLIER).join(RECORD)).unwrap();
     person.setup("--modules engine").well();
     assert!(person.state().earlier.is_empty());
+}
+
+/// `install.sh` has used the folder that this Hex is installed into.
+#[test]
+fn a_hex_from_an_archive_is_replaced_in_its_own_folder() {
+    let mut world = World::with(&["5.2.0"]);
+    let person = Person::new(&world);
+    person.has_archive(&person.root);
+    let line = format!("--take-over {} --modules engine", person.root.display());
+    person.setup(&line).well();
+    assert_eq!(person.state().earlier, [person.root.clone()]);
+    person.archive_is_whole(&person.root);
+    // Both can be used until the new one has shown that it runs.
+    person.starts("5.2.0");
+    person.setup("--finish").well();
+    person.archive_is_whole(&person.root);
+    let runs = person.stays(person.root.join(ARCHIVE_PROGRAM));
+    person.runs_well_by_itself();
+    let said = person.setup("--finish").well();
+    assert!(said.out.contains("is running"), "{said:?}");
+    runs.ends();
+    person.setup("--finish").well();
+    person.archive_is_gone(&person.root);
+    assert!(person.state().earlier.is_empty());
+    person.is_exactly(&world, "5.2.0", "5.2.0", &["hexrs", "hidl", "engine"]);
+    // And from then on it is a Hex like any other.
+    world.release("5.2.1");
+    person.setup("--update").well();
+    person.starts("5.2.1");
+    person.setup("--uninstall").well();
+    assert_eq!(files(&person.root), [std::path::PathBuf::from("my notes.txt")]);
+    assert!(person.settings().join("settings.hor").is_file());
+}
+
+#[test]
+fn a_hex_from_an_archive_in_another_folder_goes_as_well() {
+    let world = World::with(&["5.2.0"]);
+    let person = Person::new(&world);
+    let archive = person.place.path().join("Downloads/HexRS-5.1.1-linux-x64");
+    person.has_archive(&archive);
+    let mut command = person.setup_command("--modules engine");
+    command.arg("--take-over").arg(&archive);
+    person.here(&command, &[]).well();
+    person.archive_is_whole(&archive);
+    person.runs_well_by_itself();
+    person.setup("--finish").well();
+    person.archive_is_gone(&archive);
+    person.starts("5.2.0");
+}
+
+#[test]
+fn a_folder_that_only_looks_like_an_archive_is_never_touched() {
+    let world = World::with(&["5.2.0"]);
+    for (names, more) in [("hidl\nLICENSE\n", None), ("hex-ide\n../settings.hor\n", None), ("hex-ide\nbin/hex\n", None), ("hex-ide\n", Some("versions/mine.txt"))] {
+        let person = Person::new(&world);
+        person.has_archive(&person.root);
+        fs::write(person.root.join(ARCHIVE), names).unwrap();
+        if let Some(more) = more {
+            fs::create_dir_all(person.root.join(more).parent().unwrap()).unwrap();
+            fs::write(person.root.join(more), "mine").unwrap();
+        }
+        let before = files(&person.root);
+        person.setup(&format!("--take-over {} --modules engine", person.root.display())).badly(24);
+        assert_eq!(files(&person.root), before, "{names}");
+    }
 }
 
 #[cfg(windows)]

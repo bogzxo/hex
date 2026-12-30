@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::disk::{self, There};
 use crate::fault::{Fault, Result};
-use crate::install::{Work, remove_empty_folders};
+use crate::install::{Work, remove_empty_folders, remove_folders_of};
 use crate::list::{Entry, LIST, SIGNATURE};
 use crate::names::Name;
 use crate::state::Kind;
@@ -56,7 +56,7 @@ impl Work<'_> {
                         }
                     }
                 }
-                disk::remove_empty(&root.join("bin"));
+                remove_folders_of(&root, tops.iter().map(|entry| &entry.name));
             }
         }
         for name in &names {

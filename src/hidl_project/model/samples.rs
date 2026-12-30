@@ -31,26 +31,21 @@ pub struct SampleProject {
     pub module_id: &'static str,
     /// So large that Hex keeps no copy of its own. Opening it asks where the new project goes.
     pub is_large: bool,
-    /// Its module may follow in a later list. Until then Hex doesn't mention it.
-    pub comes_later: bool,
 }
 
 impl SampleProject {
     /// What somebody reads who opens it without its module.
     #[must_use]
     pub fn missing(&self) -> String {
-        if self.is_large && !cfg!(windows) {
-            return format!("{} is only available in Hex for Windows.", self.module);
-        }
         format!("Module not installed: {}. Install it from Help > Modules and Updates.", self.module)
     }
 }
 
 /// The module with the three games.
 const GAMES: &str = "Sample Games";
-/// The module with the landscape. The packages for Linux and macOS don't have it.
+/// The module with the landscape.
 const FOREST: &str = "Forest Sample";
-/// The module with the street that breaks. It is for Windows only as well.
+/// The module with the street that breaks.
 const BISTRO: &str = "Bistro Sample";
 
 pub const SAMPLES: [SampleProject; 5] = [
@@ -67,7 +62,6 @@ pub const SAMPLES: [SampleProject; 5] = [
         module: GAMES,
         module_id: "samples",
         is_large: false,
-        comes_later: false,
     },
     SampleProject {
         slug: "rad_horizon_racer",
@@ -82,7 +76,6 @@ pub const SAMPLES: [SampleProject; 5] = [
         module: GAMES,
         module_id: "samples",
         is_large: false,
-        comes_later: false,
     },
     SampleProject {
         slug: "solstice_dungeon",
@@ -97,7 +90,6 @@ pub const SAMPLES: [SampleProject; 5] = [
         module: GAMES,
         module_id: "samples",
         is_large: false,
-        comes_later: false,
     },
     SampleProject {
         slug: "forest",
@@ -112,7 +104,6 @@ pub const SAMPLES: [SampleProject; 5] = [
         module: FOREST,
         module_id: "forest",
         is_large: true,
-        comes_later: false,
     },
     SampleProject {
         slug: "bistro",
@@ -127,14 +118,8 @@ pub const SAMPLES: [SampleProject; 5] = [
         module: BISTRO,
         module_id: "bistro",
         is_large: true,
-        comes_later: true,
     },
 ];
-
-/// Those that menus name: all but one that comes later and isn't installed.
-pub fn listed() -> impl Iterator<Item = &'static SampleProject> {
-    SAMPLES.iter().filter(|sample| !sample.comes_later || is_installed(sample.slug))
-}
 
 /// Look up a sample game by folder slug.
 #[must_use]
@@ -422,14 +407,6 @@ mod tests {
         assert!(games().all(|sample| is_installed(sample.slug)));
         let empty = tempfile::tempdir().expect("a folder");
         assert!(SAMPLES.iter().all(|sample| !is_in(empty.path(), sample.slug)));
-    }
-
-    #[test]
-    fn a_sample_that_comes_later_is_listed_only_if_it_is_installed() {
-        let later: Vec<_> = SAMPLES.iter().filter(|sample| sample.comes_later).map(|sample| sample.slug).collect();
-        assert_eq!(later, ["bistro"]);
-        assert_eq!(listed().any(|sample| sample.slug == "bistro"), is_installed("bistro"));
-        assert!(listed().any(|sample| sample.slug == "forest"), "its module is in the list of this version");
     }
 
     #[test]

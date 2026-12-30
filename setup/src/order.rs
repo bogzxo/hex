@@ -9,7 +9,7 @@ use crate::disk;
 use crate::earlier::{self, Handover};
 use crate::fault::{Fault, Result};
 use crate::install::{Done, Offer, Work};
-use crate::list::{List, Trust};
+use crate::list::{List, Trust, download_only};
 use crate::process;
 use crate::remove::{self, Left};
 use crate::source::{Source, Talk};
@@ -235,10 +235,39 @@ pub fn list_for(order: &Order, trust: &Trust) -> Result<List> {
     source_of(order)?.list(trust).map(|signed| signed.list().clone())
 }
 
+/// The list and what can be installed from its original source without a download.
+#[derive(Debug)]
+pub struct Listed {
+    /// Every module of the version, including optional downloads.
+    pub list: List,
+    /// The modules whose downloads aren't in the bundle, if there is one.
+    pub missing: Vec<String>,
+    /// The source is an offline bundle.
+    pub offline: bool,
+}
+
+/// The list for an installer choosing modules, together with its offline availability.
+pub fn listed_for(order: &Order, trust: &Trust) -> Result<Listed> {
+    let source = source_of(order)?;
+    let signed = source.list(trust)?;
+    let list = signed.list();
+    Ok(Listed { missing: source.missing_modules(list)?, list: list.clone(), offline: matches!(source, Source::Bundle(_)) })
+}
+
 /// Starts Hex in this folder and doesn't wait for it.
 pub fn start_hex(root: &Path) -> Result<()> {
     let hex = Home::new(root)?.starter("HexRS");
-    process::launch(&mut std::process::Command::new(&hex)).map_err(|error| disk::fault(&hex, error))
+    process::launch(&mut hex_command(&hex)).map_err(|error| disk::fault(&hex, error))
+}
+
+/// What starts Hex with a window. On macOS an app is opened, or it would have no icon and no name.
+fn hex_command(hex: &Path) -> std::process::Command {
+    if cfg!(all(target_os = "macos", not(feature = "testing"))) {
+        let mut command = std::process::Command::new("/usr/bin/open");
+        command.arg("-n").arg(hex.with_file_name(earlier::APP));
+        return command;
+    }
+    std::process::Command::new(hex)
 }
 
 /// An installation can't be removed by a program in it. If this one is in one, a copy of it goes on with the same arguments.
@@ -371,11 +400,15 @@ fn act(work: &mut Work<'_>, order: &Order, home: &Home, trust: &Trust) -> Result
                 Err(Fault::Older { .. }) if order.replaces.is_some() && installed => return Ok(Answer::Is(work.finish()?)),
                 other => other?,
             };
-            let all = || signed.list().modules.iter().map(|module| module.id.clone()).collect();
+            let list = signed.list();
             let modules = match (&order.modules, before.filter(|state| !state.wanted.is_empty())) {
                 (Some(modules), _) => modules.clone(),
-                (None, Some(state)) if !order.everything => state.wanted.into_iter().filter(|id| signed.list().module(id).is_some()).collect(),
-                _ => all(),
+                (None, Some(state)) if !order.everything => state.wanted.into_iter().filter(|id| list.module(id).is_some()).collect(),
+                _ => {
+                    let missing = source.missing_modules(list)?;
+                    list.modules.iter().filter(|module| !missing.contains(&module.id) && (order.everything || !download_only(&module.id)))
+                        .map(|module| module.id.clone()).collect()
+                }
             };
             let done = work.install(&source, &signed, &modules, options)?;
             // Only if this one has shown before that it runs.

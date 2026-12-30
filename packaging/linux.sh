@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Packs the Linux x86-64 tar.gz release archive from finished release binaries.
+# Packs Hex for Linux x86-64 as one folder from finished release binaries.
+# Up to 5.1 this was the download. Now it is only for trials, and the download has the installer, see hexrs-pack.
 #
 #   bash packaging/linux.sh \
 #     --programs <dir> --hex <hex-repo> --horizon <horizon-repo> --hidl <hidl-repo> \
@@ -7,9 +8,9 @@
 #     [--max-glibc 2.35] [--trial yes]
 #
 # --web is the page for games in a browser, targets/web of the Windows release. The sample games and the terrain textures come
-# from the commit of Hex. The archive has every module, because Hex on Linux can't install one later.
+# from the commit of Hex. The archive has every module.
 #
-# Produces <out>/HexRS-<version>-linux-x64.tar.gz and its .sha256 checksum. A trial takes programs with folders of
+# Produces <out>/HexRS-<version>-linux-x64-folder.tar.gz and its .sha256 checksum. A trial takes programs with folders of
 # whoever built them, and says trial in its name.
 set -euo pipefail
 
@@ -80,7 +81,7 @@ STAGE_PARENT=$(mktemp -d)
 cleanup() { [ -n "$STAGE_PARENT" ] && [ -d "$STAGE_PARENT" ] && find "$STAGE_PARENT" -mindepth 1 -delete && rmdir "$STAGE_PARENT"; }
 trap cleanup EXIT
 
-NAME="HexRS-${VERSION}-linux-x64${TRIAL:+-trial}"
+NAME="HexRS-${VERSION}-linux-x64-folder${TRIAL:+-trial}"
 STAGE="$STAGE_PARENT/$NAME"
 mkdir -p "$STAGE/Assets/hex" "$STAGE/share" "$STAGE/skills" "$STAGE/licences"
 

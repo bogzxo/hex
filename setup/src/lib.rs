@@ -13,6 +13,8 @@
 compile_error!("the feature testing takes keys and orders from the environment and is never for a release");
 
 pub mod cli;
+#[cfg(feature = "make")]
+mod credits;
 mod disk;
 pub mod earlier;
 pub mod fault;
@@ -46,8 +48,10 @@ pub fn world() -> Result<(list::Trust, Box<dyn system::System>)> {
     return Ok((list::Trust::of_the_test(&process::variable(testing::KEY).unwrap_or_default().to_string_lossy()), Box::new(testing::StandIn::of_the_test())));
     #[cfg(all(windows, not(feature = "testing")))]
     return Ok((list::Trust::ours()?, Box::new(system::Windows::new())));
-    #[cfg(all(not(windows), not(feature = "testing")))]
-    return Ok((list::Trust::ours()?, Box::new(system::Plain)));
+    #[cfg(all(target_os = "linux", not(feature = "testing")))]
+    return Ok((list::Trust::ours()?, Box::new(system::Linux::new().map_err(|error| fault::Fault::File("the home folder".into(), error))?)));
+    #[cfg(all(target_os = "macos", not(feature = "testing")))]
+    return Ok((list::Trust::ours()?, Box::new(system::Macos::new().map_err(|error| fault::Fault::File("the home folder".into(), error))?)));
 }
 
 /// Runs a starter, see [`start`].

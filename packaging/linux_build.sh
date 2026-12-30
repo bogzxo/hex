@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Builds the four Linux x86-64 release programs (--release --locked) and packs both downloads.
+# Builds the Linux x86-64 release programs (--release --locked) and packs HIDL alone and what the installer brings.
 #
 #   bash packaging/linux_build.sh SOURCES TARGET PROGRAMS WEB OUT
 #
 # SOURCES has hex, horizon and hidl side by side, each clean at its release commit.
 # TARGET is the cargo target directory (empty for a public release).
-# PROGRAMS receives hex-ide, hidl, horizon-player and horizon-app.
+# PROGRAMS receives hex-ide, hidl, horizon-player, horizon-app, and the installer with its starters.
 # WEB is the page for games in a browser, targets/web of the Windows release.
-# OUT receives HexRS-<version>-linux-x64.tar.gz and hidl-<version>-linux-x64.tar.gz, each with its .sha256.
+# OUT receives, each with its .sha256:
+#   hidl-<version>-linux-x64.tar.gz         HIDL alone
+#   HexRS-<version>-linux-x64-files.tar     what `hexrs-pack list --platform linux-x64` takes from here: the programs and the licences.
+#                                           The rest of --files is the same on every system, and `hexrs-pack finish` makes the downloads
+#   HexRS-<version>-linux-x64-folder.tar.gz Hex as one folder, for trials without a signed list. It is never published
 # Run on Ubuntu 22.04 (glibc 2.35) so the binaries run on older and newer distributions alike.
 set -euo pipefail
 unset SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS
@@ -51,8 +55,11 @@ build_one hidl/rust --package hidl-cli --bin hidl
 build_one horizon/rust --package horizon-app --bin horizon-app
 build_one horizon/rust --package horizon --bin horizon-player --features scripting,nanite,assets,tools
 build_one hex --package hex-ide --bin hex-ide
+build_one hex/setup --bin hexrs-start --bin hexrs-start-window
+build_one hex/setup/window --bin hexrs-setup-window
 
-for bin in hidl horizon-app horizon-player hex-ide; do
+programs=(hidl horizon-app horizon-player hex-ide hexrs-start hexrs-start-window hexrs-setup-window)
+for bin in "${programs[@]}"; do
   [ -f "$T/release/$bin" ] || { echo "missing built binary: $T/release/$bin" >&2; exit 1; }
   [ "$(stat -c %Y "$T/release/$bin")" -ge "$begun" ] || { echo "$bin is older than this build" >&2; exit 1; }
   cp "$T/release/$bin" "$P/$bin"
@@ -71,3 +78,7 @@ bash "$S/hex/packaging/linux.sh" \
   --hex "$S/hex" --horizon "$S/horizon" --hidl "$S/hidl" \
   --licences "$LICENCES" --web "$W" --version "$version" --out "$O"
 python3 "$S/hex/packaging/hidl_alone.py" --programs "$P" --licences "$LICENCES" --version "$version" --platform linux-x64 --out "$O"
+
+files="HexRS-$version-linux-x64-files.tar"
+tar cf "$O/$files" -C "$LICENCES/.." --transform "s,^$(basename "$LICENCES"),licences," "$(basename "$LICENCES")" -C "$P" "${programs[@]}"
+(cd "$O" && sha256sum "$files" | tee "$files.sha256")

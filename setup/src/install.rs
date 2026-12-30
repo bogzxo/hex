@@ -423,15 +423,29 @@ impl<'a> Work<'a> {
                 None => drop(left.insert(digest, entries)),
             }
         }
-        let ways = ways(signed.list(), &left.keys().copied().collect(), &good)?;
+        // Bundles have whole downloads. A smaller patch from the network would leave an offline update waiting.
+        let may_patch = !matches!(source, Source::Bundle(_));
+        let old = |digest: &Digest| if may_patch { good(digest) } else { None };
+        let ways = ways(signed.list(), &left.keys().copied().collect(), &old)?;
         let parts = self.home.parts();
         let largest = ways.iter().map(|way| way.pack().size.saturating_sub(fs::metadata(part(&parts, way.pack().sha256)).map_or(0, |about| about.len()))).max();
         self.refuse_less_than(left.values().map(|entries| entries[0].size).sum::<u64>() + largest.unwrap_or(0))?;
+        let bundled = if ways.is_empty() { None } else { source.bundle_packs()? };
         for way in &ways {
             let pack = way.pack();
             let to = part(&parts, pack.sha256);
+            let outside_bundle = bundled.as_ref().is_some_and(|rows| !rows.contains_key(crate::source::last(&pack.address)));
+            if outside_bundle {
+                let names: Vec<_> = signed.list().modules.iter().filter(|module| {
+                    modules.contains(&module.id) && module.files.iter().any(|file| left.contains_key(&file.sha256) && pack.files.contains(&file.sha256))
+                }).map(|module| module.name.as_str()).collect();
+                self.talk.say(Event::BundleDownload(&names));
+            }
             let (done, all) = (self.progress.done, self.progress.all);
             source.load(pack, &to, self.talk, &mut |talk, here| talk.say(Event::Loaded { done: done + here, all: all.max(done + here) }))?;
+            if outside_bundle {
+                self.talk.say(Event::BundleDownload(&[]));
+            }
             self.progress.done += pack.size;
             let old = if let Way::Patch(_, old) = way { Some(old.as_path()) } else { None };
             pack::unpack(&to, pack, old, &parts, |digest| (signed.list().size_of(digest), left.contains_key(&digest)))?;
@@ -751,6 +765,10 @@ fn refuse_bad_place(root: &Path) -> Result<()> {
     let bad = |why| Err(Fault::BadFolder(root.into(), why));
     if root.parent().is_none() {
         return bad("is a whole drive. Choose a folder on it");
+    }
+    // The app lies among the other apps and has to find the versions from there.
+    if cfg!(all(target_os = "macos", not(feature = "testing"))) && system::usual_root().is_some_and(|usual| usual != root) {
+        return bad("can't be chosen. On macOS Hex is installed in Library/Application Support/HexRS Versions");
     }
     let plain = |path: &Path| path.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
     let within = |inner: &str, outer: &str| inner == outer || inner.strip_prefix(outer).is_some_and(|rest| rest.starts_with(['\\', '/']));
