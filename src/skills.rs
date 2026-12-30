@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 
 use horizon::desktop::PlatformPaths;
 
+use crate::editor::{EditorError, write_atomic, write_note};
+
 /// The text that a skill begins with.
 const FIRST: &str = "SKILL.md";
 /// The folder in it with the others.
@@ -134,11 +136,20 @@ impl Skills {
 
     /// Copies them into a project, where the programs of agents find them without Hex. What stands there already is replaced.
     pub(crate) fn add_to(&self, project: &Path) -> Result<(), String> {
+        self.copy_to(project, write_atomic)
+    }
+
+    /// Provisions a new project with recoverable copies of the bundled skills.
+    pub(crate) fn add_to_new_project(&self, project: &Path) -> Result<(), String> {
+        self.copy_to(project, write_note)
+    }
+
+    fn copy_to(&self, project: &Path, write: fn(&Path, &[u8]) -> Result<(), EditorError>) -> Result<(), String> {
         for (from, to) in self.copies(project) {
             let why = |why: std::io::Error| format!("{}: {why}", to.display());
             std::fs::create_dir_all(to.parent().unwrap_or(project)).map_err(why)?;
             let text = std::fs::read(&from).map_err(|why| format!("{}: {why}", from.display()))?;
-            crate::editor::write_atomic(&to, &text).map_err(|why| why.to_string())?;
+            write(&to, &text).map_err(|why| why.to_string())?;
         }
         Ok(())
     }

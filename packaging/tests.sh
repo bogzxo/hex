@@ -52,28 +52,7 @@ fi
 
 [ -z "${ONLY:-}" ] || filter="($filter) & test(/$ONLY/)"
 
-limits=$(mktemp)
-trap 'rm -f -- "$limits"' EXIT
-# For Horizon, which has no limits of its own. A test that takes a minute hangs, the others go on. Those with a name here need longer
-# without a graphics card, up to a minute on a fast computer, and get five minutes.
-cat > "$limits" <<'LIMITS'
-[profile.default]
-fail-fast = false
-slow-timeout = { period = "30s", terminate-after = 2 }
-failure-output = "final"
-final-status-level = "slow"
-
-[[profile.default.overrides]]
-filter = """
-test(/^assets3d::tests::(large_arrays_change_one_after_the_other|bumps_go_into_the_roughness)/)
-| test(/^a_figure_that_falls_is_as_it_was_in_every_tick/)
-| test(/^components3d::ragdoll::tests::nobody_stays_on_their_knees/)
-| test(/^scene3d::tests::quiet::a_frame_leaves_nothing_out/)
-| test(/^the_games_of_the_skill_can_be_played/)
-"""
-slow-timeout = { period = "60s", terminate-after = 5 }
-LIMITS
 # One test of Horizon builds its crates for the browser.
 if [ "$what" = horizon ]; then rustup target add wasm32-unknown-unknown; fi
 cd "$folder"
-cargo nextest run --locked --workspace ${more[@]+"${more[@]}"} --no-fail-fast --tool-config-file "limits:$limits" -E "$filter"
+cargo nextest run --locked --workspace ${more[@]+"${more[@]}"} --no-fail-fast --tool-config-file "limits:$S/hex/packaging/test_limits.toml" -E "$filter"
