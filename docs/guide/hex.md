@@ -270,7 +270,7 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 
 ## Garment layers
 
-The Outfit page lists the outermost garment first. In a garment?s inspector, choose **Layer** to set its order from 0 to 9. **Default** follows the slot. For example, set a tucked top to layer 3 so it sits below trousers at layer 4. If two garments on the same layer have overlapping bounds, the Outfit page shows a warning. Choose **Detect Covers** after changing the layers.
+The Outfit page lists the outermost garment first. In the garment inspector, choose **Layer** to set its order from 0 to 9. **Default** follows the slot. For example, set a tucked top to layer 3 so it sits below trousers at layer 4. If two garments on the same layer have overlapping bounds, the Outfit page shows a warning. Choose **Detect Covers** after changing the layers.
 
 ## Saved outfits
 
