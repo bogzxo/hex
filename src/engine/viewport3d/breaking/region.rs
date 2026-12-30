@@ -943,7 +943,7 @@ pub(super) fn bake_state(open: &Breaking) -> Option<BakeState> {
 
 #[cfg(test)]
 mod panel_tests {
-    use crate::engine::tests::Shown;
+    use crate::engine::script_saved_tests::Shown;
     use crate::engine::viewport3d::Chip;
     use crate::engine::Hit;
 

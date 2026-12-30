@@ -416,7 +416,7 @@ impl EngineWorkspaceView {
     }
 
     fn grow_model(&mut self) -> Result<(), String> {
-        let (document, view) = self.document.as_mut().zip(self.view3d.get_mut()).ok_or("Select a model.")?;
+        let (document, view) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()).ok_or("Select a model.")?;
         let open = view.growing.as_ref().ok_or("Open Growth.")?;
         let index = document.at_path(&open.of).ok_or("The model is no longer here.")?;
         let fields = open.recipe.fields();
@@ -478,7 +478,7 @@ impl EngineWorkspaceView {
     }
 
     fn clear_growth(&mut self) -> Result<(), String> {
-        let (document, view) = self.document.as_mut().zip(self.view3d.get_mut()).ok_or("Select a model.")?;
+        let (document, view) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()).ok_or("Select a model.")?;
         let Some(coat) = view.growing.as_ref().and_then(Growing::coat).filter(|coat| !coat.look.painted.is_empty()) else { return Ok(()) };
         let (path, kind) = painted_parts(&coat.look.painted);
         let (file, mut base) = source_paint(&view.library.root, document, &view.scene.world, path, 0.08)?;
@@ -493,7 +493,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn begin_growth(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
-        let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut()) else { return false };
+        let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(open) = &mut view.growing else { return false };
         if !open.ready || open.stroke.is_some() {
             return false;
