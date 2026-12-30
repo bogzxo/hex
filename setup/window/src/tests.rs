@@ -220,11 +220,12 @@ fn a_module_brings_what_it_needs_and_takes_what_needs_it() {
 fn the_switches_are_part_of_the_order() {
     let mut window = Window::first();
     window.press("Options");
-    window.press("Desktop shortcut");
+    let (_, commands, _) = crate::texts::HERE.switches.iter().find(|(option, ..)| *option == "command").unwrap();
+    window.press(commands);
     window.press("Check for updates at every third start");
     window.enter();
     let options = window.order().options;
-    assert!(options.contains(&("desktop", true)) && options.contains(&("look", false)) && options.contains(&("start-menu", true)));
+    assert!(options.contains(&("command", false)) && options.contains(&("look", false)) && options.contains(&("start-menu", true)));
 }
 
 #[test]

@@ -160,10 +160,10 @@ fn if_this_one_can_t_be_installed_the_earlier_one_starts_again() {
     let good = world.offline();
     let (cut, strange) = (world.folder.path().join("cut.exe"), World::with(&["5.0.0"]));
     let mut bytes = fs::read(&good).unwrap();
-    // In the middle of the downloads, which lie behind the program.
-    let program = fs::metadata(SETUP).unwrap().len() as usize;
-    let middle = program + (bytes.len() - program) / 2;
-    bytes[middle] ^= 1;
+    // In the middle of the first download. As soon as the module Hex is in its place, this one is installed and starts, whatever comes after.
+    let first = fs::read(world.published().join(&world.version("5.0.0").list.packs[0].address)).unwrap();
+    let at = bytes.windows(first.len()).position(|part| part == first).expect("the downloads lie behind the program");
+    bytes[at + first.len() / 2] ^= 1;
     fs::write(&cut, bytes).unwrap();
     runnable(&cut);
     let signed_by_somebody_else = strange.offline();
