@@ -462,7 +462,7 @@ impl Outfit {
                     Rc::make_mut(file).fabric = material;
                 }
             }
-            Done::Shows(user) => {
+            Done::Shows(user, _) => {
                 self.chosen = self.users().get(user).map(|(path, _)| (*path).clone());
                 self.edits = None;
                 self.changed();
@@ -697,11 +697,7 @@ impl PageModel for Outfit {
 
     fn files_changed(&mut self, files: &[PathBuf]) {
         self.bench.files_changed(files);
-        let is_model = |file: &PathBuf| {
-            let end = file.extension().and_then(|end| end.to_str()).unwrap_or_default().to_ascii_lowercase();
-            matches!(&*end, "glb" | "gltf" | "bin" | "obj" | "png" | "jpg" | "jpeg")
-        };
-        if let Some(shots) = self.shots.as_ref().filter(|_| files.is_empty() || files.iter().any(is_model)) {
+        if let Some(shots) = self.shots.as_ref().filter(|_| Shots::affected_by(files)) {
             shots.forget();
             self.revision += 1;
         }

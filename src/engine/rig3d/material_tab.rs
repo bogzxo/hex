@@ -15,7 +15,7 @@ use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{LOADING, SceneView, Steering, ViewCamera};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers};
-use horizon_ui::lists::Landing;
+use horizon_ui::lists::{Landing, Taken};
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
@@ -124,10 +124,11 @@ impl MaterialPage {
             Done::Made(_) => self.keep(before, None),
             // The next change is a step of its own.
             Done::Changed(_) | Done::Looked => self.about = None,
-            Done::Shows(user) => {
+            Done::Shows(user, Taken::Twice | Taken::Entered) => {
                 self.open_source = self.users().get(user).map(|(path, _)| self.root.join(path.as_str()));
                 return;
             }
+            Done::Shows(_, _) => return,
             Done::OpenSource(path) => {
                 self.open_source = Some(self.root.join(path.as_str()));
                 return;
@@ -171,7 +172,7 @@ impl PageModel for MaterialPage {
     }
 
     fn tip(&self, list: &'static str, line: usize) -> Option<String> {
-        self.bench.tip(&self.now, list, line, "Open the garment as text")
+        self.bench.tip(&self.now, list, line, "Double-click to open the garment as text")
     }
 
     fn has_cards(&self) -> bool {
@@ -300,13 +301,16 @@ impl PageModel for MaterialPage {
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        std::fs::write(target, &*self.now[&material]).map_err(|why| format!("Can't write {}: {why}", target.display()))?;
+        crate::editor::write_note(target, self.now[&material].as_bytes())
+            .map_err(|why| format!("Can't write {}: {}", target.display(), std::io::Error::from(why)))?;
         self.take_other(file)
     }
 
     fn files_changed(&mut self, files: &[PathBuf]) {
         self.bench.files_changed(files);
-        self.shots.forget();
+        if Shots::affected_by(files) {
+            self.shots.forget();
+        }
         self.revision += 1;
     }
 
