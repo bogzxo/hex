@@ -154,11 +154,14 @@ fn prove(folder: &Path, proof: &Proof) {
     let begun = Instant::now();
     let (language, one) = proof.of;
     let after = |what: &str| println!("  {language}/{one} {what} after {:.0} s", begun.elapsed().as_secs_f32());
+    after("starting Hex");
     let mut window = start(folder, &[]);
     if let Some(script) = std::env::var_os("HEX_TEST_JS_DEBUG") {
         app(&mut window).tools.set_debug_adapter_path("js-debug", script.to_string_lossy());
     }
+    after("opening New Project");
     let project = made_of(&mut window, folder, language, one, "Tide Table");
+    after("project created");
     if proof.of == HIDL_SERVER.of {
         let entry = project.join("src/main.hor");
         let source = fs::read_to_string(&entry).expect("the server entry point");
