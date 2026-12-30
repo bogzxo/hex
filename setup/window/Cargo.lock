@@ -1291,6 +1291,7 @@ dependencies = [
  "horizon-nature",
  "horizon-scatter",
  "horizon-scene",
+ "horizon-surface",
  "horizon-text",
  "horizon-ui",
  "image",
@@ -1453,6 +1454,14 @@ dependencies = [
  "glam",
  "horizon-core",
  "serde",
+]
+
+[[package]]
+name = "horizon-surface"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "glam",
 ]
 
 [[package]]

@@ -232,6 +232,30 @@ pub(super) fn pick(tool: Tool, sight: &CameraSight, stand: &Stand, point: Vec2) 
     found.at(point).map(|handle| handle.id)
 }
 
+/// Move handles without the plane squares, for an element of a mesh.
+pub(super) fn move_axes<Id: Copy + PartialEq>(
+    sight: &CameraSight,
+    stand: &Stand,
+    count: usize,
+    theme: &Theme,
+    into: &mut Handles<Id>,
+    id: impl Fn(usize) -> Id,
+) {
+    let Some(start) = sight.on_screen(stand.at) else { return };
+    let length = arrow(sight, stand.at);
+    for axis in 0..count {
+        if let Some(end) = sight.on_screen(stand.at + stand.axes * unit(axis) * length) {
+            into.push(Handle {
+                id: id(axis),
+                name: Grip::Move(axis).name(),
+                form: HandleForm::Line { points: vec![start, end], tip: Tip::Arrow },
+                ink: theme.axis(axis),
+                cursor: Cursor::Grab,
+            });
+        }
+    }
+}
+
 /// The edges of the block whose faces are pulled, and of its opening.
 pub(super) fn outlines(tool: Tool, stand: &Stand, theme: &Theme) -> Vec<Shape> {
     let (Tool::Rect, Some((place, half))) = (tool, stand.block) else { return vec![] };
@@ -723,4 +747,21 @@ mod tests {
         assert_eq!(pick(Tool::Move, &eye, &stand, AREA.min() + 5.0), None);
         assert_eq!(pick(Tool::Hand, &eye, &stand, AREA.center()), None);
     }
+}
+
+/// The outline edge nearest the pointer, in logical pixels.
+pub(super) fn edge_at(
+    sight: &CameraSight,
+    corners: &[u32],
+    point_of: impl Fn(u32) -> Vec3,
+    pointer: Vec2,
+    reach: f32,
+) -> Option<(u32, u32)> {
+    corners.iter().zip(corners.iter().cycle().skip(1)).filter_map(|(&a, &b)| {
+        let p = sight.on_screen(point_of(a))?;
+        let q = sight.on_screen(point_of(b))?;
+        let t = ((pointer - p).dot(q - p) / p.distance_squared(q).max(1e-8)).clamp(0.0, 1.0);
+        let distance = pointer.distance_squared(p.lerp(q, t));
+        (distance <= reach * reach).then_some(((a, b), distance))
+    }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(edge, _)| edge)
 }

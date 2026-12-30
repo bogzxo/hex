@@ -211,6 +211,8 @@ impl Window {
         }
         if let Some(world) = &frame.world3d {
             let scenes = scenes.get_or_insert_with(|| Box::new(SceneRenderer3D::on(gpu)));
+            // The window times render steps while the Character Editor is picking hair.
+            scenes.render_mut().time_steps(world.views.iter().any(|view| view.pick_strands));
             let mut encoder = gpu.encoder("3D scene");
             scenes.draw(&mut encoder, world);
             gpu.submit(encoder);

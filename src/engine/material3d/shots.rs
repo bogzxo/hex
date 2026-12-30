@@ -13,6 +13,7 @@ use horizon::assets3d::AssetPath;
 use horizon::assets3d::thumbnails::{ThumbnailScene, ThumbnailStore};
 use horizon::components3d::{GarmentFile, GarmentSlot, Material3D, Materials3D, Support3D};
 use horizon::render3d::nanite::mesh3d::rig::BodyZones;
+use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::Image;
 
 use super::super::thumbs::{self, Shot};
@@ -22,7 +23,7 @@ use super::super::thumbs::{self, Shot};
 enum MadeOf {
     /// What counts of a garment, and what its fabric is like.
     Garment(Box<GarmentFile>, Option<Arc<Material3D>>),
-    Ball(Arc<Material3D>),
+    Ball(Arc<Material3D>, bool),
     /// It has to be made again.
     Old,
 }
@@ -57,7 +58,10 @@ pub(in super::super) struct Shown {
 
 /// A garment with nothing in it that a thumbnail doesn't show, so that a change of its slot makes no other one.
 fn as_seen(model: AssetPath, fabric: AssetPath) -> GarmentFile {
-    GarmentFile { slot: GarmentSlot::Top, model, fabric, bone: String::new(), covers: BodyZones::NONE, support: Support3D::default() }
+    GarmentFile {
+        slot: GarmentSlot::Top, model, fabric, bone: String::new(), covers: BodyZones::NONE,
+        covers_garments: Default::default(), support: Support3D::default(),
+    }
 }
 
 /// Under which name a thumbnail is kept. Another material gives another one, so that one step back finds the one before.
@@ -65,7 +69,7 @@ fn name_of(root: &Path, name: &str, of: &MadeOf) -> PathBuf {
     let mut hash = DefaultHasher::new();
     let (file, looks) = match of {
         MadeOf::Garment(garment, fabric) => (garment.model.file().to_owned(), format!("{fabric:?}")),
-        MadeOf::Ball(material) => (name.to_owned(), format!("{material:?}")),
+        MadeOf::Ball(material, rain) => (name.to_owned(), format!("{material:?} {rain}")),
         MadeOf::Old => Default::default(),
     };
     looks.hash(&mut hash);
@@ -82,7 +86,10 @@ fn make(root: &Path, store: &ThumbnailStore, (name, of, materials): &Wanted) -> 
     let draw = || {
         let (scene, files) = match of {
             MadeOf::Garment(garment, _) => ThumbnailScene::of_garment(thumbs::LARGE, root, garment, materials)?,
-            MadeOf::Ball(material) => ThumbnailScene::of_material(thumbs::LARGE, root, material)?,
+            MadeOf::Ball(material, rain) => {
+                let (scene, files) = ThumbnailScene::of_material(thumbs::LARGE, root, material)?;
+                (if *rain { scene.in_rain() } else { scene }, files)
+            }
             MadeOf::Old => return Err("the file changed".to_owned()),
         };
         Ok((scene.draw().ok_or("the model has no surface")?, files))
@@ -114,7 +121,11 @@ impl Shots {
 
     /// The same for a material. `name` is its file, or what else there is only one of.
     pub fn ball(&self, name: &str, material: &Arc<Material3D>, materials: &Arc<Materials3D>) -> Shown {
-        self.of(name, MadeOf::Ball(material.clone()), materials)
+        self.ball_in(name, material, materials, false)
+    }
+
+    pub fn ball_in(&self, name: &str, material: &Arc<Material3D>, materials: &Arc<Materials3D>, rain: bool) -> Shown {
+        self.of(name, MadeOf::Ball(material.clone(), rain), materials)
     }
 
     fn of(&self, name: &str, of: MadeOf, materials: &Arc<Materials3D>) -> Shown {
@@ -154,16 +165,28 @@ impl Shots {
 
     /// Takes those that are done. Whether there are any.
     pub fn poll(&self) -> bool {
+        let _slow = SlowRender::scope("the material and garment thumbnails", "collect finished images");
+        let mut scaling = std::time::Duration::ZERO;
         let mut is_new = false;
         while let Ok((name, of, made)) = self.answers.1.try_recv() {
             // It may look different again meanwhile.
             if let Some(entry) = self.all.borrow_mut().get_mut(&name).filter(|entry| entry.of == of) {
                 (entry.shot, entry.wrong) = match made {
-                    Ok(image) => (Some(Shot::new(image)), None),
+                    Ok(image) => {
+                        let started = SlowRender::start();
+                        let shot = Shot::new(image);
+                        if let Some(started) = started {
+                            scaling += started.elapsed();
+                        }
+                        (Some(shot), None)
+                    }
                     Err(why) => (None, Some(why.into())),
                 };
                 (entry.waits, is_new) = (false, true);
             }
+        }
+        if !scaling.is_zero() {
+            SlowRender::stop(std::time::Instant::now().checked_sub(scaling), "the material and garment thumbnails", "scale finished images");
         }
         is_new
     }

@@ -19,6 +19,7 @@ use horizon_ui::menus::MenuEntries;
 use horizon_ui::pane::{Pane, UiPane};
 use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
 
+use super::super::material3d::PreviewOn;
 use super::super::viewport3d::{QUALITIES, VIEWS, quality_name};
 use super::motion::{LIGHTS, Light, RAINS, WINDS};
 use super::page::Page;
@@ -46,6 +47,7 @@ pub(super) enum Facing {
     Front,
     Side,
     Back,
+    Top,
 }
 
 impl Facing {
@@ -56,8 +58,23 @@ impl Facing {
             Self::Front => "Front",
             Self::Side => "Side",
             Self::Back => "Back",
+            Self::Top => "Top",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HairOverlay {
+    Mirror,
+    Regions,
+    Guides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct HairButtons {
+    pub mirror: Option<bool>,
+    pub regions: bool,
+    pub guides: bool,
 }
 
 /// What somebody asked for with one of the bars.
@@ -73,8 +90,10 @@ pub(super) enum Want {
     Compare,
     Save,
     Look(Facing),
+    HairOverlay(HairOverlay),
     /// What a material is shown on.
     Shape(BlockKind3D),
+    PreviewOn(PreviewOn),
     Turn,
     View(DebugView),
     Quality(Quality3D),
@@ -140,11 +159,14 @@ pub(super) struct ViewNow {
     /// Why there is no figure yet, in place of the buttons.
     pub says: String,
     pub facing: Option<Facing>,
+    pub facing_tools: bool,
     /// What a material is on, in place of the sides of a figure.
     pub shape: Option<BlockKind3D>,
+    pub preview: Option<(PreviewOn, bool)>,
     pub turns: bool,
     pub view: DebugView,
     pub quality: Quality3D,
+    pub hair_buttons: Option<HairButtons>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +198,7 @@ struct State {
     view: ViewNow,
     motion: MotionNow,
     wants: Vec<Want>,
+    save_keys: String,
 }
 
 /// One of the bars.
@@ -199,7 +222,7 @@ fn metres(distance: f32) -> String {
 }
 
 impl BarNow {
-    fn tools(&self) -> Vec<(Tool, Does)> {
+    fn tools(&self, save_keys: &str) -> Vec<(Tool, Does)> {
         let mut tools = vec![];
         if let Some(back) = self.back {
             let tool = Tool::new("", format!("Back to {back}")).with_variant(Variant::Secondary).with_keys("Escape");
@@ -231,7 +254,8 @@ impl BarNow {
             let compare = Tool::new("", "Compare").with_keys("C").chosen(compares);
             tools.push((compare.with_tip("Shows the last saved state. Hold C to compare briefly."), Does::Wants(Want::Compare)));
         }
-        let save = Tool::new("", "Save").with_variant(Variant::Primary).with_tip("Save the changed files (Ctrl+S)");
+        let tip = if save_keys.is_empty() { "Save the changed files".into() } else { format!("Save the changed files ({save_keys})") };
+        let save = Tool::new("", "Save").with_variant(Variant::Primary).with_tip(tip);
         tools.push((save.off_because(if self.is_changed { "" } else { "No changes" }), Does::Wants(Want::Save)));
         tools
     }
@@ -247,8 +271,26 @@ impl ViewNow {
             (tool, Does::Wants(Want::Look(side)))
         };
         let shape = |(shape, name): (BlockKind3D, &str)| (Tool::new("", name).chosen(self.shape == Some(shape)), Does::Wants(Want::Shape(shape)));
-        let mut tools: Vec<_> = if self.shape.is_some() { SHAPES.map(shape).into() } else { Facing::ALL.map(side).into() };
-        let tip = if self.shape.is_some() { "Turns the shape around" } else { "Turns the figure around" };
+        let mut tools = vec![];
+        if let Some((on, has_garment)) = self.preview {
+            let garment = Tool::new("", "On Garment").chosen(on == PreviewOn::Garment)
+                .off_because(if has_garment { "" } else { "Import a garment in Outfit first" });
+            let object = Tool::new("", "On Object").chosen(on == PreviewOn::Object);
+            tools.push((garment, Does::Wants(Want::PreviewOn(PreviewOn::Garment))));
+            tools.push((object, Does::Wants(Want::PreviewOn(PreviewOn::Object))));
+        }
+        if self.shape.is_some() {
+            tools.extend(SHAPES.map(shape));
+        } else if self.facing_tools || self.preview.is_none() {
+            tools.extend(Facing::ALL.map(side));
+        }
+        if let Some(hair) = self.hair_buttons {
+            tools.push(side(Facing::Top));
+            if let Some(mirror) = hair.mirror {
+                tools.push((Tool::new("", "Mirror").chosen(mirror).apart().with_tip("Apply the brush to both sides"), Does::Wants(Want::HairOverlay(HairOverlay::Mirror))));
+            }
+        }
+        let tip = if self.shape.is_some() { "Turns the shape around" } else { "Turns the model around" };
         let turn = Tool::new("", "Turn").chosen(self.turns).apart().with_tip(tip);
         tools.push((turn, Does::Wants(Want::Turn)));
         tools
@@ -257,10 +299,18 @@ impl ViewNow {
     fn looks(&self) -> Vec<(Tool, Does)> {
         let view = VIEWS.iter().find(|(view, _)| *view == self.view).map_or("Lit", |(_, name)| *name);
         let opens = |text: &str, tip: &str| Tool { opens: true, ..Tool::new("", text).with_tip(tip) };
-        vec![
+        let mut tools = Vec::new();
+        if let Some(hair) = self.hair_buttons {
+            tools.extend([
+                (Tool::new("", "Regions").chosen(hair.regions).with_tip("Show the selected Hair region"), Does::Wants(Want::HairOverlay(HairOverlay::Regions))),
+                (Tool::new("", "Guides").chosen(hair.guides).with_tip("Draw the hair guides over the model"), Does::Wants(Want::HairOverlay(HairOverlay::Guides))),
+            ]);
+        }
+        tools.extend([
             (opens(view, "View mode"), Does::Opens(List::Views)),
             (opens(quality_name(self.quality), "Quality of this viewport"), Does::Opens(List::Qualities)),
-        ]
+        ]);
+        tools
     }
 }
 
@@ -292,7 +342,7 @@ impl State {
     /// The buttons of a part with what they do. Their ids are their numbers.
     fn tools(&self, strip: Strip, part: &str) -> Vec<(Tool, Does)> {
         let mut tools = match (strip, part) {
-            (Strip::Bar, _) => self.bar.tools(),
+            (Strip::Bar, _) => self.bar.tools(&self.save_keys),
             (Strip::Sides, _) => self.view.sides(),
             (Strip::Looks, _) => self.view.looks(),
             (Strip::Motion, PLAYS) => self.motion.plays(),
@@ -432,6 +482,15 @@ fn place_strip(pane: &mut UiPane<View<Shown>>, area: Rect, parts: &[&'static str
 }
 
 impl Desk {
+    pub fn set_save_shortcut(&mut self, keys: &str) {
+        let mut state = self.state.borrow_mut();
+        if state.save_keys != keys {
+            state.save_keys = keys.to_owned();
+            drop(state);
+            self.bar.get_mut().touch();
+        }
+    }
+
     /// Shows how it stands now. Only a bar with something new is drawn again.
     pub fn tell(&mut self, bar: BarNow, view: ViewNow, motion: MotionNow) {
         let (is_bar, is_view, is_motion) = {
@@ -519,9 +578,9 @@ mod tests {
             assert_eq!(state.list(list).items().filter(|entry| entry.checked).count(), 1, "{list:?}");
         }
         let bar = BarNow { steps: [true, false], compares: Some(false), ..BarNow::default() };
-        let names: Vec<_> = bar.tools().into_iter().map(|(tool, _)| (tool.text, tool.is_off)).collect();
+        let names: Vec<_> = bar.tools("").into_iter().map(|(tool, _)| (tool.text, tool.is_off)).collect();
         let last = &names[names.len() - 4..];
         assert_eq!(last, [("Undo", false), ("Redo", true), ("Compare", false), ("Save", true)].map(|(name, is_off)| (name.to_owned(), is_off)));
-        assert!(BarNow::default().tools().iter().all(|(tool, _)| tool.text != "Compare"), "a page that can't compare has no button for it");
+        assert!(BarNow::default().tools("").iter().all(|(tool, _)| tool.text != "Compare"), "a page that can't compare has no button for it");
     }
 }

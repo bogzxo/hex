@@ -34,6 +34,7 @@ pub(in super::super) enum Arrange {
     Scatter,
     /// Lets the chosen thing break, with the panel for it.
     Break,
+    CutRegion,
     /// Another copy, as far from the last one as that is from what it was copied from.
     Again,
     /// Puts what is chosen where the view looks from, as one places a camera.
@@ -174,6 +175,7 @@ impl EngineWorkspaceView {
             Arrange::Array => self.begin_array(),
             Arrange::Scatter => self.begin_scatter(),
             Arrange::Break => self.begin_break(),
+            Arrange::CutRegion => self.begin_region(),
             Arrange::Again => self.copy_again(),
             Arrange::ToView => self.place_at_view(),
             Arrange::FromView => self.look_from_chosen(),
@@ -339,6 +341,49 @@ mod tests {
 
     fn boxes(of: &[(f32, f32)]) -> Vec<Span> {
         of.iter().map(|(low, high)| (Vec3::new(*low, 0.0, 0.0), Vec3::new(*high, 1.0, 1.0))).collect()
+    }
+
+    #[test]
+    fn alignment_uses_the_drawn_bounds_of_a_generated_tube() {
+        use crate::engine::script_saved_tests::Shown;
+        use horizon::scene3d::ViewRequest3D;
+        use std::time::{Duration, Instant};
+
+        let text = r#"scene 3d
+entity Cable {
+    position: (3, 0, 0),
+    Path3D path { points: [(4, 0, 0), (8, 0, 0)] },
+    Tube3D tube { radius: 0.2, collision: false },
+}
+entity Block { PrototypeBlock3D block {} }
+"#;
+        let root = tempfile::tempdir().unwrap();
+        let mut shown = Shown::new(text);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        let mut before = None;
+        {
+            let stage = view.view3d.get_mut().as_mut().unwrap();
+            let tube = stage.scene.id_of(0).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < deadline {
+                stage.library.provide(&mut stage.scene.world);
+                drop(stage.stage.extractor.extract(&stage.scene.world, 1.0, &[ViewRequest3D::default()]));
+                before = join(stage.scene.world.children_of(tube).unwrap_or_default().iter().filter_map(|&id| stage.box_of(id)));
+                if before.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let (low, _) = before.expect("the visible tube has a box");
+        assert!(low.x > 6.9, "{low}");
+        view.choose(vec![0, 1]);
+        view.arrange(Arrange::Low(0));
+        let document = view.document.as_ref().unwrap();
+        let place = document.entities[0].place(&document.source);
+        assert!((place.position.x - (3.0 - low.x - 0.5)).abs() < 0.025, "{place:?}");
     }
 
     #[test]

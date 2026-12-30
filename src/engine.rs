@@ -20,13 +20,17 @@ mod document;
 mod environment3d;
 mod file_editor;
 mod blockout;
+mod block_mesh;
+mod building_art;
 pub(crate) mod breaking;
+pub(crate) mod cutting;
 pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
 mod landscape_brush;
+mod growth_paint;
 mod hair3d;
 mod grounds3d;
 mod person;
@@ -66,10 +70,12 @@ mod presets3d;
 mod project_names;
 pub(crate) mod publish;
 mod path3d;
+mod floor_plan;
 mod ways;
 mod rig3d;
 pub(crate) mod runtime;
 mod saves;
+mod scene_change;
 mod schema3d;
 mod scene_tree;
 mod sculpt3d;
@@ -494,6 +500,8 @@ struct Regions {
 
 #[derive(Clone)]
 enum Edit {
+    ToolNumber(u8),
+    CutName,
     /// Which values the Inspector or the tab Environment shows.
     Values,
     Component,
@@ -540,6 +548,7 @@ enum Popup {
     Cameras,
     ManageViews(viewport3d::ViewMenu),
     MoreTools,
+    MoreLooks,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
     Replace(Rc<[String]>),
@@ -599,6 +608,7 @@ impl Popup {
             Self::Lights => Some(Hit::View3D(viewport3d::Chip::Lights)),
             Self::Cameras | Self::ManageViews(_) => Some(Hit::View3D(viewport3d::Chip::Cameras)),
             Self::MoreTools => Some(Hit::View3D(viewport3d::Chip::MoreTools)),
+            Self::MoreLooks => Some(Hit::View3D(viewport3d::Chip::MoreLooks)),
             Self::Arrange | Self::Replace(_) => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::SelectionSets | Self::ManageSets(_) => Some(Hit::SelectionSets),
             Self::Create => Some(Hit::AddEntity),
@@ -735,6 +745,7 @@ pub(crate) struct EngineWorkspaceView {
     elsewhere: Option<String>,
     /// Documents that a busy disk is still writing.
     saves: saves::Saves,
+    cut_trash: Option<std::sync::mpsc::Receiver<viewport3d::CutTrashResult>>,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
     /// A file was missing or couldn't be read at the last look, so there has to be another one.
@@ -855,6 +866,7 @@ impl EngineWorkspaceView {
             is_behind: false,
             play_document: None,
             saves: saves::Saves::default(),
+            cut_trash: None,
             files_seen: Default::default(),
             files_unsure: false,
             unread: None,
@@ -916,7 +928,7 @@ impl EngineWorkspaceView {
         }
         // The files of a project wait behind another one. Without any, only what isn't saved stays.
         if self.root.is_none() {
-            self.finish_saves();
+            let _ = self.finish_saves();
             self.open_documents.retain(|_, document| document.dirty());
             self.editors.close_saved();
         }
@@ -1049,6 +1061,8 @@ impl EngineWorkspaceView {
         if !models.is_empty() {
             self.models_changed(&models);
         }
+        let growth: Vec<_> = others.iter().filter(|path| growth_paint::is_growth_file(path)).cloned().collect();
+        self.growth_files_changed(&growth);
         let mut parts = of(&[Category::Prefabs, Category::Scenes]);
         // The scene that is open is known already as it was saved.
         parts.retain(|path| self.document.as_ref().is_none_or(|document| document.path != *path));
@@ -1075,15 +1089,30 @@ impl EngineWorkspaceView {
         }
         let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments, Category::Materials, Category::Garments]);
         assets.extend(beside);
+        assets.extend(growth);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
+    }
+
+    /// Paint sidecars are cooked by the 3D library, and open scenes may still hold their last saved snapshot.
+    fn growth_files_changed(&mut self, files: &[PathBuf]) {
+        if files.is_empty() {
+            return;
+        }
+        if let Some(library) = self.library3d.there() {
+            library.growth_files_changed(files);
+        }
+        let docs = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
+        for document in docs.chain(self.open_documents.values_mut()) {
+            document.growth.files_changed(files);
+        }
     }
 
     /// Goes along with files that have another name now: the open documents among them, and those that name them and have
     /// unsaved changes. Gives the latter, whose files are left as they are.
     pub(crate) fn take_names(&mut self, names: &moved::Names) -> Vec<PathBuf> {
         let Some(root) = self.root.clone() else { return Vec::new() };
-        self.finish_saves();
+        let _ = self.finish_saves();
         let others = std::mem::take(&mut self.open_documents);
         self.open_documents = others.into_iter().map(|(path, document)| (names.of(&root, &path).unwrap_or(path), document)).collect();
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
@@ -1188,7 +1217,7 @@ impl EngineWorkspaceView {
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
         self.is_behind = true;
-        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments)) {
+        if matches!(Category::path(path), Some(Category::Environments | Category::Materials | Category::Garments | Category::Outfits)) {
             self.names.forget();
         }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
@@ -1721,10 +1750,11 @@ impl EngineWorkspaceView {
         } else {
             self.document.as_ref()
         };
+        let pending = self.shape_saving_path();
         current
             .into_iter()
             .chain(self.open_documents.values())
-            .filter(|document| document.dirty())
+            .filter(|document| document.dirty() || pending.as_ref() == Some(&document.path))
             .map(|document| &document.path)
             .chain(&self.editors.unsaved())
             .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
@@ -1737,12 +1767,12 @@ impl EngineWorkspaceView {
         if self.editors.is_in_front() {
             return Some([true; 2]);
         }
-        self.document.as_ref().map(Document::steps)
+        self.document.as_ref().map(|document| self.steps_with_scatter(document))
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
         // Copies whose panel is open are no step yet, and they are what somebody wants to take back.
-        if self.end_array(false) || self.end_scatter(false) {
+        if self.end_array(false) || self.scatter_history(redo) || !redo && self.end_scatter(false) {
             return;
         }
         self.is_behind = true;
@@ -1764,6 +1794,7 @@ impl EngineWorkspaceView {
                 doc.undo();
             }
         }
+        self.follow_scatter_history();
         if goes_along {
             self.save_aside();
         }
@@ -1984,6 +2015,7 @@ impl EngineWorkspaceView {
             Popup::Cameras => self.camera_menu(),
             Popup::ManageViews(menu) => self.manage_views_menu(*menu),
             Popup::MoreTools => self.more_tools_3d(),
+            Popup::MoreLooks => self.more_looks_3d(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Replace(files) => {
                 let filter = self.edit.as_ref().map_or("", |edit| edit.text()).to_lowercase();
@@ -2029,7 +2061,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
-            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::PathModels | viewport3d::Offers::AddPathModel | viewport3d::Offers::Interiors, file) => Some(self.project.as_deref()?.join(file)),
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::PathModels | viewport3d::Offers::AddPathModel | viewport3d::Offers::Interiors | viewport3d::Offers::Art | viewport3d::Offers::Kit, file) => Some(self.project.as_deref()?.join(file)),
             Hit::Replace(file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
@@ -2155,9 +2187,23 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
+            Edit::CutName => {
+                if let Err(why) = self.type_cut_name(editor.text()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
             Edit::SelectionSet => {
                 if let Err(why) = self.save_selection_set(editor.text()) {
                     editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::ToolNumber(which) => {
+                if let Err(why) = self.type_tool_number(which, editor.text()) {
+                    editor.fault = Some(why.to_owned());
                     self.edit = Some(editor);
                     return;
                 }
@@ -2181,10 +2227,14 @@ impl EngineWorkspaceView {
         self.popup = None;
     }
 
-    /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
-    /// would turn all of it, nor under what lies in the land, such as a lake that was added before. A layer goes to the chosen ground itself, as it paints no other.
+    /// The plus button and entity menu add beside the selection in 2D. In 3D, utility entities stand alone and a layer goes to the ground it paints.
     fn create_beside(&mut self, kind: Option<&str>) {
-        if kind == Some(document::SCATTER) && self.is_3d() {
+        if !self.is_3d() {
+            let parent = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent);
+            self.create(parent, kind, Vec2::ZERO, None);
+            return;
+        }
+        if kind == Some(document::SCATTER) {
             return self.begin_scatter();
         }
         if kind.is_some_and(|kind| self.create_blocks(kind)) {
@@ -2223,18 +2273,14 @@ impl EngineWorkspaceView {
         let Some(doc) = &mut self.document else {
             return;
         };
-        let result = doc.create(
-            parent,
-            kind.unwrap_or(if reference.is_some() {
-                "Instance"
-            } else {
-                "Entity"
-            }),
-            kind.map(|kind| (kind, &*fields)),
-            position,
-            reference,
-        );
+        let under = doc.place_for(parent);
+        let name = doc.free_name(under, kind.unwrap_or(if reference.is_some() { "Instance" } else { "Entity" }));
+        let result = doc.create(parent, &name, kind.map(|kind| (kind, &*fields)), position, reference);
+        let added = result.is_ok().then(|| doc.entities.iter().position(|node| node.parent == under && node.name == name)).flatten();
         self.result(result);
+        if added.is_some() {
+            self.select(added);
+        }
     }
 
     fn activate(&mut self, hit: Hit, point: Vec2, bounds: Rect, ctx: &mut EventCtx, time: f64) {
@@ -2652,6 +2698,7 @@ impl EngineWorkspaceView {
         self.paint_refused(ctx, layout.view, hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
+        self.inspector.rooms.replace(self.rooms_for_inspector());
         if self.shows_environment() {
             self.paint_environment(ctx, layout.inspect, hits);
         } else {
@@ -2716,7 +2763,7 @@ impl Widget for EngineWorkspaceView {
         self.paint_bar(ctx, area, &mut hits);
         let in_front = self.editors.is_in_front();
         if in_front {
-            self.editors.paint(ctx, Self::room_in_front(&layout));
+            self.editors.paint(ctx, Self::room_in_front(&layout), &self.told.save);
         } else {
             self.paint_document(ctx, &layout, dragged, &mut hits);
         }

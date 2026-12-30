@@ -262,7 +262,28 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Paint, Foliage and Biomes:** Paint covers with terrain layers, Foliage with grass and single plants. Biomes paint ground, grass and plants together. If the project has no models for a biome, the panel offers those of the module Forest Sample with their size and license.
 - **Scatter:** select a path, river, lake or object and choose Scatter in the context menu. Without a selection, paint an area. Select the group again to change it. Objects that you moved by hand stay. Update places the others again after the ground has changed.
 - **Roads and paths:** select a `Path3D` and open **Road** to choose a material. In **Along Path**, add models for each curb, wall or row of posts and choose **Repeat** or **Bend**. Use **Cable** to add a cable, rope or pipe. Moving a control point updates the attached geometry.
+- **Floor plans:** Draw a closed outline and add any inside walls. Select a wall and drag its upper edge to move it. Use **Openings** to place doors and windows and **Roof** to choose the roof. The Inspector lists the rooms and their areas.
+- **Edit Shape:** Open the tool on a block or floor plan, then select a face, edge or corner. Drag a handle or type a distance while dragging. The panel also has Extrude, Inset, Bevel, Cut, Delete and face material controls.
+- **Replace with Art:** Choose a project model or prefab fitted to the selected blocks. Use **Restore Blocks** to bring back the original shapes.
+- **Building Kit:** Open the palette to place project prefabs that have a `KitPiece3D` on their root. Press **R** to turn a piece. Matching connections snap together. Use **Row** or **Area** to place several at once.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
+
+## Saved outfits
+
+An `.outfit.hor` file stores the worn garments with their tint, denier and wear. In the Character Editor, choose **Outfit > Save as Outfit…** to save the current combination. Choose a saved outfit in the list to wear it again.
+
+## Editing Hair
+
+Select a figure and choose **Edit Character > Hair**. The page opens the groom named by that figure. A model opened directly uses the groom beside it.
+
+- Press **1** through **8** for **Comb**, **Cut**, **Grow**, **Thicken**, **Thin Out**, **Clump**, **Wave** and **Frizz**. Drag across the hair to make a stroke. Hold **Shift** to smooth, or **Ctrl** to reverse Grow, density and map brushes.
+- Turn off **Keep length** to stretch a guide while combing or smoothing. Use **H** to drag guide handles while keeping the segment lengths.
+- Use **P** to draw a Parting Line. Drag any of its five points to adjust the part. Use **T** to place a Hair Tie and drag its center left to tighten it.
+- Drop a PNG or JPEG onto the viewport to show it beside the head. Use **Remove** to clear the reference.
+- Adjust Radius with **[** and **]**, or use the Radius, Strength and Falloff controls. **Mirror** shows the brush on both sides of the head and applies it to both.
+- Select a region in the right panel to adjust its length and density. **Alt+click** a strand to select its region, or **Alt+drag** vertically to change the region's length.
+- Select **Handles** or press **H** to choose a guide. Drag one of its points to move it while the guide keeps its segment lengths.
+- Use **Undo** to take back a stroke, or choose a step in **History** to jump there. Select **Compare** or hold **C** to see the saved groom. **Save** writes the changes to its file.
 
 ## Material Editor
 
@@ -270,7 +291,7 @@ Double-click a `*.material.hor` file in Assets or its reference in the Inspector
 
 - **Variants** lists related materials. **Create Variant** makes a new material that inherits the selected material.
 - **Wear** controls the wear amount and the order, placement, and settings of effects such as scratches or dust. **Add Wear** adds an effect to the material.
-- **Used By** lists garments that use the selected material. Double-click a garment in the standalone Material Editor to open its source.
+- **Used By** lists garments and scenes that use the selected material. Double-click a row in the standalone Material Editor to open its source.
 - If a material fails to load, select **Open as Text** to edit its source.
 
 ## Saving and Recovery

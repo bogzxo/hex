@@ -408,6 +408,7 @@ impl EngineWorkspaceView {
         let file = self.editors.front_path().or_else(|| self.shown_path());
         let Some(path) = file.filter(|_| !self.running) else { return };
         if self.is_unsaved(&path) {
+            if self.editors.front_has_save_button() { return }
             let face = Face { keys: &self.told.save, ..Face::text("Save") };
             let wide = parts::button_width(ctx.font, face, Variant::Ghost);
             if wide <= room.width {
@@ -469,7 +470,7 @@ impl EngineWorkspaceView {
     /// Closes a file, or asks what becomes of its changes.
     pub(super) fn close_file(&mut self, path: PathBuf) {
         if self.editors.is_open(&path) {
-            self.finish_saves();
+            let _ = self.finish_saves();
         }
         if self.is_unsaved(&path) {
             self.popup = Some(Popup::Closing(path));
@@ -491,6 +492,9 @@ impl EngineWorkspaceView {
         if self.editors.is_open(path) {
             self.editors.close(path);
             return;
+        }
+        if !save {
+            self.discard_shape_change(path);
         }
         // The one beside it takes its place.
         let next = is_shown.then(|| {

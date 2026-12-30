@@ -42,6 +42,7 @@ pub(crate) struct Scene {
     root: PathBuf,
     /// What the scripts of the project declare, once somebody asks for it.
     project: OnceCell<Declared>,
+    shapes: BTreeMap<String, (super::block_mesh::ShapeFile, horizon::build3d::PolygonMesh)>,
 }
 
 /// What the scripts of a project declare.
@@ -85,7 +86,7 @@ impl Scene {
     pub(crate) fn read(workspace: &Path, path: &Path, text: &str) -> Result<Self, String> {
         let document = Document::parse(path.to_path_buf(), text.to_owned())?;
         let root = prefabs::base_dir(Some(workspace), path).unwrap_or_else(|| workspace.to_path_buf());
-        Ok(Self { document, root, project: OnceCell::new() })
+        Ok(Self { document, root, project: OnceCell::new(), shapes: BTreeMap::new() })
     }
 
     pub(crate) fn text(&self) -> &str {

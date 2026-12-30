@@ -613,7 +613,7 @@ fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
     let file = view.open_changed_rig(&folder.0);
     assert_eq!(file, folder.file());
     let asked = |view: &mut EngineWorkspaceView| {
-        view.finish_saves();
+        let _ = view.finish_saves();
         view.saves_tick().0.into_iter().filter(|news| *news == SaveNews::Changed(folder.file())).count()
     };
     let is_theirs = || std::fs::read_to_string(folder.file()).unwrap() == THEIRS;
@@ -1064,6 +1064,69 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
 }
 
 #[test]
+fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
+    use horizon::render3d::StrandAt;
+    use super::super::character::BESIDE;
+    use super::page::StrandLook;
+
+    let folder = Folder::new("hair");
+    let (_, groom) = BESIDE.iter().find(|(name, _)| *name == "models/figure.groom").unwrap();
+    std::fs::write(folder.0.join("models/giant.groom"), groom).unwrap();
+    let (mut tab, _) = tab(&folder);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    // The next tick places the toolbar in the painted window before it receives a click.
+    go_on(&mut tab);
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let [rig, hair, outfit] = [Page::Rig, Page::Hair, Page::Outfit].map(|page| tab.desk.button(Want::Page(page)));
+    assert!(rig.x < hair.x && hair.x < outfit.x);
+    for down in [true, false] {
+        send(&mut tab, InputEvent::mouse(MouseButton::Left, down, hair), hair);
+    }
+    go_on(&mut tab);
+    assert_eq!(tab.page, Page::Hair);
+    let ready = |tab: &RigTab| tab.seen_page().unwrap().page.borrow().bounds().is_some();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !ready(&tab) {
+        assert!(Instant::now() < until, "the groom is still loading");
+        go_on(&mut tab);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let view = tab.room(WINDOW).view;
+    let at = view.center();
+    send(&mut tab, InputEvent::key(Key::Number2, true), at);
+    send(&mut tab, InputEvent::mouse(MouseButton::Left, true, at), at);
+    send(&mut tab, InputEvent::mouse(MouseButton::Left, false, at), at);
+    // This is the answer that the renderer sends after the quick click has already ended.
+    let strand = StrandLook { at: StrandAt { number: 0, along: 0.5 }, position: Vec3::Y, pose: Affine3A::IDENTITY, root_pose: Affine3A::IDENTITY };
+    tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
+    assert!(tab.is_unsaved(), "the viewport did not cut the selected strand");
+    let undo = Event { time: 0.0, event: InputEvent::key(Key::Z, true), modifiers: Modifiers { control: true, ..Modifiers::default() }, mouse: at };
+    tab.event(&mut event_ctx(), &undo, WINDOW);
+    assert!(!tab.is_unsaved(), "Undo did not restore the groom");
+
+    // Alt over hair edits the region; an Alt drag that starts beside it still steers the camera.
+    let alt = |event, mouse| Event { time: 0.0, event, modifiers: Modifiers { alt: true, ..Modifiers::default() }, mouse };
+    let there = at + Vec2::new(42.0, 12.0);
+    let camera = tab.stage.camera.clone();
+    let start = alt(InputEvent::mouse(MouseButton::Left, true, at), at);
+    let drag = alt(InputEvent::Pointer(horizon_input::Pointer::mouse(horizon_input::Phase::Move, there, MouseButton::Left)), there);
+    let release = alt(InputEvent::mouse(MouseButton::Left, false, there), there);
+    tab.event(&mut event_ctx(), &start, WINDOW);
+    tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
+    assert_eq!(tab.stage.camera, camera);
+    tab.event(&mut event_ctx(), &release, WINDOW);
+    tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
+    assert_eq!(tab.stage.camera, camera);
+    tab.event(&mut event_ctx(), &start, WINDOW);
+    tab.event(&mut event_ctx(), &drag, WINDOW);
+    tab.event(&mut event_ctx(), &release, WINDOW);
+    tab.supply_strand_pick(&mut event_ctx(), view, None);
+    assert_ne!(tab.stage.camera.angles, camera.angles);
+    assert!(!tab.stage.is_held());
+}
+
+#[test]
 fn the_first_outfit_frame_presents_the_controls_before_recording_a_new_viewport() {
     let folder = Folder::new("first-outfit-frame");
     let (mut tab, _) = tab(&folder);
@@ -1085,6 +1148,20 @@ fn the_first_outfit_frame_presents_the_controls_before_recording_a_new_viewport(
     let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
     tab.draw(WINDOW, None, &mut frame);
     assert!(frame.world3d.is_some(), "returning to Outfit keeps its viewport from the first frame");
+}
+
+#[test]
+fn opening_hair_before_outfit_draws_does_not_defer_the_next_outfit_frame() {
+    let folder = Folder::new("first-outfit-interrupted");
+    let (mut tab, _) = tab(&folder);
+    let mut ctx = event_ctx();
+    tab.turn_to(&mut ctx, Page::Outfit);
+    tab.turn_to(&mut ctx, Page::Hair);
+    tab.turn_to(&mut ctx, Page::Outfit);
+    go_on(&mut tab);
+    let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+    tab.draw(WINDOW, None, &mut frame);
+    assert!(frame.world3d.is_some());
 }
 
 #[test]

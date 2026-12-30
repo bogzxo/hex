@@ -55,6 +55,11 @@ const TOOLS: &[ToolbarTool] = &[
         face: |view, _| Face::text(if view.own_axes { "Local" } else { "World" }), shown: |_, view| Some(view.own_axes),
     },
     ToolbarTool {
+        name: "Growth", group: "Tools", hit: Hit::View3D(Chip::Growth),
+        hint: "Grow and paint moss, ivy, lichen or grass on the selected model",
+        face: |_, _| Face::text("Growth"), shown: |editor, view| editor.can_grow().then_some(view.growing.is_some()),
+    },
+    ToolbarTool {
         name: "Ruler", group: "Measure", hit: Hit::View3D(Chip::Ruler), hint: "Ruler: measure between points",
         face: |_, _| Face::icon(Icon::MEASURE), shown: |_, view| Some(view.ruler.active),
     },
@@ -139,6 +144,36 @@ fn notice(view: &Viewport3D) -> Option<Notice> {
     Some(Notice { title, reason: format!("{why}.{more}"), is_low: true })
 }
 
+fn fit_bar<'a>(
+    mut items: Vec<Item<'a>>,
+    names: &[Option<(Option<&str>, &str)>],
+    font: &Font,
+    wide: f32,
+    menu: Chip,
+    hint: &'static str,
+) -> (Vec<Item<'a>>, Vec<(String, Hit)>) {
+    let room = wide - plates::AWAY * 2.0;
+    if plates::width(&items, font) <= room {
+        return (items, vec![]);
+    }
+    let more = Item::Button {
+        face: Face::icon(Icon::MORE).that_opens(), is_on: false, hit: Hit::View3D(menu), hint,
+    };
+    let fit = plates::fitting(&items, font, room - more.width(font));
+    let (mut menu, mut group) = (Vec::new(), None);
+    for (item, name) in items[fit..].iter().zip(&names[fit..]) {
+        let (Item::Button { hit, .. }, Some((next, name))) = (item, name) else { continue };
+        if group != *next {
+            menu.extend(next.map(heading));
+            group = *next;
+        }
+        menu.push(((*name).to_owned(), hit.clone()));
+    }
+    items.truncate(fit);
+    items.push(more);
+    (items, menu)
+}
+
 impl EngineWorkspaceView {
     /// What one works with. `snap` is what the step of the grid says.
     pub(super) fn tools_3d<'a>(&self, view: &Viewport3D, snap: &'a str, font: &Font, wide: f32) -> (Vec<Item<'a>>, Vec<(String, Hit)>) {
@@ -160,36 +195,25 @@ impl EngineWorkspaceView {
             }
             group = Some(next);
             items.push(item);
-            names.push(Some((next, name)));
+            names.push(Some((Some(next), name)));
         }
-        let room = wide - plates::AWAY * 2.0;
-        if plates::width(&items, font) <= room {
-            return (items, vec![]);
-        }
-        let more = Item::Button {
-            face: Face::icon(Icon::MORE).that_opens(), is_on: false, hit: Hit::View3D(Chip::MoreTools), hint: "More tools",
-        };
-        let fit = plates::fitting(&items, font, room - more.width(font));
-        let (mut menu, mut group) = (Vec::new(), None);
-        for (item, name) in items[fit..].iter().zip(&names[fit..]) {
-            let (Item::Button { hit, .. }, Some((next, name))) = (item, name) else { continue };
-            if group != Some(*next) {
-                menu.push(heading(*next));
-                group = Some(*next);
-            }
-            menu.push(((*name).to_owned(), hit.clone()));
-        }
-        items.truncate(fit);
-        items.push(more);
-        (items, menu)
+        fit_bar(items, &names, font, wide, Chip::MoreTools, "More tools")
     }
 
     pub(in crate::engine) fn more_tools_3d(&self) -> Vec<(String, Hit)> {
         self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.more_tools.clone())
     }
 
-    pub(in crate::engine) fn is_hidden_tool_3d(&self, hit: &Hit) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.more_tools.iter().any(|(_, tool)| tool == hit))
+    pub(in crate::engine) fn more_looks_3d(&self) -> Vec<(String, Hit)> {
+        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.more_looks.clone())
+    }
+
+    pub(in crate::engine) fn overflow_anchor_3d(&self, hit: &Hit) -> Option<Hit> {
+        let held = self.view3d.borrow();
+        let view = held.as_ref()?;
+        [(&view.more_tools, Chip::MoreTools), (&view.more_looks, Chip::MoreLooks)].into_iter()
+            .find(|(rows, _)| rows.iter().any(|(_, hidden)| hidden == hit))
+            .map(|(_, chip)| Hit::View3D(chip))
     }
 
     pub(super) fn isolation_plate<'a>(&self, status: &'a str) -> [Item<'a>; 2] {
@@ -200,13 +224,13 @@ impl EngineWorkspaceView {
     }
 
     /// How the scene is looked at.
-    pub(super) fn looks_3d(&self, view: &Viewport3D) -> [Item<'static>; 6] {
+    pub(super) fn looks_3d(&self, view: &Viewport3D, font: &Font, wide: f32) -> (Vec<Item<'static>>, Vec<(String, Hit)>) {
         let stage = &view.stage;
         let shown = VIEWS.iter().find(|(shown, _)| *shown == stage.debug).map_or("Lit", |(_, name)| name);
         let is_own = stage.quality != Quality3D::Auto || view.own_detail;
         let is_lit = view.scene.light() != Light::Scene;
         let button = |chip| Hit::View3D(chip);
-        [
+        let items = vec![
             Item::menu(
                 shown,
                 view.shows_another(),
@@ -228,7 +252,12 @@ impl EngineWorkspaceView {
             ),
             Item::sign(Icon::CHART, view.counts, button(Chip::Counts), "Rendering statistics"),
             Item::sign(Icon::CAMERA, stage.camera.is_orthographic, button(Chip::Cameras), "Camera and projection of the viewport"),
-        ]
+        ];
+        let names = [
+            Some((None, "View Mode")), Some((None, "Quality")), None,
+            Some((None, "Viewport Lighting")), Some((None, "Rendering Statistics")), Some((None, "Camera")),
+        ];
+        fit_bar(items, &names, font, wide, Chip::MoreLooks, "More viewport options")
     }
 
     pub(in crate::engine) fn view_menu(&self) -> Vec<(String, Hit)> {
@@ -305,6 +334,7 @@ impl EngineWorkspaceView {
             Chip::Detail => Some(view.sliders),
             Chip::Grid => Some(view.grid.is_some()),
             Chip::Axes => Some(view.own_axes),
+            Chip::Growth => self.can_grow().then_some(view.growing.is_some()),
             Chip::Ruler => Some(view.ruler.active),
             Chip::Navigation => Some(view.navigation.shows),
             Chip::NavigationPath => Some(view.navigation.tests_path),
@@ -332,15 +362,31 @@ impl EngineWorkspaceView {
             view.navigation.draw(over, theme);
         }
         over.axes = Some(view.stage.camera.rotation());
-        self.lay_marks(over, sight, &view.sight(), pointer, self.resized_audio_area(view));
+        let cut_open = view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_open);
+        self.lay_marks(over, sight, &view.sight(), pointer, self.resized_audio_area(view), cut_open);
         over.spot = view.carried.as_ref().and_then(|carried| carried.spot);
         // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
         for cut in self.chosen_cuts(view) {
             over.shapes.push(gizmos3d::edges(cut, theme));
         }
-        self.lay_handles(over, theme, view, sight);
+        if let Some(growth) = &view.growing {
+            if let Some(ring) = pointer.and_then(|point| growth.ring(sight.ray(point), theme)) {
+                over.shapes.push(ring);
+            }
+            over.plates.push(Plate::new(PlateCorner::BottomLeft).line(growth.hint()));
+        } else if !cut_open {
+            self.lay_handles(over, theme, view, sight);
+            self.lay_brush(over, theme, view, sight, rows, pointer);
+        }
+        if let (Some(document), Some(index)) = (&self.document, self.selected()) {
+            for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
+            for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
+            if let Some(distance) = view.shape_handles(over, document, index, sight, theme).or_else(|| view.plan_distance()) {
+                over.plates.push(Plate::new(PlateCorner::BottomLeft).line(distance));
+            }
+        }
+        for shape in view.kit_shapes(theme) { over.shapes.push(shape); }
         over.notices.extend(notice(view));
-        self.lay_brush(over, theme, view, sight, rows, pointer);
         if let (Some(open), Some(document)) = (&view.scattering, &self.document) {
             for shape in open.shapes(theme) {
                 over.shapes.push(shape);
@@ -355,6 +401,7 @@ impl EngineWorkspaceView {
         if let (Some(open), Some(index)) = (&view.breaking, self.selected())
             && let Some(place) = view.scene.id_of(index).and_then(|id| view.scene.world.world_matrix(id))
         {
+            open.lay_region_handles(over, place.into(), sight, theme);
             for shape in open.shapes(place.into(), theme) {
                 over.shapes.push(shape);
             }
@@ -367,6 +414,9 @@ impl EngineWorkspaceView {
     /// The handles of what is chosen, and what a drag of one shows.
     fn lay_handles(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight) {
         let (Some(document), Some(index)) = (&self.document, self.selected()) else { return };
+        if view.shape_edit.is_some() {
+            return;
+        }
         let is_held_otherwise = view.stage.is_held() && !matches!(view.hold, Some((Hold::Grip, _)));
         if document.entities[index].locked(&document.source) || is_held_otherwise {
             return;
@@ -390,7 +440,12 @@ impl EngineWorkspaceView {
         if let Some(at) = corner {
             over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(theme.accent));
         }
-        if let Some((_, path)) = self.chosen_path() {
+        let path = match &view.plan {
+            Some(panel) if panel.handles() => super::super::path3d::Path::of(document, index),
+            Some(_) => None,
+            None => self.chosen_path().map(|(_, path)| path),
+        };
+        if let Some(path) = path {
             for shape in path.shapes(theme) {
                 over.shapes.push(shape);
             }
@@ -654,10 +709,11 @@ mod tests {
         let view = shown.view();
         let held = view.view3d.borrow();
         let held = held.as_ref().unwrap();
-        let (font, looks) = (Font::ui(), view.looks_3d(held));
+        let font = Font::ui();
         for (wide, rows) in [(1200.0, 1.0), (460.0, 2.0)] {
             let area = Rect::new(250.0, 90.0, wide, 600.0);
             let (tools, _) = view.tools_3d(held, "0.25 m", &font, wide);
+            let (looks, _) = view.looks_3d(held, &font, wide);
             let below = Plates::new(&font, area, &tools, &looks).below;
             assert!(below > area.y + 36.0 * rows && below < area.y + 60.0 * rows, "{wide}: {below}");
         }
@@ -680,6 +736,21 @@ mod tests {
         assert_eq!(hits.last().copied(), Some(&Hit::View3D(Chip::MoreTools)));
         assert!(hidden.iter().any(|(name, hit)| name == "Grid Snap" && *hit == Hit::View3D(Chip::Grid)));
         assert!(hidden.iter().all(|(_, hit)| !hits.contains(&hit)));
+    }
+
+    #[test]
+    fn camera_opens_from_the_look_overflow_in_a_narrow_window() {
+        let mut shown = shown();
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().stage.quality = Quality3D::Cinematic;
+        shown.ui.style_mut(shown.id).unwrap().size = Vec2::new(880.0, Shown::BOUNDS.height);
+        shown.frame();
+        assert_eq!(shown.view().overflow_anchor_3d(&Hit::View3D(Chip::Cameras)), Some(Hit::View3D(Chip::MoreLooks)));
+        click(&mut shown, Chip::MoreLooks);
+        assert!(matches!(shown.view().popup, Some(Popup::MoreLooks)));
+        click(&mut shown, Chip::Cameras);
+        assert!(matches!(shown.view().popup, Some(Popup::Cameras)));
+        click(&mut shown, Chip::Flat);
+        assert!(camera(&shown).is_orthographic);
     }
 
     #[test]

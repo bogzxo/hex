@@ -5,9 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
+use horizon::assets3d::AssetPath;
+use horizon::components3d::{GarmentFile, Material3D};
+use horizon::graphics::Image;
+use horizon::hair3d::HairRegionPoint;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
@@ -20,7 +25,9 @@ use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Parts, Said, View, ViewModel};
 use horizon_ui::{EventCtx, Theme};
 
+use super::super::material3d::PreviewOn;
 use super::super::project_names::Index;
+use super::desk::{HairButtons, HairOverlay};
 use super::panel::Layout;
 use super::{Swap, Wearer};
 
@@ -29,15 +36,17 @@ use super::{Swap, Wearer};
 pub(in super::super) enum Page {
     #[default]
     Rig,
+    Hair,
     Outfit,
 }
 
 impl Page {
-    pub const ALL: [Self; 2] = [Self::Rig, Self::Outfit];
+    pub const ALL: [Self; 3] = [Self::Rig, Self::Hair, Self::Outfit];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Rig => "Rig",
+            Self::Hair => "Hair",
             Self::Outfit => "Outfit",
         }
     }
@@ -45,6 +54,7 @@ impl Page {
     pub fn hint(self) -> &'static str {
         match self {
             Self::Rig => "Bones and ragdoll",
+            Self::Hair => "Brushes that comb and cut",
             Self::Outfit => "Garments and how they are worn",
         }
     }
@@ -67,6 +77,41 @@ pub(super) struct Look {
     pub ahead: Vec3,
     /// Where the figure stands.
     pub model: Affine3A,
+    /// Whether this viewport is picking the strands it drew.
+    pub pick_strands: bool,
+    pub strand: Option<StrandLook>,
+    pub handle: Option<(GuideHandle, Affine3A)>,
+    pub held_pose: Option<Affine3A>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct StrandLook {
+    pub at: horizon::render3d::StrandAt,
+    pub position: Vec3,
+    pub pose: Affine3A,
+    pub root_pose: Affine3A,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandleKind {
+    Guide(u32),
+    Parting(usize),
+    Tie(usize),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GuideHandle {
+    pub kind: HandleKind,
+    pub index: usize,
+    pub strand: horizon::render3d::StrandAt,
+    pub place: Vec3,
+    pub selected: bool,
+}
+
+pub(super) struct HintGuide {
+    pub strand: Option<horizon::render3d::StrandAt>,
+    pub point: Vec3,
+    pub segment: Option<[Vec3; 3]>,
 }
 
 pub(super) trait PageModel {
@@ -111,6 +156,27 @@ pub(super) trait PageModel {
         None
     }
     fn compare(&mut self, _shows_saved: bool) {}
+    fn preview_problem(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn preview_on(&self) -> Option<(PreviewOn, bool)> {
+        None
+    }
+
+    fn set_preview_on(&mut self, _: PreviewOn) {}
+
+    fn preview_object(&self) -> Option<Material3D> {
+        None
+    }
+
+    fn preview_asset(&self) -> Option<AssetPath> {
+        None
+    }
+
+    fn take_preview_rain(&mut self) -> Option<bool> {
+        None
+    }
     /// Another number whenever something is different, for the panels and for the model.
     fn revision(&self) -> u64;
     /// What the files of the project say now. It is told again and again.
@@ -125,6 +191,7 @@ pub(super) trait PageModel {
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool);
     /// The line at the bottom of its left panel, and whether that is bad news.
     fn status(&self) -> (String, bool);
+    fn wraps_status(&self) -> bool { false }
     /// The name of what is being edited, for the bar.
     fn title(&self) -> String;
     /// The files that it has changes for which they don't have.
@@ -139,6 +206,10 @@ pub(super) trait PageModel {
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }
+    fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, super::outfit::WardrobeDialog)> {
+        None
+    }
+    fn picked_wardrobe_path(&mut self, _dialog: super::outfit::WardrobeDialog, _path: &Path) {}
     /// Writes what is different, but none of what it [`asks`](Self::asks) about.
     fn save(&mut self) -> Result<(), String>;
     fn saves_pending(&self) -> bool { false }
@@ -179,6 +250,7 @@ pub(super) trait PageModel {
     fn drag(&mut self, _look: &Look) {}
     /// The end of a drag. Without `keeps` it is taken back.
     fn let_go(&mut self, _keeps: bool) {}
+    fn finish_number(&mut self, _keeps: bool) {}
     /// Whether it wants to know which component of the figure is under the pointer.
     fn has_picks(&self) -> bool {
         false
@@ -193,6 +265,26 @@ pub(super) trait PageModel {
     fn key(&mut self, _key: Key, _held: Modifiers) -> bool {
         false
     }
+    /// The part of the model this page frames, in the model's space.
+    fn bounds(&self) -> Option<(Vec3, Vec3)> { None }
+    fn guide_handles(&self) -> Vec<GuideHandle> { vec![] }
+    fn parting_path(&self) -> Vec<GuideHandle> { vec![] }
+    fn hair_tie(&self) -> Option<(horizon::render3d::StrandAt, horizon::render3d::hair::HairRing)> { None }
+    fn held_strand(&self) -> Option<horizon::render3d::StrandAt> { None }
+    fn hair_view_stats(&mut self, _now: Instant, _strands: u32, _gpu_ms: Option<f32>) -> bool { false }
+    fn panel_revision(&self) -> u64 { 0 }
+    /// Scalp points of the selected hair region, with their strands for the preview pose.
+    fn region_points(&self) -> Vec<HairRegionPoint> { vec![] }
+    fn shows_region_sample(&self, _place: Vec3, _towards: Vec3) -> bool { false }
+    fn selected_region(&self) -> Option<usize> { None }
+    fn hair_buttons(&self) -> Option<HairButtons> { None }
+    fn toggle_hair_overlay(&mut self, _overlay: HairOverlay) {}
+    fn guide_points(&self) -> Vec<HairRegionPoint> { vec![] }
+    fn viewport_stats(&self) -> Option<String> { None }
+    fn hair_clothing(&mut self, _worn: Vec<Arc<GarmentFile>>) {}
+    fn hint_guides(&self) -> Vec<HintGuide> { vec![] }
+    fn drop_reference(&mut self, _file: &Path) -> bool { false }
+    fn reference(&self) -> Option<(&str, &Image, f32)> { None }
     /// What is drawn over the viewport.
     fn shapes(&self, _theme: &Theme, _model: &Affine3A) -> Vec<Shape> {
         vec![]
@@ -224,7 +316,11 @@ impl ViewModel for Half {
         page.build(self.side, parts);
         if self.side == Side::Left {
             let (says, is_bad) = page.status();
-            parts.status(STATUS, says, if is_bad { Tone::Danger } else { Tone::Neutral }, vec![]);
+            if page.wraps_status() && !is_bad {
+                parts.message(STATUS, says, 2);
+            } else {
+                parts.status(STATUS, says, if is_bad { Tone::Danger } else { Tone::Neutral }, vec![]);
+            }
         }
     }
 
@@ -278,7 +374,7 @@ pub(super) struct Paged {
     right: UiPane<View<Half>>,
     view: Rc<Cell<Rect>>,
     /// The revision that the panels show, and the one that the figure does.
-    seen: Option<u64>,
+    seen: Option<(u64, u64)>,
     shown: Option<u64>,
 }
 
@@ -301,7 +397,8 @@ impl Paged {
 
     /// Asks the page again if something in it is different.
     pub fn refresh(&mut self) {
-        let now = self.page.borrow().revision();
+        let page = self.page.borrow();
+        let now = (page.revision(), page.panel_revision());
         if self.seen.replace(now) != Some(now) {
             for pane in [&mut self.left, &mut self.cards, &mut self.right] {
                 pane.get_mut().touch();

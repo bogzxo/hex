@@ -13,6 +13,7 @@ use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
 use horizon::core::diagnostics::SlowRender;
 
 use super::ground3d::Kept;
+use super::growth_paint::{GrowthPaint, GrowthPaints, GrownStroke};
 use super::lands::{Land, Lands, Sculpted};
 use super::masks::{Mask, Masks, Painted};
 use super::schema3d;
@@ -21,7 +22,7 @@ mod copies;
 mod past;
 mod strewn;
 mod swap;
-pub(super) use swap::{Swapped, With};
+pub(super) use swap::{Art, Bounds, Fit, Swapped, With};
 
 pub(super) use past::OwnStep;
 pub use strewn::{SCATTER, is_prefab, recipe_fields, stem_of};
@@ -283,6 +284,7 @@ pub(super) struct Component {
     pub fields: Vec<Field>,
     groups: Vec<Group>,
     range: Range<usize>,
+    name_range: Range<usize>,
     block: Block,
 }
 
@@ -890,6 +892,7 @@ impl<'a> Parser<'a> {
                     components.push(Component {
                         kind: kind.to_owned(),
                         name: unquote(name),
+                        name_range: self.tokens[member + 1].range.clone(),
                         fields,
                         groups,
                         range: self.tokens[member].range.start
@@ -982,7 +985,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-pub(super) const SEVERAL: [&str; 6] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D", "PathMesh3D", "Tube3D"];
+pub(super) const SEVERAL: [&str; 7] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D", "PathMesh3D", "Tube3D", "Cut3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -1047,6 +1050,7 @@ pub(super) struct Document {
     pub lands: Lands,
     /// The cell edits that are shared with the viewport while this document is open.
     pub landscapes: std::collections::BTreeMap<String, horizon::scene3d::streaming::edits::Edits>,
+    pub growth: GrowthPaints,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
     /// numbers mean something else in another text.
     pub(super) chosen: Vec<usize>,
@@ -1059,7 +1063,7 @@ pub(super) struct Document {
 /// Where undo and redo go to.
 #[derive(Clone)]
 struct Step {
-    source: String,
+    source: Arc<String>,
     /// What was chosen in `source`.
     chosen: Vec<usize>,
     /// The stroke that lies between here and there.
@@ -1082,6 +1086,7 @@ pub(super) enum Stroke {
     Painted(Arc<Painted>),
     Sculpted(Arc<Sculpted>),
     Landscape(Arc<super::landscape_brush::Change>),
+    Grown(Arc<GrownStroke>),
 }
 
 impl Stroke {
@@ -1090,6 +1095,7 @@ impl Stroke {
             Self::Painted(painted) => painted.bytes(),
             Self::Sculpted(sculpted) => sculpted.patch.bytes(),
             Self::Landscape(landscape) => landscape.bytes(),
+            Self::Grown(grown) => grown.patch.bytes(),
         }
     }
 
@@ -1099,6 +1105,7 @@ impl Stroke {
             Self::Painted(painted) => &mut Arc::make_mut(painted).path,
             Self::Sculpted(sculpted) => &mut Arc::make_mut(sculpted).path,
             Self::Landscape(landscape) => &mut Arc::make_mut(landscape).path,
+            Self::Grown(grown) => &mut Arc::make_mut(grown).path,
         }
     }
 }
@@ -1181,6 +1188,7 @@ impl Document {
             masks: Masks::default(),
             lands: Lands::default(),
             landscapes: Default::default(),
+            growth: GrowthPaints::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1293,6 +1301,7 @@ impl Document {
     pub fn dirty(&self) -> bool {
         self.source != self.saved || self.unsaved_masks().next().is_some() || self.unsaved_lands().next().is_some()
             || self.unsaved_landscapes().next().is_some()
+            || self.unsaved_growth().next().is_some()
     }
 
     /// The masks whose files don't have what was painted.
@@ -1308,6 +1317,11 @@ impl Document {
     pub(super) fn unsaved_landscapes(&self) -> impl Iterator<Item = (&str, &horizon::scene3d::streaming::edits::Edits)> {
         self.landscapes.iter().filter(|(path, edits)| edits.is_dirty() && self.source.contains(&quoted(path)))
             .map(|(path, edits)| (path.as_str(), edits))
+    }
+
+    /// The growth paint whose files don't have the latest strokes.
+    pub(super) fn unsaved_growth(&self) -> impl Iterator<Item = (&str, &GrowthPaint)> {
+        self.growth.unsaved(&self.source)
     }
 
     /// When the last of its masks and heights was written, which have files of their own.
@@ -1328,7 +1342,7 @@ impl Document {
 
     /// Another number after each change and after each save.
     pub(super) fn state(&self) -> u64 {
-        self.revision.max(self.kept).max(self.masks.newest()).max(self.lands.newest())
+        self.revision.max(self.kept).max(self.masks.newest()).max(self.lands.newest()).max(self.growth.newest())
     }
 
     /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
@@ -1346,7 +1360,10 @@ impl Document {
     }
 
     fn replace_source(&mut self, source: String) -> Result<(), String> {
-        let (format, solid, entities) = Parser::new(&source)?.parse()?;
+        let (format, solid, entities) = {
+            let _slow = SlowRender::scope("document syntax and entities", "parse");
+            Parser::new(&source)?.parse()?
+        };
         self.solid = solid;
         self.source = source;
         self.revision = next_revision();
@@ -1356,22 +1373,11 @@ impl Document {
         Ok(())
     }
 
-    fn patch(&mut self, mut edits: Vec<Change>, record: bool) -> Result<(), String> {
+    fn patch(&mut self, edits: Vec<Change>, record: bool) -> Result<(), String> {
         let _slow = SlowRender::scope("the text of a scene", "change");
-        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-        if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
-            return Err("Conflicting edits at the same position".into());
-        }
-        // From the front to the back, so that a thousand of them don't move a long text a thousand times.
-        let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
-        let mut source = String::with_capacity(self.source.len() + added);
-        let mut kept = 0;
-        for (range, text) in edits.into_iter().rev() {
-            source.push_str(&self.source[kept..range.start]);
-            source.push_str(&text);
-            kept = range.end;
-        }
-        source.push_str(&self.source[kept..]);
+        let text = SlowRender::scope("the edited document text", "assemble");
+        let source = horizon_hidl::documents::patch_source(&self.source, edits)?;
+        drop(text);
         if source == self.source {
             return Ok(());
         }
@@ -1407,7 +1413,7 @@ impl Document {
 
     /// The way back to a text in which was chosen what the view said last.
     fn step(&self, source: String, stroke: Option<Stroke>) -> Step {
-        Step { source, chosen: self.chosen.clone(), stroke, files: None, request: self.request }
+        Step { source: Arc::new(source), chosen: self.chosen.clone(), stroke, files: None, request: self.request }
     }
 
     /// Changes from here on belong to this request of an agent, until another one or `None` is said.
@@ -1501,23 +1507,33 @@ impl Document {
     /// sculpted and not saved a folder, since the ones they have belong to the document of the old name.
     pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) -> Result<(), String> {
         let painted = self.unsaved_masks().map(|(mask, _)| (mask.to_owned(), Kept::Mask));
-        let changed: Vec<_> = painted.chain(self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land))).collect();
         let landscapes: Vec<_> = self.unsaved_landscapes().map(|(name, edits)| (name.to_owned(), edits.clone())).collect();
+        let lands = self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land));
+        let growth = self.unsaved_growth().map(|(path, _)| (path.to_owned(), Kept::Growth));
+        let changed: Vec<_> = painted.chain(lands).chain(growth).collect();
         self.path = path;
         self.root = None;
         for (old, kept) in changed {
-            let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
+            let name = old.rsplit('/').next().unwrap_or_default();
+            let ground = name.trim_end_matches(".png").trim_end_matches(".growth");
             let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
             let new = super::ground3d::free_path(self, kept, ground, root);
-            let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
+            let named = |text: &str| {
+                let text = text.replace(&quoted(&old), &quoted(&new));
+                match kept {
+                    Kept::Growth => text.replace(&format!("{}#", quoted(&old).trim_end_matches('"')), &format!("{}#", quoted(&new).trim_end_matches('"'))),
+                    _ => text,
+                }
+            };
             self.source = named(&self.source);
             for step in self.undo.iter_mut().chain(&mut self.redo) {
-                step.source = named(&step.source);
+                step.source = Arc::new(named(&step.source));
             }
             self.rename_strokes(&old, &new);
             match kept {
                 Kept::Mask => self.masks.rename(&old, &new, root),
                 Kept::Land => self.lands.move_to(&old, &new, root),
+                Kept::Growth => self.growth.rename(&old, &new, root),
             }
         }
         for (old, edits) in landscapes {
@@ -1552,6 +1568,21 @@ impl Document {
         if let Some(edits) = self.landscapes.remove(old) {
             self.landscapes.insert(new.to_owned(), edits.after_move(new));
         }
+        self.growth.rename(old, new, root);
+    }
+
+    /// Scene and prefab texts that this session could still return to.
+    pub(super) fn cut_file_snapshots(&self) -> (Vec<Arc<String>>, Vec<Arc<[FileChange]>>) {
+        let mut texts = vec![Arc::new(self.source.clone())];
+        if self.saved != self.source {
+            texts.push(Arc::new(self.saved.clone()));
+        }
+        let mut changes = Vec::new();
+        for step in self.undo.iter().chain(&self.redo) {
+            texts.push(step.source.clone());
+            changes.extend(step.files.iter().cloned());
+        }
+        (texts, changes)
     }
 
     /// Whether there is a step back and one forward.
@@ -1594,13 +1625,14 @@ impl Document {
                     change.inverse = inverse;
                 }
             }
+            Some(Stroke::Grown(grown)) => self.growth.step(Arc::make_mut(grown), next_revision()),
             None => {}
         }
         let here = self.source.clone();
-        if source != here {
-            let _ = self.replace_source(source);
+        if *source != here {
+            let _ = self.replace_source(Arc::unwrap_or_clone(source));
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files, request }
+        Step { source: Arc::new(here), chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files, request }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -1624,9 +1656,21 @@ impl Document {
 
     /// The same for several, for which the text is read only once.
     pub fn set_places(&mut self, places: &[(usize, Place3)], record: bool) -> Result<(), String> {
+        self.set_places_and_field(places, None, record)
+    }
+
+    pub(super) fn set_places_and_field(
+        &mut self,
+        places: &[(usize, Place3)],
+        field: Option<(usize, usize, &str, String)>,
+        record: bool,
+    ) -> Result<(), String> {
         let mut edits = Vec::new();
         for (index, value) in places {
             edits.extend(self.place_edits(*index, *value)?);
+        }
+        if let Some((index, component, key, value)) = field {
+            edits.extend(self.field_edits(self.fields_of(index, Some(component)), [(key, value)]));
         }
         self.patch(edits, record)
     }
@@ -2086,6 +2130,31 @@ impl Document {
         self.patch(self.insertion(parent, &text), false)
     }
 
+    /// Places authored prefab copies in one edit. Poses are in world space.
+    pub(super) fn place_prefabs(
+        &mut self, parent: Option<usize>, file: &str, name: &str, poses: &[Place3],
+    ) -> Result<(), String> {
+        let parent = self.place_for(parent);
+        let back = parent.map_or(Affine3A::IDENTITY, |id| self.world3(id).inverse());
+        if !back.is_finite() { return Err("The parent has no invertible pose.".into()); }
+        let mut names = self.entities.iter().filter(|node| node.parent == parent).map(|node| node.name.clone()).collect::<std::collections::HashSet<_>>();
+        let mut pieces = Vec::new();
+        let source = Some(file);
+        for (i, pose) in poses.iter().enumerate() {
+            let local = back * pose.matrix();
+            if horizon::scene::Transform3D::from_matrix(local.into()).is_none() {
+                return Err("The parent would shear a kit piece. Place it at the root or give its parent uniform scale.".into());
+            }
+            let pose = Place3::of(local);
+            let name = (i + 1..).map(|n| format!("{name} {n}")).find(|candidate| names.insert(candidate.clone())).ok_or("No unused piece name.")?;
+            let fields = vec![format!("position: {}", triple(pose.position)),
+                format!("rotation: {}", triple(pose.rotation)), format!("scale: {}", triple(pose.scale))];
+            pieces.push(block_text(&entity_head(&name, source), &fields));
+        }
+        if pieces.is_empty() { return Ok(()); }
+        self.patch(self.insertion(parent, &pieces.join("\n")), true)
+    }
+
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
     pub fn create_group(&mut self, name: &str, position: Vec3, children: Vec<String>) -> Result<(), String> {
         let parent = self.root_of_prefab();
@@ -2436,6 +2505,27 @@ impl Document {
             }
             Ok(())
         })
+    }
+
+    pub(super) fn part_name_taken(&self, entity: usize, name: &str) -> bool {
+        self.entities[entity].components.iter().any(|part| part.name == name)
+            || self.entities.iter().any(|node| node.parent == Some(entity) && node.name == name)
+    }
+
+    pub(super) fn rename_component(&mut self, entity: usize, at: usize, value: &str) -> Result<(), String> {
+        let name = value.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("Enter a name for the cut.".into());
+        }
+        let parts = &self.entities[entity].components;
+        let here = parts.get(at).ok_or("This cut is no longer available.")?;
+        if here.name == name {
+            return Ok(());
+        }
+        if self.part_name_taken(entity, name) {
+            return Err("A component or child entity already uses this name.".into());
+        }
+        self.patch(vec![(here.name_range.clone(), entity_label(name))], true)
     }
 
     /// Adds components that are written already as a scene has them, all of them as one edit.

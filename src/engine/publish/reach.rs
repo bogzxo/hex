@@ -443,13 +443,19 @@ fn references<'a>(
     let mut found = Vec::new();
     // Whether each open brace belongs to a cooked component.
     let mut open = Vec::new();
+    let mut cover_map = None;
+    let is_garment = owner.to_ascii_lowercase().ends_with(".garment.hor");
     for (at, token) in tokens.iter().enumerate() {
         let before = |steps: usize| at.checked_sub(steps).map(|at| &tokens[at]);
+        let cover_key = cover_map == Some(open.len()) && matches!(tokens.get(at + 1), Some(Token::Mark(':')));
         match token {
             Token::Mark('{') => {
                 let mut is_cooked = false;
                 if let (Some(Token::Name(group)), Some(Token::Mark(':'))) = (before(2), before(1)) {
                     is_cooked = open.last() == Some(&true) && COOKED_GROUPS.contains(&&**group);
+                    if is_garment && open.len() == 1 && group == "covers_garments" {
+                        cover_map = Some(open.len() + 1);
+                    }
                 } else if let [Token::Name(word), Token::Name(_)] = &tokens[..tokens.len().min(2)]
                     && word == "material"
                     && open.is_empty()
@@ -472,7 +478,13 @@ fn references<'a>(
                 }
                 open.push(is_cooked);
             }
-            Token::Mark('}') => _ = open.pop(),
+            Token::Mark('}') => {
+                if cover_map == Some(open.len()) {
+                    cover_map = None;
+                }
+                open.pop();
+            }
+            Token::Name(_) | Token::Text(_) if cover_key => {}
             Token::Name(name) => found.extend(index.dotted(name).map(|file| (file, Way::Other))),
             Token::Text(text) => {
                 if in_3d
@@ -529,6 +541,46 @@ fn quoted_values(source: &str) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The GLBs in ruins that no project text or retained editor text names.
+pub(in crate::engine) fn unreferenced_cut_models<'a>(
+    root: &Path,
+    retained: impl IntoIterator<Item = (&'a str, &'a str)>,
+    code: Vec<(String, Vec<String>)>,
+) -> Result<Vec<String>, String> {
+    let inventory = Inventory::scan(root, &[]).map_err(|why| why.to_string())?;
+    let index = Index::new(&inventory.files);
+    let mut named = BTreeSet::new();
+    let mut scan = |owner: &str, source: &str| {
+        for value in quoted_values(source) {
+            named.extend(index.text(owner, &value).into_iter().map(|file| file.path.as_str()));
+        }
+    };
+    let mut keep = Vec::new();
+    for file in &inventory.files {
+        if file.kind != Kind::Asset || file.path.ends_with(".hor") {
+            let source = fs::read_to_string(root.join(&file.path)).map_err(|why| format!("{}: {why}", file.path))?;
+            scan(&file.path, &source);
+            if file.kind == Kind::Project {
+                keep = keep_globs(&source);
+            }
+        }
+    }
+    for (owner, source) in retained {
+        scan(owner, source);
+    }
+    for (owner, lines) in code {
+        for line in lines {
+            scan(&owner, &line);
+        }
+    }
+    Ok(inventory.files.iter().filter(|file| {
+        let piece = file.path.strip_prefix("ruins/").is_some_and(|name| {
+            !name.contains('/') && name.to_ascii_lowercase().ends_with(".glb")
+        });
+        piece && !named.contains(file.path.as_str()) && !keep.iter().any(|pattern| glob(pattern, &file.path))
+    }).map(|file| file.path.clone()).collect())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -873,6 +925,20 @@ mod tests {
         let plan = plan(&root, &Inventory::scan(&root, &[]).unwrap(), None).unwrap();
         let _ = fs::remove_dir_all(&root);
         plan
+    }
+
+    #[test]
+    fn a_published_cut_keeps_the_named_bake_and_its_original() {
+        let kept = kept("cut-assets", &[
+            ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
+            ("scenes/Main.scene.hor", "scene 3d\nentity A { Mesh3D mesh { asset: \"ruins/Current.glb\" }, Cut3D cut { model: \"models/Original.glb\", baked: \"ruins/Current.glb\" } }"),
+            ("models/Original.glb", ""),
+            ("ruins/Current.glb", ""),
+            ("ruins/Prior.glb", ""),
+        ]);
+        assert!(kept.contains("models/Original.glb"));
+        assert!(kept.contains("ruins/Current.glb"));
+        assert!(!kept.contains("ruins/Prior.glb"));
     }
 
     #[test]
@@ -1256,7 +1322,7 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, Mesh3D mesh { asset: "m/swap
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
             ("Main.scene.hor", "scene 3d\nentity Ada { Garment3D top { garment: \"clothes/shirt.garment.hor\" }, Outfit3D outfit { } }\n"),
             ("Dresser.hor", "behaviour Dresser { on ready { me.outfit.wear(garments.coat); } }"),
-            ("clothes/shirt.garment.hor", "let garment = { slot: \"top\", model: \"clothes/shirt.glb\", fabric: \"materials/wool.material.hor\" };"),
+            ("clothes/shirt.garment.hor", r#"let garment = { slot: "top", model: "clothes/shirt.glb", fabric: "materials/wool.material.hor", covers_garments: { "clothes/hat.obj": [] } };"#),
             ("clothes/coat.garment.hor", "let garment = { slot: \"outer\", model: \"clothes/coat.obj\" };"),
             ("clothes/hat.garment.hor", "let garment = { slot: \"hat\", model: \"clothes/hat.obj\" };"),
             ("materials/wool.material.hor", "material Wool { }"),

@@ -43,6 +43,12 @@ impl Measurer {
         things.iter().filter_map(body).collect()
     }
 
+    /// Penetration at a scattered model's pivot relative to the terrain supporting it.
+    pub fn scatter_depth(&self, pivot: Vec3) -> Option<f32> {
+        self.lands.iter().filter_map(|(_, land)| land.at(self.world(), pivot))
+            .map(|place| place.y - pivot.y).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+    }
+
     /// How a thing stands on the land below it. `None` where there is no land.
     pub fn stands(&self, body: &Body) -> Option<Stands> {
         let world = self.world();

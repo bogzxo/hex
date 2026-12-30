@@ -125,6 +125,7 @@ pub(super) enum Kept {
     Mask,
     /// The heights of a terrain, in a folder.
     Land,
+    Growth,
 }
 
 /// `paint/Main_Yard.png` or `terrain/Main_Yard`, or with a number where that is taken.
@@ -135,6 +136,7 @@ pub(super) fn free_path(document: &Document, kept: Kept, ground: &str, root: &Pa
     let (folder, ending) = match kept {
         Kept::Mask => ("paint", ".png"),
         Kept::Land => ("terrain", ""),
+        Kept::Growth => ("growth", ".growth"),
     };
     let numbers = std::iter::once(String::new()).chain((2..).map(|number| format!("_{number}")));
     let mut paths = numbers.map(|number| format!("{folder}/{name}{number}{ending}"));

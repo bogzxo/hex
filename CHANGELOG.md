@@ -27,6 +27,16 @@ Changes in Hex, by version.
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
 - **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, detect which parts of the body they cover, and apply the outfit to the selected entity.
 
+- **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
+
+### Buildings
+
+- **Cut Region** removes a sphere, box or stroke from a model or block. Choose whether the pieces vanish or become settled rubble. Each apply writes a new model in `ruins/` and takes one Undo to reverse. Agents use `cut_region` in `scene_edit`.
+- **Floor Plan** draws a closed outline and interior walls. Add doors and windows to selected walls, choose a roof and see room areas in the Inspector.
+- **Edit Shape** converts a block or floor plan to polygons with Move, Extrude, Inset, Bevel, Cut and Delete. Changes write reusable shape files and can be undone from the scene.
+- **Replace with Art** fits a model or prefab to a block. **Restore Blocks** brings back the original geometry.
+- **Building Kit** places prefabs with matching connections. Press R to turn a piece by 90 degrees, or drag to place a row or area.
+
 ### 3D scene editing
 
 - **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.

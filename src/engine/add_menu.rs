@@ -53,6 +53,14 @@ impl EngineWorkspaceView {
         all
     }
 
+    #[cfg(test)]
+    pub(crate) fn creatable_components(&self) -> impl Iterator<Item = String> {
+        self.component_menu().into_iter().filter_map(|(_, hit)| match hit {
+            Hit::Create(kind) => kind,
+            _ => None,
+        })
+    }
+
     /// Everything that can be added, with a heading above each group.
     pub(super) fn all_to_add(&self) -> impl Iterator<Item = (String, Hit)> {
         std::iter::once(("Empty Entity".to_owned(), Hit::Create(None))).chain(self.block_menu()).chain(self.component_menu())
@@ -118,6 +126,15 @@ impl EngineWorkspaceView {
             menu.push(ContextMenuEntry::new("scatter", "Scatter\u{2026}"));
             let can_break = id.is_some_and(|id| super::breaking::has_solid(document, id));
             menu.push(ContextMenuEntry::new("break", "Break\u{2026}").with_enabled(can_break));
+            menu.push(ContextMenuEntry::new("cut-region", "Cut Region\u{2026}").with_enabled(can_break));
+            if id.is_some_and(|id| ["PrototypeBlock3D", "FloorPlan3D", "BlockMesh3D"].iter().any(|kind| document.entities[id].component(kind).is_some())) {
+                menu.push(ContextMenuEntry::new("edit-shape", "Edit Shape"));
+                if id.is_some_and(|id| document.art_replacement(id).is_some()) {
+                    menu.push(ContextMenuEntry::new("restore-blocks", "Restore Blocks"));
+                } else {
+                    menu.push(ContextMenuEntry::new("replace-art", "Replace with Art…"));
+                }
+            }
             let is_group = id.is_some_and(|id| document.is_group(id));
             let isolated = self.view3d.borrow().as_ref().is_some_and(|view| view.scene.isolation_counts().is_some());
             let arrange = vec![
@@ -152,6 +169,13 @@ impl EngineWorkspaceView {
 
     /// Does what an entry of the menu "Arrange" says. `false` for any other.
     pub(super) fn arrange_action(&mut self, id: &str) -> bool {
+        if id == "building-kit" { self.begin_kit(); return true; }
+        if id == "replace-art" { self.begin_art(); return true; }
+        if id == "restore-blocks" { self.restore_art(); return true; }
+        if id == "edit-shape" {
+            self.edit_shape();
+            return true;
+        }
         let entry = match id {
             "group" => Arrange::Group,
             "ungroup" => Arrange::Ungroup,
@@ -165,6 +189,7 @@ impl EngineWorkspaceView {
             "array" => Arrange::Array,
             "scatter" => Arrange::Scatter,
             "break" => Arrange::Break,
+            "cut-region" => Arrange::CutRegion,
             "mirror-0" => Arrange::Mirror(0),
             "mirror-1" => Arrange::Mirror(1),
             "mirror-2" => Arrange::Mirror(2),
@@ -190,7 +215,7 @@ mod tests {
         let shown = Shown::new("scene 3d\nentity Thing {\n    position: (0, 0, 0),\n}\n");
         let menu = shown.view().entity_menu(Some(0));
         let names: Vec<_> = menu.iter().map(|entry| entry.label.as_str()).collect();
-        assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Scatter\u{2026}", "Break\u{2026}", "Arrange", "Prefab"]);
+        assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Scatter\u{2026}", "Break\u{2026}", "Cut Region\u{2026}", "Arrange", "Prefab"]);
         let longest = |menu: &[ContextMenuEntry]| menu.iter().map(|entry| entry.entries.len()).max().unwrap_or(0);
         let create = &menu[6].entries;
         assert!(create.len() <= 14 && longest(create) <= 16, "{} entries, up to {} in one of them", create.len(), longest(create));
@@ -200,6 +225,15 @@ mod tests {
             assert!(arrange.iter().any(|id| id == command), "{command}");
         }
         assert!(shown.view().entity_menu(None).iter().find(|entry| entry.id == "paste").is_some_and(|entry| entry.enabled));
+    }
+
+    #[test]
+    fn the_add_component_menu_offers_regional_cuts_in_a_3d_scene() {
+        let mut shown = Shown::new("scene 3d\nentity Wall { PrototypeBlock3D block { size: (3, 2, 0.3) } }\n");
+        let menu = shown.view().options(&Popup::Components);
+        assert!(menu.iter().any(|(name, hit)| name == "Cut3D" && matches!(hit, Hit::Component(kind) if kind == "Cut3D")));
+        shown.view_mut().add_component("Cut3D");
+        assert!(shown.source().contains("Cut3D "));
     }
 
     /// What the list with the search has is in the menus as well, each only once.
@@ -232,5 +266,45 @@ mod tests {
         }
         assert!(shown.view_mut().context_action(SEARCH));
         assert!(matches!(shown.view().popup, Some(Popup::Create)));
+    }
+
+    #[test]
+    fn successive_2d_creations_are_siblings() {
+        let mut shown = Shown::new("scene 2d\n");
+        for kind in ["Camera2D", "Sprite2D", "Camera2D"] {
+            assert!(shown.view_mut().context_action(&format!("{CREATE}{kind}")));
+        }
+        let view = shown.view();
+        let document = view.document.as_ref().unwrap();
+        assert_eq!(document.entities.len(), 3);
+        assert!(document.entities.iter().all(|entity| entity.parent.is_none()), "{}", document.source);
+        assert_eq!(view.selected(), Some(2));
+    }
+
+    #[test]
+    fn every_create_entry_selects_what_it_adds() {
+        for source in ["scene 3d\nentity Existing {}\n", "scene 2d\nentity Existing {}\n"] {
+            let first = Shown::new(source);
+            let entries: Vec<_> = first.view().all_to_add().filter_map(|(label, hit)| match hit {
+                Hit::Create(None) => Some((label, "empty".to_owned())),
+                Hit::Create(Some(kind)) => Some((label, format!("{CREATE}{kind}"))),
+                _ => None,
+            }).collect();
+            for (label, id) in entries {
+                let folder = tempfile::tempdir().unwrap();
+                let root = folder.path();
+                std::fs::write(root.join("project.hor"), "project { name: \"Create Test\", namespace: CreateTest }\n").unwrap();
+                let path = root.join("Test.scene.hor");
+                std::fs::write(&path, source).unwrap();
+                let mut view = EngineWorkspaceView::new();
+                view.set_workspace_data(Some(root.to_path_buf()), Some(path));
+                view.select(Some(0));
+                view.context.set(Some(0));
+                assert!(view.context_action(&id), "{label}");
+                let selected = view.selected().unwrap_or_else(|| panic!("{label} did not select the created entity"));
+                let document = view.document.as_ref().unwrap();
+                assert_ne!(document.entities[selected].name, "Existing", "{label}: {}", document.source);
+            }
+        }
     }
 }

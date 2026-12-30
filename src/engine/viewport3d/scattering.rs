@@ -1,7 +1,7 @@
 //! The panel of a group that is scattered. It is there while the group is chosen. The first change begins a step that shows what comes
-//! of it at once, and Apply, or whatever somebody does beside the panel, ends it.
+//! of it at once, and Apply, or whatever somebody does beside the panel, ends it. Model choices and painted strokes are steps of their own.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use glam::{Vec2, Vec3};
@@ -74,14 +74,21 @@ pub(in super::super) enum Offers {
     WayTubes,
     /// The textures for the cracks of something that breaks.
     Interiors,
+    Art,
+    ShapeMaterials,
+    Kit,
 }
 
 pub(super) struct Scattering {
     /// The names that lead to the group.
     of: Vec<String>,
     recipe: Scatter3D,
+    /// The recipe last written in the document.
+    written: Scatter3D,
     /// The text before the first change that isn't a step yet.
     before: Option<String>,
+    /// Finished strokes and model choices wait here until their placement is ready.
+    steps: VecDeque<Scatter3D>,
     /// The revision of the text that the recipe was read from or written to.
     seen: u64,
     /// Something changed since the things were placed.
@@ -98,9 +105,20 @@ pub(super) struct Scattering {
     shows_left_out: bool,
     /// Metres.
     brush: f32,
-    /// Whether the brush takes away, while it draws.
-    draws: Option<bool>,
+    draws: Option<AreaStroke>,
     pub tracks: Tracks,
+}
+
+struct AreaStroke {
+    erases: bool,
+    before: Scatter3D,
+    changed: bool,
+}
+
+pub(super) struct Undone {
+    of: Vec<String>,
+    revision: u64,
+    recipes: Vec<Scatter3D>,
 }
 
 /// Whether a prefab is one for 3D scenes, by the first line of its file.
@@ -140,8 +158,10 @@ impl Scattering {
     fn new(of: Vec<String>, recipe: Scatter3D, seen: u64) -> Self {
         Self {
             of,
+            written: recipe.clone(),
             recipe,
             before: None,
+            steps: VecDeque::new(),
             seen,
             is_due: false,
             is_checked: false,
@@ -157,6 +177,28 @@ impl Scattering {
             draws: None,
             tracks: vec![],
         }
+    }
+
+    fn end_stroke(&mut self, keep: bool) -> bool {
+        let Some(stroke) = self.draws.take() else { return false };
+        self.around = None;
+        if keep && stroke.changed {
+            self.steps.push_back(self.recipe.clone());
+        } else if !keep {
+            self.recipe = stroke.before;
+            self.outline.clear();
+            self.is_checked = false;
+        }
+        true
+    }
+
+    fn take_step(&mut self) -> Option<Scatter3D> {
+        let undone = self.steps.pop_back()?;
+        self.recipe = self.steps.back().unwrap_or(&self.written).clone();
+        self.recipe.placed.clone_from(&self.written.placed);
+        self.outline.clear();
+        self.is_checked = false;
+        Some(undone)
     }
 
     /// The smallest and the largest scale.
@@ -332,7 +374,9 @@ impl Viewport3D {
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
         let scattered = || self.scattering.as_ref().map(Scattering::lines);
         let breaking = || self.breaking.as_ref().map(super::breaking::Breaking::lines);
-        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
+        self.growing.as_ref().map(super::growing::Growing::lines)
+            .or_else(|| self.copies.as_ref().map(super::repeat::Copies::lines))
+            .or_else(scattered).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -341,12 +385,18 @@ impl Viewport3D {
     }
 
     pub(super) fn keep_tracks(&mut self, tracks: Tracks) {
-        if let Some(copies) = &mut self.copies {
+        if let Some(growth) = &mut self.growing {
+            growth.tracks = tracks;
+        } else if let Some(copies) = &mut self.copies {
             copies.tracks = tracks;
         } else if let Some(scattering) = &mut self.scattering {
             scattering.tracks = tracks;
         } else if let Some(breaking) = &mut self.breaking {
             breaking.tracks = tracks;
+        } else if let Some(edit) = &mut self.shape_edit {
+            edit.tracks = tracks;
+        } else if let Some(plan) = &mut self.plan {
+            plan.tracks = tracks;
         } else if let Some(wayside) = &mut self.wayside {
             wayside.tracks = tracks;
         }
@@ -363,7 +413,11 @@ impl EngineWorkspaceView {
 
     /// Whether the brush draws the area of a group.
     fn draws_scatter(&mut self) -> bool {
-        self.viewport.tool == Tool::Rect && self.view3d.get_mut().as_ref().is_some_and(|view| view.has_area())
+        let Some(chosen) = self.chosen_scatter().filter(|_| self.viewport.tool == Tool::Rect) else { return false };
+        let Some(document) = &self.document else { return false };
+        self.view3d.get_mut().as_ref().and_then(|view| view.scattering.as_ref()).is_some_and(|open| {
+            open.recipe.shape == ScatterShape3D::Area && document.at_path(&open.of) == Some(chosen)
+        })
     }
 
     /// Makes a new group for what is chosen: along a path, around anything else, or in an area that is to be drawn.
@@ -411,6 +465,12 @@ impl EngineWorkspaceView {
 
     /// Has the panel of the group that is chosen, with the recipe as the text has it now.
     fn follow_scatter(&mut self) {
+        let finishes = self.document.as_ref().zip(self.view3d.get_mut().as_ref()).is_some_and(|(document, view)| {
+            view.scattering.as_ref().is_some_and(|open| !open.steps.is_empty() && open.seen == document.revision())
+        });
+        if finishes {
+            return;
+        }
         let chosen = self.chosen_scatter().filter(|_| !self.running);
         let (Some(document), Some(index)) = (&self.document, chosen) else {
             self.end_scatter(true);
@@ -446,20 +506,39 @@ impl EngineWorkspaceView {
     pub(super) fn tend_scatter(&mut self) -> bool {
         self.follow_scatter();
         let is_loading = self.is_loading_3d();
+        let chosen = self.chosen_scatter();
+        let (writes, keeps_choice) = self.document.as_ref().zip(self.view3d.get_mut().as_ref())
+            .and_then(|(document, view)| view.scattering.as_ref().map(|open| (document, open)))
+            .map_or((false, false), |(document, open)| {
+                let step = !open.steps.is_empty();
+                (step || open.is_due, step && document.at_path(&open.of) != chosen)
+            });
+        let other = keeps_choice.then(|| self.chosen_paths());
+        if writes {
+            self.remember_choice();
+        }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let Some(mut open) = view.scattering.take() else {
             let mut models = view.library.models.borrow_mut();
             models.let_go(view.library.scattered.get());
             return false;
         };
+        let revision = document.revision();
         let mut placed = None;
-        let has_to = open.is_due && open.draws.is_none();
+        let step = open.steps.front().cloned().filter(|_| open.draws.is_none());
+        let latest = step.map(|mut recipe| {
+            recipe.placed.clone_from(&open.recipe.placed);
+            std::mem::replace(&mut open.recipe, recipe)
+        });
+        let is_step = latest.is_some();
+        let has_to = (is_step || open.is_due) && open.draws.is_none();
         if has_to || (!open.is_checked && !is_loading) {
             match Self::strew_now(document, view, &mut open) {
                 Ok(true) => {
                     (open.waits, open.fault) = (false, None);
                     placed = has_to.then(|| Self::write_strewn(document, &mut open));
-                    (open.is_due, open.is_checked) = (false, true);
+                    open.is_due &= is_step;
+                    open.is_checked = true;
                     if has_to {
                         open.is_old = false;
                     }
@@ -469,15 +548,38 @@ impl EngineWorkspaceView {
                     (open.fault, open.strewn, open.waits) = (Some(fault), None, false);
                     // The change stays in the text, so that the next one goes on with it.
                     placed = has_to.then(|| Self::write_strewn(document, &mut open));
-                    (open.is_due, open.is_checked) = (false, true);
+                    open.is_due &= is_step;
+                    open.is_checked = true;
                 }
             }
         }
-        let goes_on = open.waits || open.is_due;
+        if let Some(mut latest) = latest {
+            if let Some(result) = &placed {
+                open.steps.pop_front();
+                if let Some(before) = open.before.take() {
+                    if result.is_ok() {
+                        document.finish_edit(before);
+                    } else {
+                        document.cancel_edit(before);
+                        open.seen = 0;
+                    }
+                }
+                latest.placed.clone_from(&open.recipe.placed);
+                if let Some(undone) = view.undone_scatter.as_mut().filter(|undone| undone.of == open.of && undone.revision == revision) {
+                    undone.revision = document.revision();
+                }
+            }
+            open.recipe = latest;
+        }
+        let goes_on = open.waits || open.is_due || !open.steps.is_empty();
         let of = open.of.clone();
         view.scattering = Some(open);
         if let Some(result) = placed {
             let group = document.at_path(&of);
+            if result.is_ok() && let Some(other) = other {
+                self.has_other_text(&other);
+                return goes_on;
+            }
             self.result(result);
             self.choose(group.into_iter().collect());
         }
@@ -542,13 +644,94 @@ impl EngineWorkspaceView {
         let (placed, heights) = open.strewn.as_ref().map_or((&[][..], &[][..]), |strewn| (&strewn.answer.placed, &strewn.heights));
         let result = document.put_strewn(group, &mut open.recipe, placed, heights);
         open.seen = document.revision();
+        if result.is_ok() {
+            open.written.clone_from(&open.recipe);
+        }
         result
+    }
+
+    /// Finishes a panel edit separately from the next stroke or model choice.
+    fn seal_scatter_panel(&mut self) {
+        if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut())
+            && std::mem::take(&mut open.is_due)
+        {
+            open.steps.push_back(open.recipe.clone());
+            return;
+        }
+        self.end_scatter(true);
+    }
+
+    /// Pending placements have their own Undo and Redo until they become authored steps.
+    pub(in super::super) fn steps_with_scatter(&self, document: &Document) -> [bool; 2] {
+        let [undo, redo] = document.steps();
+        let view = self.view3d.borrow();
+        let Some(view) = view.as_ref() else { return [undo, redo] };
+        let Some(open) = view.scattering.as_ref().filter(|open| open.seen == document.revision()) else { return [undo, redo] };
+        let busy = open.draws.is_some() || open.is_due || open.before.is_some();
+        let waiting = !open.steps.is_empty();
+        let can_undo = open.draws.is_none() && (waiting || open.is_due && open.before.is_none());
+        let undone = view.undone_scatter.as_ref().is_some_and(|undone| {
+            undone.revision == document.revision() && undone.of == open.of && !undone.recipes.is_empty()
+        });
+        [undo || can_undo, !busy && (undone || !waiting && redo)]
+    }
+
+    /// Moves through deferred Scatter steps before the document's history takes over.
+    pub(in super::super) fn scatter_history(&mut self, redo: bool) -> bool {
+        self.follow_scatter();
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut().as_mut()) else { return false };
+        if view.undone_scatter.as_ref().is_some_and(|undone| undone.revision != document.revision()) {
+            view.undone_scatter = None;
+        }
+        let Some(open) = view.scattering.as_mut().filter(|open| open.seen == document.revision()) else { return false };
+        if redo {
+            if open.draws.is_some() || open.is_due || open.before.is_some() {
+                return true;
+            }
+            if open.steps.is_empty() && document.steps()[1] {
+                return false;
+            }
+            if let Some(undone) = view.undone_scatter.as_mut().filter(|undone| undone.of == open.of)
+                && let Some(mut recipe) = undone.recipes.pop()
+            {
+                recipe.placed.clone_from(&open.written.placed);
+                open.recipe = recipe.clone();
+                open.steps.push_back(recipe);
+                return true;
+            }
+            return !open.steps.is_empty();
+        }
+        if open.draws.is_some() || open.is_due && open.before.is_some() && open.steps.is_empty() {
+            return false;
+        }
+        // A panel edit that still waits came after the waiting strokes and is a step of its own.
+        if std::mem::take(&mut open.is_due) {
+            open.steps.push_back(open.recipe.clone());
+        }
+        let Some(recipe) = open.take_step() else { return false };
+        let undone = view.undone_scatter.get_or_insert_with(|| Undone { of: open.of.clone(), revision: open.seen, recipes: vec![] });
+        if undone.of != open.of {
+            *undone = Undone { of: open.of.clone(), revision: open.seen, recipes: vec![] };
+        }
+        undone.recipes.push(recipe);
+        true
+    }
+
+    pub(in super::super) fn follow_scatter_history(&mut self) {
+        if let Some((document, undone)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut().and_then(|view| view.undone_scatter.as_mut())) {
+            undone.revision = document.revision();
+        }
     }
 
     /// Ends the step that is open. The group stays chosen, and its panel stays. `false` when there was none.
     pub(in super::super) fn end_scatter(&mut self, keep: bool) -> bool {
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return false };
-        open.draws = None;
+        if open.end_stroke(keep) && !keep {
+            return true;
+        }
+        if !keep && open.take_step().is_some() {
+            return true;
+        }
         let Some(before) = open.before.take() else { return false };
         let Some(document) = self.document.as_mut().filter(|document| document.revision() == open.seen) else { return false };
         if keep {
@@ -609,16 +792,19 @@ impl EngineWorkspaceView {
 
     /// The recipe is another one, and the next frame places its things.
     fn strew_again(&mut self) {
-        if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) {
+        if let Some(view) = self.view3d.get_mut().as_mut() && let Some(open) = view.scattering.as_mut() {
+            view.undone_scatter = None;
             open.is_due = true;
         }
     }
 
     pub(super) fn slide_scatter(&mut self, which: u8, x: f32) {
-        let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
+        let Some(view) = self.view3d.get_mut().as_mut() else { return };
+        let Some(open) = view.scattering.as_mut() else { return };
         let Some((_, track)) = open.tracks.iter().find(|(known, _)| *known == which) else { return };
         let track = *track;
         if open.slide(which, horizon_ui::look::parts::share_at(track, x)) {
+            view.undone_scatter = None;
             open.is_due = true;
         }
     }
@@ -629,6 +815,7 @@ impl EngineWorkspaceView {
             (self.popup, self.edit) = (None, None);
             return;
         }
+        self.start_building_catalogue(offers);
         let all = self.to_offer(offers);
         self.popup = Some(Popup::Scatter(offers, all.into()));
         self.begin_edit(Edit::File, String::new());
@@ -647,17 +834,23 @@ impl EngineWorkspaceView {
             Offers::WayModels => wayside::MODEL_LIST,
             Offers::WayTubes => wayside::TUBE_LIST,
             Offers::Interiors => super::breaking::INTERIOR,
+            Offers::Art => super::art::ASSET,
+            Offers::ShapeMaterials => super::shape_edit::MATERIAL,
+            Offers::Kit => super::kit::PALETTE,
         })))
     }
 
     /// The models and prefabs of the project, or what a group can go along or around.
-    fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
+    pub(super) fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
         if matches!(offers, Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes) {
             return self.offers_of_way(offers);
         }
         if offers == Offers::Interiors {
             return self.offers_of_break();
         }
+        if offers == Offers::Art { return self.art_offers(); }
+        if offers == Offers::ShapeMaterials { return self.shape_material_offers(); }
+        if offers == Offers::Kit { return self.kit_offers(); }
         let view = self.view3d.borrow();
         let Some(open) = view.as_ref().and_then(|view| view.scattering.as_ref()) else { return vec![] };
         let entry = |name: String| (name.clone(), name);
@@ -667,7 +860,7 @@ impl EngineWorkspaceView {
                 self.models_and_prefabs().into_iter().filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
-            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors => vec![],
+            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => vec![],
             Offers::Targets => {
                 let Some(document) = &self.document else { return vec![] };
                 let is_along = open.recipe.shape == ScatterShape3D::Along;
@@ -704,6 +897,15 @@ impl EngineWorkspaceView {
         if offers == Offers::Interiors {
             return self.take_offer_of_break(name);
         }
+        if offers == Offers::Things {
+            self.seal_scatter_panel();
+            if let Some(view) = self.view3d.get_mut().as_mut() {
+                view.undone_scatter = None;
+            }
+        }
+        if offers == Offers::Art { return self.take_art(name); }
+        if offers == Offers::ShapeMaterials { return self.take_shape_material(name); }
+        if offers == Offers::Kit { return self.take_kit(name); }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
         match offers {
             Offers::Things => {
@@ -717,6 +919,8 @@ impl EngineWorkspaceView {
                     recipe.weights = all.into_iter().chain(own).collect();
                 }
                 recipe.models.extend(new);
+                open.steps.push_back(recipe.clone());
+                return;
             }
             Offers::Colliders => {
                 let chosen = COLLISIONS.iter().find(|(_, known, _)| *known == name);
@@ -726,7 +930,7 @@ impl EngineWorkspaceView {
                 open.recipe.target = name.to_owned();
                 open.around = None;
             }
-            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors => return,
+            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => return,
         }
         self.strew_again();
     }
@@ -736,8 +940,9 @@ impl EngineWorkspaceView {
         if !self.draws_scatter() {
             return false;
         }
+        self.seal_scatter_panel();
         if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) {
-            open.draws = Some(erases);
+            open.draws = Some(AreaStroke { erases, before: open.recipe.clone(), changed: false });
         }
         self.draw_area(point, area);
         true
@@ -748,13 +953,16 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
         let Some(at) = view.brush_place(document, point, area) else { return };
         let Some(open) = &mut view.scattering else { return };
-        let (Some(erases), Some(group)) = (open.draws, document.at_path(&open.of)) else { return };
+        let (Some(erases), Some(group)) = (open.draws.as_ref().map(|stroke| stroke.erases), document.at_path(&open.of)) else { return };
         let from = Vec3::from(document.world3(group).translation);
         let place = ((Vec2::new(at.x - from.x, at.z - from.z)) * 100.0).round() / 100.0;
         if !open.draw(place, erases) {
             return;
         }
-        open.is_due = true;
+        view.undone_scatter = None;
+        if let Some(stroke) = &mut open.draws {
+            stroke.changed = true;
+        }
         let shape = view.shape(document, from, &view.scattering.as_ref().map(|open| open.recipe.clone()).unwrap_or_default());
         let own = view.families(&[group]);
         let Ok(shape) = shape else { return };
@@ -766,16 +974,13 @@ impl EngineWorkspaceView {
         }
     }
 
-    pub(super) fn end_area(&mut self) -> bool {
-        let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return false };
-        // What somebody has changed among the things counts again.
-        open.around = None;
-        open.draws.take().is_some()
+    pub(super) fn end_area(&mut self, keep: bool) -> bool {
+        self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()).is_some_and(|open| open.end_stroke(keep))
     }
 
     /// What is done beside the panel comes after the step that is open, so that ends. `true` for a key that is for the panel alone.
     pub(in super::super) fn scatter_before(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let pends = |view: &Viewport3D| view.scattering.as_ref().is_some_and(|open| open.before.is_some());
+        let pends = |view: &Viewport3D| view.scattering.as_ref().is_some_and(|open| open.before.is_some() || open.draws.is_some() || !open.steps.is_empty());
         if !self.view3d.get_mut().as_ref().is_some_and(|view| pends(view)) {
             return false;
         }
@@ -793,9 +998,9 @@ impl EngineWorkspaceView {
             InputEvent::Key { key, down: true, .. } if self.popup.is_none() && self.edit.is_none() => {
                 let primary = event.modifiers.primary();
                 match key {
-                    Key::Escape => self.end_scatter(false),
+                    Key::Escape => self.scatter_history(false) || self.end_scatter(false),
                     Key::Enter | Key::KeypadEnter => self.end_scatter(true),
-                    Key::Z if primary => self.end_scatter(false),
+                    Key::Z if primary => return false,
                     Key::Delete | Key::F2 => {
                         self.end_scatter(true);
                         return false;
@@ -848,7 +1053,7 @@ impl Viewport3D {
             places = land.below(&self.scene.world, places.into_iter());
         }
         places.iter_mut().for_each(|place| place.y += 0.05);
-        let ink = if open.draws == Some(true) { theme.danger } else { theme.accent };
+        let ink = if open.draws.as_ref().is_some_and(|stroke| stroke.erases) { theme.danger } else { theme.accent };
         Some(Drawn::new(Form::Line { places, is_closed: true }).lined(2.0, ink))
     }
 }
@@ -900,12 +1105,13 @@ mod tests {
     }
 
     #[test]
-    fn stones_go_along_a_way_and_are_one_step() {
+    fn stones_go_along_a_way_and_the_seed_is_its_own_step() {
         let (_folder, mut shown) = bank(Some(1));
         let empty = shown.source();
         assert!(empty.contains("Way Scatter"), "{empty}");
         assert!(matches!(shown.view().popup, Some(Popup::Scatter(Offers::Things, _))));
         take(&mut shown);
+        let modeled = shown.source();
         let there = stones(&shown);
         assert!(there.len() > 10, "{:?}\n{}", open(&shown, |open| open.fault.clone()), shown.source());
         for at in &there {
@@ -917,7 +1123,9 @@ mod tests {
         assert!(open(&shown, |open| open.before.is_none() && !open.is_old));
         let document = shown.view_mut().document.as_mut().unwrap();
         document.undo();
-        assert_eq!(document.source, empty, "one step for all of it");
+        assert_eq!(document.source, modeled, "the seed is one step");
+        document.undo();
+        assert_eq!(document.source, empty, "the model is another step");
     }
 
     #[test]
@@ -982,7 +1190,7 @@ mod tests {
         take(&mut shown);
         let area = shown.view().view_area.get();
         shown.view_mut().begin_area(area.center(), area, false);
-        shown.view_mut().end_area();
+        shown.view_mut().end_area(true);
         shown.frame();
         shown.frame();
         let there = stones(&shown);
@@ -994,13 +1202,14 @@ mod tests {
     #[test]
     fn escape_takes_it_back_and_what_somebody_moved_stays() {
         let (_folder, mut shown) = bank(Some(1));
-        let empty = shown.source();
         take(&mut shown);
+        let modeled = shown.source();
+        press(&mut shown, Part::Press(SEED));
+        assert_ne!(shown.source(), modeled);
         shown.send(InputEvent::key(Key::Escape, true));
-        assert_eq!(shown.source(), empty);
+        assert_eq!(shown.source(), modeled);
 
         shown.frame();
-        take(&mut shown);
         shown.view_mut().end_scatter(true);
         let first = {
             let document = shown.view_mut().document.as_mut().unwrap();
@@ -1028,7 +1237,7 @@ mod tests {
         let area = shown.view().view_area.get();
         let mut paint = |by: Vec2| {
             shown.view_mut().begin_area(area.center() + by, area, false);
-            shown.view_mut().end_area();
+            shown.view_mut().end_area(true);
             shown.frame();
             shown.frame();
             (open(&shown, |open| open.recipe.count), stones(&shown).len())
@@ -1036,6 +1245,144 @@ mod tests {
         let few = paint(Vec2::ZERO);
         let more = paint(Vec2::new(200.0, 40.0));
         assert!(few.1 > 0 && more.0 > few.0 && more.1 > few.1, "{few:?} {more:?}");
+    }
+
+    #[test]
+    fn model_paint_and_erase_each_undo_and_redo_while_the_panel_is_open() {
+        let (_folder, mut shown) = bank(None);
+        let empty = shown.source();
+        take(&mut shown);
+        let model = shown.source();
+        assert_ne!(empty, model);
+        assert!(stones(&shown).is_empty());
+        let area = shown.view().view_area.get();
+        let center = area.center();
+        let away = center + Vec2::new(200.0, 40.0);
+        let stroke = |shown: &mut Shown, from, to, erase| {
+            assert!(shown.view_mut().begin_area(from, area, erase));
+            shown.view_mut().draw_area(to, area);
+            assert!(shown.view_mut().end_area(true));
+            shown.frame();
+            shown.frame();
+            shown.source()
+        };
+        let first = stroke(&mut shown, center, center + Vec2::new(20.0, 0.0), false);
+        let first_count = stones(&shown).len();
+        assert!(first_count > 0);
+        let second = stroke(&mut shown, away, away + Vec2::new(20.0, 0.0), false);
+        let second_count = stones(&shown).len();
+        assert!(second_count > first_count);
+        let erased = stroke(&mut shown, center, center + Vec2::new(20.0, 0.0), true);
+        assert!(stones(&shown).len() < second_count);
+        for expected in [&second, &first, &model, &empty] {
+            shown.view_mut().history(false);
+            shown.frame();
+            assert_eq!(shown.source(), *expected);
+            assert!(open(&shown, |open| open.draws.is_none()), "the erase brush is released");
+        }
+        for expected in [&model, &first, &second, &erased] {
+            shown.view_mut().history(true);
+            shown.frame();
+            assert_eq!(shown.source(), *expected);
+        }
+    }
+
+    fn prepare_waiting_stroke(shown: &mut Shown, by: Vec2) {
+        let area = shown.view().view_area.get();
+        assert!(shown.view_mut().begin_area(area.center() + by, area, false));
+        assert!(shown.view_mut().end_area(true));
+    }
+
+    #[test]
+    fn a_waiting_stroke_can_be_undone_and_redone() {
+        for count in [1, 2] {
+            let (_folder, mut shown) = bank(None);
+            take(&mut shown);
+            let model = shown.source();
+            prepare_waiting_stroke(&mut shown, Vec2::ZERO);
+            let first = open(&shown, |open| open.recipe.area.clone());
+            if count == 2 {
+                prepare_waiting_stroke(&mut shown, Vec2::new(200.0, 40.0));
+            }
+            let all = open(&shown, |open| open.recipe.area.clone());
+            assert_eq!(open(&shown, |open| open.steps.len()), count);
+            assert_eq!(shown.source(), model, "placement has not run yet");
+            assert!(shown.view().steps().unwrap()[0]);
+            assert!(!shown.view().steps().unwrap()[1]);
+
+            shown.view_mut().history(true);
+            assert_eq!(open(&shown, |open| open.steps.len()), count, "Redo alone leaves waiting strokes in place");
+            shown.view_mut().history(false);
+            assert_eq!(open(&shown, |open| open.steps.len()), count - 1);
+            assert!(shown.view().steps().unwrap()[1], "Redo is enabled in the menu while the stroke waits");
+            if count == 1 {
+                shown.frame();
+                assert_eq!(shown.source(), model);
+            }
+            shown.view_mut().history(true);
+            assert!(!shown.view().steps().unwrap()[1]);
+            assert_eq!(open(&shown, |open| open.recipe.area.clone()), all);
+            assert_eq!(open(&shown, |open| open.steps.len()), count);
+
+            shown.frame();
+            shown.frame();
+            assert!(!stones(&shown).is_empty());
+            shown.view_mut().history(false);
+            shown.frame();
+            if count == 2 {
+                assert_eq!(open(&shown, |open| open.recipe.area.clone()), first);
+                shown.view_mut().history(false);
+                shown.frame();
+            }
+            assert_eq!(shown.source(), model);
+        }
+    }
+
+    #[test]
+    fn a_waiting_count_change_keeps_its_own_step_before_painting() {
+        let (_folder, mut shown) = bank(None);
+        take(&mut shown);
+        let model = shown.source();
+        let count = {
+            let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+            let open = view.scattering.as_mut().unwrap();
+            assert!(open.slide(AMOUNT, 0.15));
+            open.recipe.count
+        };
+        shown.view_mut().strew_again();
+        prepare_waiting_stroke(&mut shown, Vec2::ZERO);
+        assert_eq!(open(&shown, |open| open.steps.len()), 2, "the count and the stroke wait separately");
+        shown.frame();
+        shown.frame();
+        assert!(open(&shown, |open| open.before.is_none() && open.steps.is_empty()));
+
+        shown.view_mut().history(false);
+        shown.frame();
+        assert!(open(&shown, |open| open.recipe.area.is_empty() && open.recipe.count == count));
+        shown.view_mut().history(false);
+        shown.frame();
+        assert_eq!(shown.source(), model);
+    }
+
+    #[test]
+    fn a_waiting_count_change_after_a_stroke_is_undone_alone() {
+        let (_folder, mut shown) = bank(None);
+        take(&mut shown);
+        prepare_waiting_stroke(&mut shown, Vec2::ZERO);
+        let now = |shown: &Shown| open(shown, |open| (open.recipe.area.clone(), open.recipe.count, open.steps.len(), open.is_due));
+        let stroke = now(&shown);
+        let count = {
+            let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+            let open = view.scattering.as_mut().unwrap();
+            assert!(open.slide(AMOUNT, 0.15));
+            open.recipe.count
+        };
+        shown.view_mut().strew_again();
+
+        shown.view_mut().history(false);
+        assert_eq!(now(&shown), stroke, "only the count is taken back");
+        shown.view_mut().history(true);
+        assert_eq!(now(&shown), (stroke.0, count, 2, false));
     }
 
     #[test]

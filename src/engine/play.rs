@@ -1090,7 +1090,7 @@ entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
         session.tick(&document);
         let mut view = DocumentWorld3D::new(Path::new("."));
         view.read(&document);
-        view.follow(&session.poses.solid, None);
+        view.follow(&session.poses.solid, &[]);
         let shown = view.world.world_matrix(view.id_of(lift).unwrap()).unwrap();
         assert_eq!(shown.translation.to_array(), [4.0, 7.0, 2.0]);
 
@@ -1099,7 +1099,7 @@ entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
             let then = Transform3D { position: Vec3::new(x, 0.0, 2.0), ..Transform3D::default() };
             session.world().set_spatial(lift_id, Spatial::D3(then));
             session.tick(&document);
-            view.follow(&session.poses.solid, None);
+            view.follow(&session.poses.solid, &[]);
             assert_eq!(view.world.world_matrix(view.id_of(lift).unwrap()).unwrap().translation.x, shown);
         }
         assert!(session.poses.solid.is_empty());
@@ -1186,13 +1186,13 @@ entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
             ["Lift", "Lamp"].map(|name| view.world.hierarchy_enabled(view.world.find(name).unwrap()))
         };
         assert_eq!(seen(&view), [true, true]);
-        view.follow(&session.poses.solid, None);
+        view.follow(&session.poses.solid, &[]);
         assert_eq!(seen(&view), [false, false]);
         session.world().set_entity_enabled(lift, true);
         session.tick(&before);
-        view.follow(&session.poses.solid, None);
+        view.follow(&session.poses.solid, &[]);
         assert_eq!(seen(&view), [true, false]);
-        view.follow(&BTreeMap::new(), None);
+        view.follow(&BTreeMap::new(), &[]);
         assert_eq!(seen(&view), [true, true]);
     }
 }

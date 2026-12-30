@@ -11,15 +11,17 @@ use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::super::document::{COMPONENTS, Place3, SEVERAL, Swapped, With, Write, block_text, entries_of, instance_name, quoted};
+use super::super::document::{COMPONENTS, Place3, SEVERAL, Write, block_text, entries_of, instance_name, quoted};
+use super::super::cutting::{self, CUT};
 use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
 use super::values::{Takes, blocks, flat};
-use super::{Category, Scene, last_word, near, stays_inside};
+use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
+mod building;
 mod scatter;
 
 const BLOCK: &str = "PrototypeBlock3D";
@@ -45,7 +47,11 @@ pub(crate) enum Do {
     Scatter,
     Break,
     Drop,
+    FloorPlan,
+    Block,
     Replace,
+    Kit,
+    CutRegion,
 }
 
 /// One change, as a call has it.
@@ -87,6 +93,7 @@ pub(crate) struct Step {
     /// What happens to a copy of something that breaks, and which files are written of it.
     pub simulate: Option<breaking::Simulate>,
     pub bake: Option<breaking::Bakes>,
+    pub fit: Option<super::super::document::Fit>,
 }
 
 /// What something is to stand on.
@@ -138,6 +145,8 @@ pub(crate) struct Edited {
     pub scattered: Vec<String>,
     /// What is to break, by its path, which takes the models as well.
     pub broken: Vec<(String, super::super::breaking::Order)>,
+    /// Entities whose authored regions need to be baked.
+    pub cut: Vec<String>,
     /// One group per step, so that the things in each group fall together.
     pub dropped: Vec<Vec<String>>,
 }
@@ -174,11 +183,15 @@ impl Scene {
     pub(crate) fn change(&mut self, steps: &[Step]) -> Result<Edited, String> {
         let (before, mut edited) = (self.document.clone(), Edited::default());
         for (number, step) in steps.iter().enumerate() {
-            let result = if step.what == Do::Break { self.break_all(step, &mut edited) } else { self.step(step) };
+            let result = match step.what {
+                Do::Break => self.break_all(step, &mut edited),
+                Do::CutRegion => self.cut_region(step, &mut edited),
+                _ => self.step(step),
+            };
             match result {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::Replace) {
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter | Do::FloorPlan | Do::Replace) {
                         edited.placed.extend(stands.iter().cloned());
                     }
                     if step.what == Do::Drop {
@@ -192,11 +205,40 @@ impl Scene {
                 }
                 Err(why) => {
                     self.document = before;
+                    self.shapes.clear();
                     return Err(format!("Step {} of {} failed, so nothing was changed. {}", number + 1, steps.len(), sentence(&why)));
                 }
             }
         }
+        let shapes = std::mem::take(&mut self.shapes);
+        for (reference, (file, _)) in shapes {
+            if self.document.source.contains(&quoted(&reference)) && let Err(error) = file.write() {
+                self.document = before;
+                return Err(format!("The edited shape could not be saved. {error}"));
+            }
+        }
         Ok(edited)
+    }
+
+    fn cut_region(&mut self, step: &Step, edited: &mut Edited) -> Result<(String, Vec<String>), String> {
+        if !self.is_3d() {
+            return Err("Cut regions need a 3D scene.".to_owned());
+        }
+        let index = self.at(step.entity.as_deref().ok_or("Give the entity to cut.")?)?;
+        let path = self.path_of(index);
+        let fields = self.fields_of(CUT, &step.fields)?;
+        if fields.iter().any(|(field, _)| matches!(field.as_str(), "model" | "baked" | "enabled")) {
+            return Err("The cut tool sets model and baked and applies an enabled region.".to_owned());
+        }
+        if !fields.iter().any(|(field, _)| field == "center" || field == "points") {
+            return Err("Give the region's center or stroke points in model space.".to_owned());
+        }
+        let fields: Vec<_> = fields.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        cutting::add(&mut self.document, index, &fields)?;
+        if !edited.cut.contains(&path) {
+            edited.cut.push(path.clone());
+        }
+        Ok((format!("Cut a region of {path}."), vec![]))
     }
 
     /// Moves entities up or down, each by some metres.
@@ -359,43 +401,35 @@ impl Scene {
                 // Named twice, it is put on the ground first.
                 (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
+            Do::FloorPlan => {
+                let path = self.house(step)?;
+                (format!("built {path} from a floor plan"), vec![path])
+            }
+            Do::Block => {
+                let id = one(self)?;
+                (self.polygon(id, step)?, vec![])
+            }
+            Do::Replace => {
+                let targets = all(self)?;
+                let (paths, lost) = self.replace(&targets, step)?;
+                let mut done = format!("replaced {}", paths.join(", "));
+                if !lost.is_empty() {
+                    done.push_str(&format!(". Could not keep {}", lost.join(", ")));
+                }
+                (done, paths)
+            }
+            Do::Kit => {
+                let count = self.kit(step)?;
+                (format!("placed {count} kit pieces"), vec![])
+            }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
+            Do::CutRegion => return Err("A cut is a step of its own.".to_owned()),
             Do::Drop => {
                 if !self.is_3d() {
                     return Err("Only things in 3D scenes can be dropped.".to_owned());
                 }
                 let paths: Vec<_> = all(self)?.into_iter().map(|id| self.path_of(id)).collect();
                 (format!("drop: {}", paths.join(", ")), paths)
-            }
-            Do::Replace => {
-                let targets = all(self)?;
-                let Swapped { entities, lost } = match (step.prefab.as_deref(), step.fields.get("model")) {
-                    (Some(prefab), None) => {
-                        let file = self.prefab(prefab)?;
-                        self.document.swap_all(&targets, With::Prefab(&file))?
-                    }
-                    (None, Some(Value::String(model))) => {
-                        let name = model.trim().replace('\\', "/");
-                        if !stays_inside(&name) {
-                            return Err("Give a model of this project.".into());
-                        }
-                        let file = self.thing(&name)?;
-                        let path = Path::new(file.split_once('#').map_or(file.as_str(), |(model, _)| model));
-                        if Category::path(path) != Some(Category::Models)
-                            || !horizon_agent::place::real(&self.root.join(path)).is_some_and(|path| path.starts_with(&self.root))
-                        {
-                            return Err("Give a model of this project.".into());
-                        }
-                        self.document.swap_all(&targets, With::Model(&file))?
-                    }
-                    _ => return Err("Give either prefab or a model name in fields.model.".into()),
-                };
-                let paths: Vec<_> = entities.into_iter().map(|id| self.path_of(id)).collect();
-                let mut done = format!("replaced {}", paths.join(", "));
-                if !lost.is_empty() {
-                    done.push_str(&format!("; could not keep {}", lost.join(", ")));
-                }
-                (done, paths)
             }
             Do::Environment => {
                 self.environment(step)?;
@@ -1085,6 +1119,17 @@ mod tests {
         }
         let why = refused(json!([attach, { "do": "set", "entity": "Ground", "component": "Hair3D", "fields": { "fringe": { "colour": 1 } } }]));
         assert!(why.contains("no field"), "{why}");
+    }
+
+    #[test]
+    fn a_cut_command_stages_model_space_points_and_rejects_a_managed_path() {
+        let step = json!({ "do": "cut_region", "entity": "Ground", "fields": { "shape": "stroke", "points": [[0, 0, 0], [1, 2, 3]], "size": [0.2, 0.2, 0.2] } });
+        let (edited, scene, folder) = after(YARD, json!([step.clone()]));
+        assert_eq!(edited.cut, ["Ground"]);
+        assert!(scene.text().contains("points: [(0, 0, 0), (1, 2, 3)]"));
+        assert!(!folder.path().join("ruins").exists());
+        let why = refused(json!([step, { "do": "cut_region", "entity": "Ground", "fields": { "center": [0, 0, 1], "baked": "models/ground.glb" } }]));
+        assert!(why.contains("cut tool sets model and baked"), "{why}");
     }
 
     #[test]

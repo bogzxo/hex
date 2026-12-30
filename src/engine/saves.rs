@@ -18,8 +18,10 @@ use super::asked::Lent;
 use super::assets_dock::Category;
 use super::document::{self, Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
+use super::growth_paint::{GrowthPaint, paint_file};
 use super::lands::{self, Land};
 use super::masks::Mask;
+use super::scene_change::ShapeSave;
 use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay, write_atomic};
 
 /// The text of a document on its way to its file.
@@ -96,9 +98,12 @@ pub(super) struct Saves {
     trouble: HashMap<PathBuf, Vec<String>>,
     /// Whether it was said that a preview has to be kept or stopped before a save.
     waits_for_preview: bool,
+    pub(super) shape_save: Option<ShapeSave>,
+    pub(super) shape_failure: Option<(PathBuf, String)>,
     /// The pictures of grounds and the heights of terrains, which have threads of their own.
     masks: Files<Mask>,
     lands: Files<Land>,
+    growth: Files<GrowthPaint>,
     /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
     written: HashMap<PathBuf, String>,
     /// The text that an agent has just given a file, and the request it did that for.
@@ -160,13 +165,14 @@ impl Saves {
     }
 
     fn is_busy(&self) -> bool {
-        !self.waiting.is_empty() || !self.looking_at_landscape.is_empty() || self.masks.is_writing() || self.lands.is_writing()
+        !self.waiting.is_empty() || !self.looking_at_landscape.is_empty() || self.masks.is_writing() || self.lands.is_writing() || self.growth.is_writing()
     }
 
     /// Hands over what was painted and sculpted in `document`.
     fn save_strokes(&mut self, document: &Document) -> Vec<Edits> {
         document.unsaved_masks().for_each(|(_, mask)| self.masks.save(mask));
         document.unsaved_lands().for_each(|(_, land)| self.lands.save(land));
+        document.unsaved_growth().for_each(|(_, paint)| self.growth.save(paint));
         document.unsaved_landscapes().map(|(_, landscape)| landscape.clone()).collect()
     }
 
@@ -281,6 +287,13 @@ impl EngineWorkspaceView {
     /// errors are returned, not said.
     pub(super) fn collect_saves(&mut self, until: Option<Instant>) -> (bool, Vec<String>) {
         let (mut any, mut errors) = (false, Vec::new());
+        if let Some(result) = self.collect_shape_save(until) {
+            any = true;
+            if let Err(error) = result {
+                self.saves.news.push(SaveNews::Failed(error.clone()));
+                errors.push(error);
+            }
+        }
         for result in self.editors.finished_saves(until) {
             any = true;
             match result {
@@ -361,6 +374,19 @@ impl EngineWorkspaceView {
                 document.lands.now_on_disk(&written);
             }
         }
+        for written in self.saves.growth.ended(until.is_none()) {
+            any = true;
+            if let Err(error) = &written.result {
+                self.saves.news.push(SaveNews::Failed(error.clone()));
+                errors.push(error.clone());
+                continue;
+            }
+            let current = self.document.iter_mut().chain(&mut self.play_document);
+            for document in current.chain(self.open_documents.values_mut()) {
+                document.growth.now_on_disk(&written);
+            }
+            self.growth_files_changed(std::slice::from_ref(&written.file));
+        }
         (any, errors)
     }
 
@@ -399,8 +425,24 @@ impl EngineWorkspaceView {
         if self.previews_only() {
             return false;
         }
+        if wait && let Some(path) = self.shape_saving_path() {
+            self.saves.shape_save.as_mut().unwrap().save_scene = true;
+            if let Err(error) = self.before_scene_save(&path, true) {
+                return self.end_save(Err(error), true);
+            }
+        }
         if let Some(saved) = self.editors.save() {
             return self.end_editors(saved, wait);
+        }
+        if let Some(path) = self.document.as_ref().map(|doc| doc.path.clone())
+            && let Err(error) = self.before_scene_save(&path, wait)
+        {
+            return self.end_save(Err(error), wait);
+        }
+        if !wait && self.saves.shape_save.as_ref().is_some_and(|save| {
+            save.save_scene && self.document.as_ref().is_some_and(|doc| doc.path == save.path)
+        }) {
+            return true;
         }
         let handed_over = self.document.as_ref().map_or(Ok(()), |document| {
             // Who saves a scene without changes wants its file. With changes it is asked first.
@@ -458,6 +500,9 @@ impl EngineWorkspaceView {
 
     /// Saves one of the open files, whichever is shown. Whether its file has all of it now.
     pub(super) fn save_open_file(&mut self, path: &Path) -> bool {
+        if let Err(error) = self.before_scene_save(path, true) {
+            return self.end_save(Err(error), true);
+        }
         if let Some(saved) = self.editors.save_one(path) {
             self.end_editors(saved, true);
         } else {
@@ -498,7 +543,7 @@ impl EngineWorkspaceView {
         if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine(path)) {
             return self.end_editors(kept, false);
         }
-        self.finish_saves();
+        let _ = self.finish_saves();
         let (saves, document) = self.kept(path);
         let Some(document) = document else { return false };
         let handed_over = match std::fs::read_to_string(path) {
@@ -544,7 +589,7 @@ impl EngineWorkspaceView {
             let result = self.write_editor_as(path, target);
             return self.end_editors(result, false);
         }
-        self.finish_saves();
+        let _ = self.finish_saves();
         let named = with_ending(target, path);
         if super::same_file(&named, path) {
             return self.keep_mine(path);
@@ -610,6 +655,11 @@ impl EngineWorkspaceView {
             written.result.as_ref().map_err(String::clone)?;
             document.lands.now_on_disk(&written);
         }
+        for written in self.saves.growth.ended(true) {
+            written.result.as_ref().map_err(String::clone)?;
+            document.growth.now_on_disk(&written);
+            self.growth_files_changed(std::slice::from_ref(&written.file));
+        }
         while let Some((_, answer)) = self.saves.waiting.next(None) {
             answer.map_err(|error| why_not_saved(&target, &error))?;
         }
@@ -642,7 +692,9 @@ impl EngineWorkspaceView {
 
     /// Whether the document at `path` has changes that aren't in its file.
     pub(crate) fn is_unsaved(&self, path: &Path) -> bool {
-        self.unsaved_open_documents().any(|document| document.path == path) || self.editors.is_unsaved(path)
+        self.unsaved_open_documents().any(|document| document.path == path)
+            || self.editors.is_unsaved(path)
+            || self.shape_saving_path().as_deref() == Some(path)
     }
 
     /// Whether one of the editors that aren't a scene has changes that would go into this file.
@@ -653,16 +705,27 @@ impl EngineWorkspaceView {
     /// Hands every unsaved document to the disk. How many are saved and still writing, if no write failed right away.
     pub(crate) fn save_all_aside(&mut self) -> Option<(usize, usize)> {
         let mut files: HashSet<_> = self.editors.changed_files().chain(self.editors.saving_files()).collect();
+        let pending = self.shape_saving_path();
+        if let Some(path) = &pending {
+            self.saves.shape_save.as_mut().unwrap().save_scene = true;
+            self.saves.news.push(SaveNews::Waits(path.clone()));
+            files.insert(path.clone());
+        }
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
         let mut result = self.editors.save_all();
-        for document in shown.iter().chain(self.open_documents.values()).filter(|document| document.dirty()) {
+        for document in shown.iter().chain(self.open_documents.values())
+            .filter(|document| document.dirty() && pending.as_ref() != Some(&document.path))
+        {
             files.insert(document.path.clone());
             result = result.and(self.saves.hand_over(document, true));
         }
         if !files.is_empty() && !self.end_editors(result, false) {
             return None;
         }
-        let writing = files.iter().filter(|path| self.saves.is_writing(path) || self.saves.editor_waiting.contains(*path)).count();
+        let pending = self.shape_saving_path();
+        let writing = files.iter()
+            .filter(|path| self.saves.is_writing(path) || self.saves.editor_waiting.contains(*path) || pending.as_ref() == Some(*path))
+            .count();
         Some((files.len() - writing, writing))
     }
 
@@ -709,7 +772,7 @@ impl EngineWorkspaceView {
     /// Writes the texts of several files that belong to one step, or none of them. With `forth` each gets what it has
     /// after the step, else what it had before. A file that has something else by now, or unsaved changes here, stops it.
     pub(super) fn write_files(&mut self, changes: &[FileChange], forth: bool) -> Result<(), String> {
-        self.finish_saves();
+        let _ = self.finish_saves();
         let texts = |change: &FileChange| {
             if forth { (change.before.clone(), change.after.clone()) } else { (change.after.clone(), change.before.clone()) }
         };
@@ -783,12 +846,20 @@ impl EngineWorkspaceView {
                 painted.push(path.to_owned());
             }
         }
+        for (path, paint) in self.document.iter().flat_map(Document::unsaved_growth) {
+            if prefab.contains(path) {
+                self.saves.growth.save(paint);
+                painted.push(path.to_owned());
+            }
+        }
         if painted.is_empty() {
             return Ok(());
         }
         let (_, errors) = self.collect_saves(None);
         let masks = self.document.iter().flat_map(Document::unsaved_masks).map(|(path, _)| path);
-        let unsaved: Vec<_> = masks.chain(self.document.iter().flat_map(Document::unsaved_lands).map(|(path, _)| path)).collect();
+        let lands = self.document.iter().flat_map(Document::unsaved_lands).map(|(path, _)| path);
+        let growth = self.document.iter().flat_map(Document::unsaved_growth).map(|(path, _)| path);
+        let unsaved: Vec<_> = masks.chain(lands).chain(growth).collect();
         painted.retain(|path| unsaved.contains(&path.as_str()));
         let failed = painted.first().map(|path| path.rsplit('/').next().unwrap_or(path));
         self.ended_with(errors, failed)
@@ -809,6 +880,10 @@ impl EngineWorkspaceView {
 
     /// Writes every document [`unsaved_documents`](Self::unsaved_documents) names and waits for the disk.
     pub(crate) fn save_unsaved_documents(&mut self) -> Result<(), String> {
+        let shape = self.collect_shape_save(None).transpose().map(drop);
+        let shape_error = self.saves.shape_failure.take().map(|(_, error)| error);
+        shape?;
+        if let Some(error) = shape_error { return Err(error) }
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
         let mut result = self.editors.save_all();
         for document in shown.iter().chain(self.open_documents.values()) {
@@ -827,12 +902,15 @@ impl EngineWorkspaceView {
     pub(crate) fn unsaved_texts(&self) -> impl Iterator<Item = (&Path, u64, Cow<'_, str>)> {
         self.unsaved_open_documents().map(|document| {
             let (path, source) = (&*document.path, &*document.source);
-            let notes = self.saves.masks.notes(document.unsaved_masks()) + &self.saves.lands.notes(document.unsaved_lands());
+            let mut notes = self.saves.masks.notes(document.unsaved_masks());
+            notes += &self.saves.lands.notes(document.unsaved_lands());
+            notes += &self.saves.growth.notes(document.unsaved_growth());
             if notes.is_empty() {
                 return (path, document.revision(), source.into());
             }
             let line = if source.ends_with('\n') { "" } else { "\n" };
-            (path, document.revision().max(self.saves.masks.copied).max(self.saves.lands.copied), format!("{source}{line}{notes}").into())
+            let state = document.revision().max(self.saves.masks.copied).max(self.saves.lands.copied).max(self.saves.growth.copied);
+            (path, state, format!("{source}{line}{notes}").into())
         })
     }
 
@@ -930,6 +1008,9 @@ impl EngineWorkspaceView {
         let mut more = masks.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_masks));
         more |= lands.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_lands));
         (self.saves.masks, self.saves.lands) = (masks, lands);
+        let mut growth = std::mem::take(&mut self.saves.growth);
+        more |= growth.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_growth));
+        self.saves.growth = growth;
         more
     }
 
@@ -942,7 +1023,7 @@ impl EngineWorkspaceView {
     /// Shows a scene with the unsaved text that a Hex before this one had of it. `false` when its file has that text.
     pub(crate) fn take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         let mut document = Document::load(path)?;
-        let (text, notes) = without_notes(text, &[Mask::NOTE, Land::NOTE]);
+        let (text, notes) = without_notes(text, &[Mask::NOTE, Land::NOTE, GrowthPaint::NOTE]);
         if *document.source == *text && notes.is_empty() {
             return Ok(false);
         }
@@ -982,21 +1063,96 @@ impl EngineWorkspaceView {
         if self.document.as_ref().is_some_and(|shown| shown.path == path) {
             self.document = None;
         }
+        for (name, copy) in noted::<GrowthPaint>(notes) {
+            let root = self.project.as_deref().unwrap_or(Path::new(""));
+            let restore = || {
+                let file = paint_file(root, &name)?;
+                let bytes = std::fs::read(&copy).map_err(|error| error.to_string())?;
+                let paint = horizon::components3d::GrowthFile3D::read(&bytes)?;
+                Ok::<_, String>((file, paint))
+            };
+            match restore() {
+                Ok((file, paint)) => {
+                    self.saves.growth.take_up(file.clone(), copy);
+                    document.growth.change(&name, file, paint.into(), next_revision());
+                }
+                Err(error) => self.push_console(format!("Can't recover the unsaved growth in {name}: {error}"), true),
+            }
+        }
         self.open_documents.insert(path.to_owned(), document);
         self.load(path.to_owned());
         Ok(true)
     }
 
-    /// Waits for what is on its way, before Hex asks about what isn't saved.
-    pub(crate) fn finish_saves(&mut self) {
-        if self.saves.is_busy() || self.editors.saves_pending() {
-            self.end_editors(Ok(()), true);
+    fn before_scene_save(&mut self, path: &Path, wait: bool) -> Result<(), String> {
+        if self.shape_saving_path().as_deref() == Some(path) {
+            if wait {
+                let result = self.collect_shape_save(None).transpose().map(|_| ());
+                self.saves.shape_failure.take_if(|(file, _)| file == path);
+                return result;
+            } else {
+                self.saves.shape_save.as_mut().unwrap().save_scene = true;
+                self.saves.news.push(SaveNews::Waits(path.to_owned()));
+            }
         }
+        self.saves.shape_failure.take_if(|(file, _)| file == path);
+        Ok(())
+    }
+
+    fn collect_shape_save(&mut self, until: Option<Instant>) -> Option<Result<(), String>> {
+        let (path, save_scene, result) = self.take_shape_change(until)?;
+        let result = result.and_then(|()| {
+            if save_scene {
+                let current = self.document.as_ref().filter(|doc| doc.path == path);
+                if let Some(document) = current.or_else(|| self.open_documents.get(&path)) {
+                    self.saves.hand_over(document, true)?;
+                    if let Some(waiting) = self.saves.waiting.last_mut().filter(|save| save.path == path) {
+                        waiting.said = true;
+                    }
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = &result {
+            self.saves.shape_failure = Some((path, error.clone()));
+        } else {
+            self.saves.shape_failure.take_if(|(file, _)| *file == path);
+        }
+        Some(result)
+    }
+
+    pub(super) fn finish_shape_change(&mut self) -> bool {
+        let Some(result) = self.collect_shape_save(Some(Instant::now())) else { return false };
+        if let Err(error) = &result {
+            self.saves.news.push(SaveNews::Failed(error.clone()));
+        }
+        self.result(result);
+        true
+    }
+
+    /// Waits for what is on its way, before Hex asks about what isn't saved.
+    pub(crate) fn finish_saves(&mut self) -> Result<(), String> {
+        if !self.saves.is_busy() && !self.editors.saves_pending()
+            && self.saves.shape_save.is_none() && self.saves.shape_failure.is_none()
+        {
+            return Ok(());
+        }
+        let (any, errors) = self.collect_saves(None);
+        if any {
+            self.result(Ok(()));
+            for error in &errors {
+                self.push_console(error.clone(), true);
+            }
+        }
+        self.report_editor_writes();
+        let questioned = self.ask_for_editors();
+        let shape_error = self.saves.shape_failure.take().map(|(_, error)| error);
+        errors.into_iter().next().or(shape_error).map_or(questioned, Err)
     }
 
     /// Every frame: takes in what a busy disk has written by now. What there is to say, and whether it is still busy.
     pub(crate) fn saves_tick(&mut self) -> (Vec<SaveNews>, bool) {
-        if self.saves.is_busy() || self.editors.saves_pending() {
+        if self.saves.is_busy() || self.editors.saves_pending() || self.saves.shape_save.is_some() {
             let (any, errors) = self.collect_saves(Some(Instant::now()));
             if any {
                 self.result(Ok(()));
@@ -1012,7 +1168,8 @@ impl EngineWorkspaceView {
             self.saves.waits_for_preview = false;
             self.saves.news.push(SaveNews::Settled(vec![KEEP_OR_STOP.to_owned()]));
         }
-        (std::mem::take(&mut self.saves.news), self.saves.is_busy() || self.editors.saves_pending())
+        let busy = self.saves.is_busy() || self.editors.saves_pending() || self.saves.shape_save.is_some();
+        (std::mem::take(&mut self.saves.news), busy)
     }
 }
 
@@ -1142,7 +1299,7 @@ mod tests {
         while on_disk() == scene(1) && started.elapsed() < Duration::from_millis(200) {}
         view.files_seen.0 = None;
         assert!(!view.follow_files());
-        view.finish_saves();
+        let _ = view.finish_saves();
         assert!(matches!(view.saves_tick(), (news, false) if matches!(news.last(), Some(SaveNews::Saved(_)))));
         assert_eq!(on_disk(), scene(1), "the save that came last");
         let document = view.document.as_ref().expect("a scene");
@@ -1218,7 +1375,7 @@ mod tests {
         for (field, value) in [("tags", "[one]"), ("layer", "two")] {
             view.change_prefab(&post, |_, prefab| prefab.write_field(0, None, field, value.into())).expect("changed");
         }
-        view.finish_saves();
+        let _ = view.finish_saves();
         disk.join().expect("no panic");
         let text = fs::read_to_string(&post).expect("the prefab");
         assert!(text.contains("one") && text.contains("two"), "{text}");

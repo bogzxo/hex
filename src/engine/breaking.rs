@@ -29,11 +29,11 @@ pub(super) fn part_of(document: &Document, index: usize) -> Option<usize> {
 /// Whether there is something that can break.
 pub(super) fn has_solid(document: &Document, index: usize) -> bool {
     let node = &document.entities[index];
-    node.component("Mesh3D").is_some() || node.component("PrototypeBlock3D").is_some()
+    ["Mesh3D", "PrototypeBlock3D", "FloorPlan3D", "BlockMesh3D"].iter().any(|kind| node.component(kind).is_some())
 }
 
 /// A name as files have it, `stone_wall` for `Stone Wall`.
-fn file_name(name: &str) -> String {
+pub(super) fn file_name(name: &str) -> String {
     let words = name.split(|sign: char| !sign.is_alphanumeric()).filter(|word| !word.is_empty());
     let name = words.map(str::to_lowercase).collect::<Vec<_>>().join("_");
     if name.is_empty() { "breakable".to_owned() } else { name }
@@ -86,7 +86,7 @@ pub(super) fn write(root: &Path, file: &str, bytes: &[u8]) -> Result<(), String>
 /// Lets an entity break, with these fields. It is no step of undo yet.
 pub(super) fn set_fields(document: &mut Document, index: usize, fields: &[(&str, String)]) -> Result<(), String> {
     if !has_solid(document, index) {
-        return Err(format!("{} has no Mesh3D or PrototypeBlock3D, so there is nothing to break", document.entities[index].name));
+        return Err(format!("{} has no mesh, block or floor plan to break", document.entities[index].name));
     }
     let Some(component) = part_of(document, index) else {
         let fields: Vec<(&str, &str)> = fields.iter().map(|(name, value)| (*name, &**value)).collect();

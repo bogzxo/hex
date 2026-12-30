@@ -284,8 +284,13 @@ impl EngineWorkspaceView {
         match part {
             Part::Fold => view.tool_stands.is_folded = !view.tool_stands.is_folded,
             Part::Grip => {}
+            part if view.growing.is_some() => self.press_growth(part),
             part if view.copies.is_none() && view.scattering.is_some() => self.press_scatter(part),
             part if view.copies.is_none() && view.breaking.is_some() => self.press_break(part),
+            part if view.copies.is_none() && view.kit.is_some() => self.press_kit(part),
+            part if view.copies.is_none() && view.art.is_some() => self.press_art(part),
+            part if view.copies.is_none() && view.shape_target.is_some() => self.press_shape(part),
+            part if view.copies.is_none() && view.plan.is_some() => self.press_plan(part),
             part if view.copies.is_none() => self.press_way(part),
             Part::Press(CANCEL) => _ = self.end_array(false),
             Part::Press(APPLY) => _ = self.end_array(true),
@@ -301,8 +306,17 @@ impl EngineWorkspaceView {
 
     pub(super) fn slide_tool(&mut self, which: u8, x: f32) {
         let Some(view) = self.view3d.get_mut() else { return };
+        if view.growing.is_some() {
+            return self.slide_growth(which, x);
+        }
         if view.copies.is_none() && view.scattering.is_none() && view.breaking.is_some() {
             return self.slide_break(which, x);
+        }
+        if view.copies.is_none() && view.scattering.is_none() && view.shape_edit.is_some() {
+            return self.slide_shape(which, x);
+        }
+        if view.copies.is_none() && view.scattering.is_none() && view.plan.is_some() {
+            return self.slide_plan(which, x);
         }
         let is_way = view.copies.is_none() && view.scattering.is_none();
         let Some(copies) = &mut view.copies else {
