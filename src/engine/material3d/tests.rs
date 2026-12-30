@@ -93,8 +93,13 @@ fn a_file_that_another_program_changed_is_only_written_over_by_who_says_so() {
     assert_eq!(bench.asks(), [folder.0.join(WET)]);
     assert_eq!(std::fs::read_to_string(folder.0.join(WET)).unwrap(), theirs);
 
+    let third = theirs.replace("0.1", "0.15");
+    std::fs::write(folder.0.join(WET), &third).unwrap();
+    bench.keep_mine(&now, &AssetPath::new(WET)).unwrap();
+    assert_eq!(bench.asks(), [folder.0.join(WET)]);
+    assert_eq!(std::fs::read_to_string(folder.0.join(WET)).unwrap(), third);
     bench.take_other(&mut now, &AssetPath::new(WET)).unwrap();
-    assert_eq!(roughness(&bench, WET), 0.1);
+    assert_eq!(roughness(&bench, WET), 0.15);
     assert!(bench.unsaved(&now).is_empty());
     bench.edit(&mut now, "roughness", "roughness", Some("0.5"));
     assert_eq!(bench.save(&now), Ok(1));

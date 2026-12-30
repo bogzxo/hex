@@ -31,6 +31,7 @@ use horizon_ui::editor_services::apply_lsp_edits;
 use horizon_ui::settings::DiskStorage;
 use web_time::Instant;
 
+pub(crate) use self::file_io::write_atomic_if;
 use self::file_io::{read_again, read_as};
 use crate::bridge::{
     ActionQueue, AppAction, DiagnosticItem, DocumentLocation, Severity, StatusInfo,
