@@ -41,7 +41,7 @@ use crate::engine::publish::{self, run::Publishing};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
 use crate::engine::states::BEFORE_LOADING;
-use crate::engine::{EngineWorkspaceView, MapAsked, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
+use crate::engine::{EngineWorkspaceView, GrowthConflict, MapAsked, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -914,7 +914,8 @@ impl super::HexApp {
                 SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
                 SaveNews::LandscapeChanged(path, conflict, finish_save) => self.engine_ask_landscape_changed(path, conflict, finish_save),
-                SaveNews::LandscapeRecovered(said) => self.set_status(said, false),
+                SaveNews::GrowthChanged(path, conflict, models, finish_save) => self.engine_ask_growth_changed(path, conflict, models, finish_save),
+                SaveNews::LandscapeRecovered(said) | SaveNews::GrowthReloaded(said) => self.set_status(said, false),
                 SaveNews::Gone(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
@@ -960,15 +961,35 @@ impl super::HexApp {
 
     fn engine_ask_landscape_changed(&mut self, path: PathBuf, conflict: SaveConflict, finish_save: bool) {
         let directory = &conflict.directory;
-        let question = Question::of(
+        self.engine_ask_paint_conflict(
             format!("changed landscape {} {directory}", path.display()),
-            "Landscape tiles changed on disk",
+            "Landscape tiles changed on disk".into(),
             format!("{directory} has unsaved edits and a newer version on disk. Reload takes the disk's version of the conflicting tiles. Overwrite saves your edits to those tiles."),
+            move |view, overwrite| view.answer_landscape_changed(&path, conflict, overwrite, finish_save),
+        );
+    }
+
+    fn engine_ask_growth_changed(&mut self, path: PathBuf, conflict: GrowthConflict, models: String, finish_save: bool) {
+        let file = &conflict.name;
+        self.engine_ask_paint_conflict(
+            format!("changed growth {} {file}", path.display()),
+            format!("{file} has changed on disk"),
+            format!("Reload reads the growth file from disk. Your unsaved growth strokes on {models} will be discarded. Overwrite saves your growth strokes to {file}."),
+            move |view, overwrite| view.answer_growth_changed(&path, conflict, overwrite, finish_save),
+        );
+    }
+
+    fn engine_ask_paint_conflict(
+        &mut self, key: String, title: String, message: String,
+        answer: impl FnOnce(&mut EngineWorkspaceView, bool) + 'static,
+    ) {
+        let question = Question::of(
+            key, title, message,
             vec![DialogChoice::new("Reload").risky(true), DialogChoice::new("Overwrite").risky(true)],
         ).that_can_be_left();
-        self.ask(question, move |app, answer| {
-            if let Some(answer) = answer && let Some(view) = workspace_mut!(app) {
-                view.answer_landscape_changed(&path, conflict, answer == 1, finish_save);
+        self.ask(question, move |app, picked| {
+            if let Some(picked) = picked && let Some(view) = workspace_mut!(app) {
+                answer(view, picked == 1);
             }
         });
     }

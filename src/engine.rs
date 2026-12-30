@@ -65,6 +65,7 @@ mod play;
 pub(crate) use person::PersonAt;
 pub(crate) use play::movement_override;
 pub(crate) use saves::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING, SaveAnswer, SaveNews};
+pub(crate) use growth_paint::GrowthConflict;
 mod prefabs;
 mod presets3d;
 mod project_names;
@@ -1111,7 +1112,9 @@ impl EngineWorkspaceView {
         }
         let docs = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in docs.chain(self.open_documents.values_mut()) {
-            document.growth.files_changed(files);
+            if document.growth.files_changed(files, &document.source) {
+                self.saves.ask_growth_change(document, None, false);
+            }
         }
     }
 
@@ -1784,6 +1787,15 @@ impl EngineWorkspaceView {
         self.is_behind = true;
         if self.editors.history(redo) {
             return;
+        }
+        self.refresh_growth_history();
+        if let Some(document) = self.document.as_ref() {
+            if let Some(path) = document.changed_growth_for_step(redo) {
+                if !self.saves.ask_growth_change(document, Some(path), false) {
+                    self.result(Err(format!("Wait for Hex to reload {path} before using Undo or Redo.")));
+                }
+                return;
+            }
         }
         self.remember_choice();
         // A scene that is saved goes along with the other files of its step, or its file would say something else than they.

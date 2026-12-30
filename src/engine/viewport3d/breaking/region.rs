@@ -592,7 +592,7 @@ impl EngineWorkspaceView {
         if self.running || !breaking_allowed(document, index) {
             return;
         }
-        view.discard_growth();
+        view.keep_scene_tool(super::super::SceneTool::Cut);
         let of = pipeline::path(document, index);
         let open = view.breaking.get_or_insert_with(|| Breaking::new(of.clone(), Breakable3D::default()));
         if open.of != of {

@@ -1478,6 +1478,16 @@ impl Document {
         if redo { &self.redo } else { &self.undo }.last()?.files.clone()
     }
 
+    /// Checks all the steps of a request before applying any of them.
+    pub(super) fn changed_growth_for_step(&self, redo: bool) -> Option<&str> {
+        let (last, before) = if redo { &self.redo } else { &self.undo }.split_last()?;
+        let group = std::iter::once(last).chain(before.iter().rev().take_while(|step| step.is_one_with(last)));
+        group.filter_map(|step| match &step.stroke {
+            Some(Stroke::Grown(stroke)) => Some(stroke),
+            _ => None,
+        }).find(|stroke| !self.growth.can_step(stroke)).map(|stroke| stroke.path.as_str())
+    }
+
     /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
     pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
         if let Stroke::Landscape(change) = &stroke {
@@ -1568,7 +1578,7 @@ impl Document {
             match kept {
                 Kept::Mask => self.masks.rename(&old, &new, root),
                 Kept::Land => self.lands.move_to(&old, &new, root),
-                Kept::Growth => self.growth.rename(&old, &new, root),
+                Kept::Growth => self.growth.rename(&old, &new, root, false),
             }
         }
         for (old, edits) in landscapes {
@@ -1608,13 +1618,13 @@ impl Document {
         self.rename_strokes(old, new);
         self.masks.rename(old, new, root);
         self.lands.rename(old, new, root);
+        self.growth.rename(old, new, root, true);
         if let Some(edits) = self.landscapes.remove(old) {
             self.landscapes.insert(new.to_owned(), edits.after_move(new));
         }
         if self.unbound_landscapes.remove(old) {
             self.unbound_landscapes.insert(new.to_owned());
         }
-        self.growth.rename(old, new, root);
     }
 
     /// Scene and prefab texts that this session could still return to.
@@ -1645,6 +1655,9 @@ impl Document {
     }
 
     pub(super) fn move_history(&mut self, redo: bool) -> Result<(), String> {
+        if let Some(path) = self.changed_growth_for_step(redo) {
+            return Err(format!("Wait for Hex to reload {path} or resolve its changes before using Undo or Redo."));
+        }
         let next = if redo { self.redo.last_mut() } else { self.undo.last_mut() };
         if let Some(Step { source, stroke: Some(Stroke::Landscape(change)), .. }) = next {
             let edits = self.landscapes.get(&change.path).ok_or("The landscape of this stroke is closed.")?;
@@ -1673,6 +1686,24 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn forget_reloaded_growth(&mut self, ready: impl FnMut(&str, &Path) -> bool) -> Vec<String> {
+        let reloaded = self.growth.take_reloaded(ready);
+        if self.drop_growth_steps(&reloaded) { reloaded } else { Vec::new() }
+    }
+
+    pub(super) fn drop_growth_steps(&mut self, reloaded: &[String]) -> bool {
+        if reloaded.is_empty() {
+            return false;
+        }
+        let before = self.undo.len() + self.redo.len();
+        let still_valid = |step: &Step| {
+            !matches!(&step.stroke, Some(Stroke::Grown(stroke)) if reloaded.contains(&stroke.path))
+        };
+        self.undo.retain(still_valid);
+        self.redo.retain(still_valid);
+        self.undo.len() + self.redo.len() != before
     }
 
     /// Answers with the way back.
@@ -3317,6 +3348,48 @@ fn assert_still_formatted(before: &str, after: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_changed_growth_file_blocks_every_step_of_an_undo_or_redo_request() {
+        use crate::engine::growth_paint::{GrownStroke, disk_stamp, empty};
+
+        for redo in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let file = folder.path().join("wall.growth");
+            let paint = empty(0.125);
+            std::fs::write(&file, paint.bytes()).unwrap();
+            let source = r#"scene 3d
+entity Wall { Growth3D moss { painted: "wall.growth#moss" } }
+"#;
+            let mut document = Document::parse(folder.path().join("Wall.scene.hor"), source.into()).unwrap();
+            document.works_for(Some(61));
+            let text = |document: &mut Document| {
+                let before = document.source.clone();
+                document.preview_field(0, None, "position", "(1, 0, 0)".into()).unwrap();
+                document.finish_edit(before);
+            };
+            let paint_step = |document: &mut Document| {
+                let name = "wall.growth";
+                let epoch = document.growth.change(name, file.clone(), paint.clone(), next_revision(), disk_stamp(&file));
+                let stroke = GrownStroke { path: name.into(), kind: "moss".into(), epoch, patch: Default::default() };
+                document.finish_stroke(document.source.clone(), Stroke::Grown(stroke.into()));
+            };
+            if redo {
+                text(&mut document);
+                paint_step(&mut document);
+                document.move_history(false).unwrap();
+            } else {
+                paint_step(&mut document);
+                text(&mut document);
+            }
+
+            std::fs::write(&file, b"paint from another program").unwrap();
+            let before = (document.source.clone(), document.undo.len(), document.redo.len());
+            let problem = document.move_history(redo).unwrap_err();
+            assert!(problem.contains("wall.growth"));
+            assert_eq!((document.source.clone(), document.undo.len(), document.redo.len()), before);
+        }
+    }
+
     #[test]
     fn a_document_follows_its_file_unless_it_was_edited() {
         let text = |x: u32| format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n");

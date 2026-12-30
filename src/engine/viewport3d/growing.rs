@@ -1,10 +1,11 @@
 //! The viewport brush for model growth. It picks the original triangles and paints along their surface in model space.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, Growths3D, LookFiles3D, Mesh3D, MeshShapes3D, painted_parts};
+use horizon::assets3d::CookState;
+use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, Growths3D, Mesh3D, MeshShapes3D, painted_parts};
 use horizon::physics3d::{MeshRay, Physics3D, ShapeKey};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::surface::{Brush, Mode, Paint, Patch};
@@ -16,7 +17,9 @@ use horizon_ui::overlay::{Form, Shape};
 use super::super::document::{self, Document, FileChange, Stroke as Step, next_revision};
 use super::super::file_editor::{ProjectSave, project_file, remove_project_file, save_project_file};
 use super::super::ground3d::{Kept, free_path};
-use super::super::growth_paint::{self, GrownStroke, GrowthPaints, painted_name};
+use super::super::growth_paint::{self, GrownStroke, GrowthPaints, disk_stamp, painted_name};
+use super::super::library3d::Library3D;
+use super::super::listing::Stamp;
 use super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::EngineWorkspaceView;
 use super::tool_panel::{Line, Part, Tracks, grown, share_of};
@@ -33,7 +36,7 @@ const JOINTS: u8 = 107;
 const TOP: u8 = 108;
 const DAMP: u8 = 109;
 const SEED: u8 = 110;
-const CLEAR: u8 = 111;
+pub(super) const CLEAR: u8 = 111;
 const GROW: u8 = 112;
 const RESEED: u8 = 113;
 const RADIUS: (f32, f32) = (0.05, 4.0);
@@ -232,6 +235,7 @@ struct Stroke {
     original: String,
     name: String,
     file: PathBuf,
+    from: Option<Stamp>,
     base: Arc<GrowthFile3D>,
     paint: Arc<Paint>,
     patch: Patch,
@@ -255,17 +259,31 @@ impl Drop for NewMaterial {
     }
 }
 
-fn source_paint(root: &Path, document: &Document, world: &World, name: &str, size: f32) -> Result<(PathBuf, Arc<GrowthFile3D>), String> {
-    let file = growth_paint::paint_file(root, name)?;
-    if let Some(paint) = document.growth.get(name) {
-        return Ok((file, paint.clone()));
+fn source_paint(
+    library: &Library3D, document: &Document, saves: &mut super::super::saves::Saves, name: &str, size: f32,
+) -> Result<Option<(PathBuf, Arc<GrowthFile3D>, Option<Stamp>)>, String> {
+    let file = growth_paint::paint_file(&library.root, name)?;
+    let from = disk_stamp(&file);
+    if saves.ask_growth_stroke(document, name, from) {
+        return Ok(None);
+    }
+    if let Some(paint) = document.growth.edit_base(name, from)? {
+        return Ok(Some((file, paint.clone(), from)));
     }
     let path = AssetPath::new(name);
-    let paint = world.resources.get::<LookFiles3D>().and_then(|files| files.growth(&path)).cloned();
-    if paint.is_none() && file.exists() {
-        return Err(format!("Can't paint until {name} is read."));
-    }
-    Ok((file, paint.unwrap_or_else(|| growth_paint::empty(size))))
+    let mut cooks = library.cooks().lock().unwrap_or_else(PoisonError::into_inner);
+    let paint = match cooks.growth_update(&path) {
+        Some(CookState::Ready(paint)) if from.is_some() && cooks.growth_stamp(&path) == from => paint,
+        Some(CookState::Ready(_)) if from.is_some() => {
+            cooks.changed(&path);
+            return Err(format!("Wait for Hex to read the changed file {name}."));
+        }
+        Some(CookState::Waiting | CookState::Cooking { .. }) => return Err(format!("Wait for Hex to read {name}.")),
+        Some(CookState::Failed(error)) if from.is_some() => return Err(format!("Can't read {name}: {error}.")),
+        _ if from.is_none() => growth_paint::empty(size),
+        _ => return Err(format!("Wait for Hex to read {name}.")),
+    };
+    Ok(Some((file, paint, from)))
 }
 
 impl Viewport3D {
@@ -320,7 +338,6 @@ impl EngineWorkspaceView {
         }
         let Some((document, index)) = self.document.as_ref().zip(self.selected) else { return };
         view.keep_scene_tool(SceneTool::Growth);
-        view.leave_chunks();
         view.growing = Some(Growing::new(super::super::pipeline::path(document, index)));
         view.ruler.active = false;
         view.navigation.tests_path = false;
@@ -384,7 +401,12 @@ impl EngineWorkspaceView {
 
     pub(super) fn press_growth(&mut self, part: Part) {
         let result = match part {
-            Part::Press(GROW) => self.grow_model(),
+            Part::Press(GROW) => {
+                if let Err(error) = self.grow_model() {
+                    self.result(Err(error));
+                }
+                return;
+            }
             Part::Press(CLEAR) => self.clear_growth(),
             part => {
                 let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.growing.as_mut()) else { return };
@@ -429,6 +451,7 @@ impl EngineWorkspaceView {
                 }
             }
             document.finish_edit(before);
+            self.result(Ok(()));
             return Ok(());
         }
 
@@ -448,7 +471,7 @@ impl EngineWorkspaceView {
             fields.push("climbs: true".into());
         }
         let growth = format!("Growth3D {name} {{ {} }}", fields.join(", "));
-        if !self.start_scene_change(SceneChange::Growth, move |root, draft, cancel| {
+        self.start_scene_change(SceneChange::Growth, move |root, draft, cancel| {
             draft.add_parts(index, &[growth])?;
             let relative = Path::new(&file);
             let path = project_file(root, relative)?;
@@ -471,28 +494,30 @@ impl EngineWorkspaceView {
                 }
                 ProjectSave::Changed(_) => Err("The growth preset changed while it was being created. Try again.".into()),
             }
-        }) {
-            return Err("Another scene edit is still being saved.".into());
-        }
+        });
         Ok(())
     }
 
     fn clear_growth(&mut self) -> Result<(), String> {
+        self.refresh_growth_history();
         let (document, view) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()).ok_or("Select a model.")?;
         let Some(coat) = view.growing.as_ref().and_then(Growing::coat).filter(|coat| !coat.look.painted.is_empty()) else { return Ok(()) };
         let (path, kind) = painted_parts(&coat.look.painted);
-        let (file, mut base) = source_paint(&view.library.root, document, &view.scene.world, path, 0.08)?;
+        let Some((file, mut base, from)) = source_paint(&view.library, document, &mut self.saves, path, 0.08)? else {
+            return Ok(());
+        };
         let Some(paint) = Arc::make_mut(&mut base).kinds.get_mut(kind) else { return Ok(()) };
         let mut patch = Patch::default();
         if Arc::make_mut(paint).clear(&mut patch) {
-            document.growth.change(path, file, base, next_revision());
-            let step = GrownStroke { path: path.into(), kind: kind.into(), patch };
+            let epoch = document.growth.change(path, file, base, next_revision(), from);
+            let step = GrownStroke { path: path.into(), kind: kind.into(), patch, epoch };
             document.finish_stroke(document.source.clone(), Step::Grown(step.into()));
         }
         Ok(())
     }
 
     pub(super) fn begin_growth(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
+        self.refresh_growth_history();
         let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(open) = &mut view.growing else { return false };
         if !open.ready || open.stroke.is_some() {
@@ -515,8 +540,9 @@ impl EngineWorkspaceView {
             let (path, kind) = painted_parts(given);
             (path.to_owned(), kind.to_owned())
         };
-        let (file, mut base) = match source_paint(&view.library.root, document, world, &path, cells.size()) {
-            Ok(paint) => paint,
+        let (file, mut base, from) = match source_paint(&view.library, document, &mut self.saves, &path, cells.size()) {
+            Ok(Some(paint)) => paint,
+            Ok(None) => return false,
             Err(error) => {
                 self.result(Err(error));
                 return false;
@@ -543,7 +569,7 @@ impl EngineWorkspaceView {
         let original = given.clone();
         world.component_mut::<Growth3D>(id).expect("the selected growth is still in the scene").painted.clone_from(&name);
         world.resources.get_or_default::<Growths3D>().paint(&name, size, paint.clone(), Some(&patch));
-        open.stroke = Some(Stroke { index, component, id, revision: document.revision(), original, name, file, base, paint, patch, brush, last: point });
+        open.stroke = Some(Stroke { index, component, id, revision: document.revision(), original, name, file, from, base, paint, patch, brush, last: point });
         true
     }
 
@@ -582,16 +608,20 @@ impl EngineWorkspaceView {
         let Some(stroke) = view.growing.as_mut().and_then(|open| open.stroke.take()) else { return false };
         stroke.release(&mut view.scene.world);
         if keep && let Some(document) = self.document.as_mut().filter(|doc| doc.revision() == stroke.revision) {
+            let (path, kind) = painted_parts(&stroke.name);
+            if !document.growth.can_finish(path, &stroke.file, stroke.from) {
+                self.result(Err(format!("{path} changed outside Hex. Wait for it to reload and paint again.")));
+                return true;
+            }
             let before = document.source.clone();
             let place = if stroke.original == stroke.name { Ok(()) } else {
                 document.preview_field(stroke.index, Some(stroke.component), "painted", document::quoted(&stroke.name))
             };
             if place.is_ok() {
-                let (path, kind) = painted_parts(&stroke.name);
                 let mut base = stroke.base;
                 Arc::make_mut(&mut base).kinds.insert(kind.into(), stroke.paint);
-                document.growth.change(path, stroke.file, base, next_revision());
-                let step = GrownStroke { path: path.into(), kind: kind.into(), patch: stroke.patch };
+                let epoch = document.growth.change(path, stroke.file, base, next_revision(), stroke.from);
+                let step = GrownStroke { path: path.into(), kind: kind.into(), patch: stroke.patch, epoch };
                 document.finish_stroke(before, Step::Grown(step.into()));
             }
             self.result(place);
@@ -633,5 +663,18 @@ mod tests {
         view.history(true);
         assert!(material.is_file());
         assert!(view.document.as_ref().unwrap().source.contains("Growth3D moss"));
+
+        let before = view.document.as_ref().unwrap().source.clone();
+        let original_material = std::fs::read(&material).unwrap();
+        view.open_growth();
+        view.draw_3d(None, &mut horizon::Frame::default());
+        view.type_tool_number(AMOUNT, "65").unwrap();
+        view.press_growth(Part::Press(GROW));
+        let changed = &view.document.as_ref().unwrap().source;
+        assert_eq!(changed.matches("Growth3D moss").count(), 1);
+        assert!(changed.contains("amount: 0.6500"), "{changed}");
+        view.history(false);
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+        assert_eq!(std::fs::read(material).unwrap(), original_material);
     }
 }
