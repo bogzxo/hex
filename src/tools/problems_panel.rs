@@ -17,6 +17,7 @@ use horizon_ui::view::{Asks, Parts, Rows, Said, Spot, View, ViewModel};
 use horizon_ui::EventCtx;
 use horizon_ui::menus::MenuEntries;
 
+use crate::app::convert_all::{CONVERT_ALL, CONVERT_ALL_SAYS, is_old_field};
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
 use crate::tools::{Checked, Help};
 use crate::tools::explain::Explanation;
@@ -31,6 +32,7 @@ const COPY: &str = "copy";
 const COPY_ALL: &str = "copy-all";
 const FORGET: &str = "forget";
 const FIX: &str = "fix";
+const CONVERT: &str = "convert";
 const OTHER_WORDS: &str = "other-words";
 const SET_UP: &str = "set-up";
 const TRUST: &str = "trust";
@@ -130,6 +132,8 @@ pub struct ProblemsModel {
     shown: Rc<Problems>,
     flipped: HashSet<usize>,
     counts: [usize; 3],
+    /// Whether something can be converted in the whole project.
+    has_old_fields: bool,
     hidden: [bool; 3],
     is_by_file: bool,
     folded: HashSet<PathBuf>,
@@ -162,6 +166,7 @@ impl Default for ProblemsModel {
             shown,
             flipped: HashSet::new(),
             counts: [0; 3],
+            has_old_fields: false,
             hidden: [false; 3],
             is_by_file: true,
             folded: HashSet::new(),
@@ -213,7 +218,7 @@ impl Listed {
         let (icon, tone) = sign_of(item);
         let line = item.line + 1;
         let place = if self.is_by_file { format!("line {line}") } else { format!("{} {line}", file_name(&item.path)) };
-        let tools = self.offers(index).map(|(id, says)| LineTool::new(if id == FIX { Icon::EDIT } else { Icon::HINT }, says));
+        let tools = self.offers(index).map(|(id, says)| LineTool::new(if id == OTHER_WORDS { Icon::HINT } else { Icon::EDIT }, says));
         ListLine {
             sign: Some(LineSign::Icon(icon, Ink::Tone(tone))),
             // The rest of a long message is in its tooltip and in the card at its place.
@@ -243,7 +248,8 @@ impl Listed {
         let known = self.shown.explanation(index);
         let fix = known.and_then(|known| known.fix.as_ref()).map(|fix| (FIX, fix.label.clone()));
         let other = if self.is_plain(index) { "Show Compiler Messages" } else { "Show Explanations" };
-        fix.into_iter().chain(known.map(|_| (OTHER_WORDS, other.to_owned())))
+        let convert = is_old_field(&self.shown.items[index]).then(|| (CONVERT, CONVERT_ALL_SAYS.to_owned()));
+        fix.into_iter().chain(convert).chain(known.map(|_| (OTHER_WORDS, other.to_owned())))
     }
 }
 
@@ -278,6 +284,7 @@ impl ProblemsModel {
         }
         let before = std::mem::replace(&mut self.shown, Rc::new(problems)).items.clone();
         self.counts = Kind::ALL.map(|kind| self.shown.items.iter().filter(|item| Kind::of(item) == kind).count());
+        self.has_old_fields = self.shown.items.iter().any(is_old_field);
         if before != self.shown.items {
             self.flipped.clear();
         }
@@ -375,7 +382,8 @@ impl ProblemsModel {
         let by_file = Tool::new(BY_FILE, "").with_icon(Some(Icon::OUTLINE)).with_tip("Group by File").chosen(self.is_by_file).apart();
         let copy = Tool::new(COPY_ALL, "").with_icon(Icon::named("copy")).with_tip("Copy Visible Problems");
         let forget = Tool::new(FORGET, "").with_icon(Icon::named("clear-all")).with_tip("Clear Build Problems");
-        filters.chain([by_file, copy, forget]).collect()
+        let convert = Tool::new(CONVERT, CONVERT_ALL_SAYS).with_tip("Rewrite the Old Fields of All Materials").with_variant(Variant::Secondary);
+        filters.chain(self.has_old_fields.then_some(convert)).chain([by_file, copy, forget]).collect()
     }
 
     /// Whether the file on screen was looked at and what helps, for where nobody could tell from the list.
@@ -406,6 +414,7 @@ impl ProblemsModel {
         match (what, problem) {
             (BY_FILE, _) => self.is_by_file = !self.is_by_file,
             (FORGET, _) => self.wants_to_forget = true,
+            (CONVERT, _) => self.app_actions.push(AppAction::RunCommand(CONVERT_ALL.to_owned())),
             (SET_UP, _) => self.app_actions.push(AppAction::RunCommand("lsp.set_up".to_owned())),
             // It asks with a card, and after the yes the servers of all open files start.
             (TRUST, _) => self.app_actions.push(AppAction::RunCommand("tools.start_language_server".to_owned())),

@@ -7,6 +7,7 @@ Changes in Hex, by version.
 ### Projects
 
 - **3D projects made with 5.1:** the hair file of the character has a new version. Until it is replaced, the character shows its simple hair, and Problems names the file. Copy `models/figure.groom` from a new 3D project over the one in your project. Hex doesn't replace it by itself.
+- **Convert All in Project** rewrites the old fields of `Material3D` in all scenes, prefabs and scripts. It is offered when a game can't start because of them, in Problems and as a command, and it lists the files before it changes them. One Undo takes it back.
 
 ### Materials
 
@@ -17,7 +18,7 @@ Changes in Hex, by version.
 ### Clothes
 
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
-- **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, and apply the outfit to the selected entity.
+- **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, detect which parts of the body they cover, and apply the outfit to the selected entity.
 
 ## HexRS 5.1
 

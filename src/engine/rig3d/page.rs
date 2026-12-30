@@ -69,6 +69,10 @@ pub(super) trait PageModel {
     fn build(&self, side: Side, parts: &mut Parts<'_>);
     /// Somebody did something with one of these parts.
     fn heard(&mut self, side: Side, part: &'static str, said: Said);
+    /// The tooltip of a line in one of its lists.
+    fn tip(&self, _list: &'static str, _line: usize) -> Option<String> {
+        None
+    }
     /// Another number whenever something is different, for the panels and for the model.
     fn revision(&self) -> u64;
     /// What the files of the project say now. It is told again and again.
@@ -160,6 +164,10 @@ impl ViewModel for Half {
     fn heard(&mut self, part: &'static str, said: Said, ctx: &mut EventCtx) {
         self.page.borrow_mut().heard(self.side, part, said);
         ctx.redraw();
+    }
+
+    fn tip(&self, list: &'static str, line: usize) -> Option<String> {
+        self.page.borrow().tip(list, line)
     }
 
     fn asks(&mut self) -> &mut Asks {

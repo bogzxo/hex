@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec2, Vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
 use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
@@ -57,6 +57,7 @@ pub(in super::super) struct RigTab {
     pub(super) stage: SceneView,
     pub(super) world: World,
     figure: EntityId,
+    pub(super) sun: EntityId,
     walker: Option<EntityId>,
     /// The one that falls in place of the model, and the seconds that no tick had yet.
     pub(super) falls: Option<(EntityId, f32)>,
@@ -80,8 +81,7 @@ impl RigTab {
         let asset = AssetPath::new(&model);
         let mut world = World::new();
         let sun = world.spawn("Sun");
-        let rotation = Transform3D::rotation_from_euler(Vec3::new(-48.0, 38.0, 0.0));
-        world.set_spatial(sun, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
+        world.set_spatial(sun, Spatial::D3(Transform3D::default()));
         world.add(sun, DirectionalLight3D::default());
         let sky = world.spawn("Sky");
         world.set_spatial(sky, Spatial::D3(Transform3D::default()));
@@ -99,7 +99,7 @@ impl RigTab {
             page: Page::default(),
             pages: vec![
                 (Page::Hair, Paged::new(Rc::new(RefCell::new(HairPage::new(library.root.clone(), &model))))),
-                (Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone()))))),
+                (Page::Outfit, Paged::new(Rc::new(RefCell::new(Outfit::new(library.root.clone(), library.cooks().clone(), asset.clone()))))),
             ],
             drags: false,
             is_captured: false,
@@ -110,6 +110,7 @@ impl RigTab {
             stage,
             world,
             figure,
+            sun,
             walker: None,
             falls: None,
             preview: Preview::default(),
@@ -234,12 +235,17 @@ impl RigTab {
         eye
     }
 
-    /// The model is there for the first time: puts a floor below it, and the camera before it.
+    /// The model is there for the first time: puts a floor below it, the camera before it, and the sun behind the camera.
     fn set_up(&mut self, room: (Vec3, Vec3), size: Vec2) {
         let (low, high) = room;
         self.room = Some(room);
         self.stage.camera = self.from_the_front(room, size);
         self.stage.extractor.cut();
+        // From the other side than the camera, so that folds and muscles have a shadow.
+        let front = self.front();
+        let to_sun = front + front.cross(Vec3::Y) * 0.6 + Vec3::Y * 1.1;
+        let rotation = Quat::from_rotation_arc(Vec3::NEG_Z, -to_sun.normalize());
+        self.world.set_spatial(self.sun, Spatial::D3(Transform3D { rotation, ..Transform3D::default() }));
         let wide = (high - low).max_element() * 3.0;
         let thick = wide * 0.01;
         for aside in [Vec3::ZERO, ASIDE] {

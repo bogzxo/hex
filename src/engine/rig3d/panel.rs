@@ -137,7 +137,11 @@ impl<'a, 'b, 'c> Bar<'a, 'b, 'c> {
 
     fn pill(&mut self, text: &str, is_chosen: bool, press: Press, hint: &str) {
         let rect = self.place(text);
-        pill(self.ctx, rect, text, is_chosen);
+        if is_chosen {
+            pill(self.ctx, rect, text, true);
+        } else {
+            tool_button(self.ctx, rect, text, Button::Plain, false);
+        }
         self.spots.push(Spot { area: rect, press, hint: hint.into() });
     }
 

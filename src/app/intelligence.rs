@@ -1250,6 +1250,11 @@ impl super::HexApp {
         else {
             return;
         };
+        let encoding = self.tools_state.intelligence.code_actions.as_ref().map(|session| self.tools.lsp.position_encoding_of(&session.mark.path));
+        if self.convert_all_takes(&action, encoding.unwrap_or(PositionEncodingKind::Utf16)) {
+            self.tools_state.intelligence.code_actions = None;
+            return;
+        }
         let title = action.title.replace('`', "");
         // The server only named it and can't say more.
         let empty = action.edit.edits.is_empty()
@@ -1837,7 +1842,7 @@ impl super::HexApp {
             return true;
         }
         let id = Tools::normalize_command_id(cmd_id);
-        if self.whole_file_command(id) {
+        if self.whole_file_command(id) || self.convert_all_command(id) {
             return true;
         }
         let of_a_name = ["lsp.go_to_definition", "lsp.find_references", "lsp.rename", "lsp.code_actions"];
