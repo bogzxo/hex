@@ -349,7 +349,11 @@ impl EngineWorkspaceView {
                             .as_ref()
                             .map_or(path.clone(), |root| root.join(&path))
                     };
-                    self.files_to_open.push((full, None));
+                    if Category::path(&full) == Some(Category::Materials) {
+                        self.open_material(&full);
+                    } else {
+                        self.files_to_open.push((full, None));
+                    }
                 }
                 (self.popup, self.edit) = (None, None);
                 return;
@@ -539,5 +543,28 @@ impl EngineWorkspaceView {
         } else {
             COMPONENTS.iter().map(|kind| (*kind).to_owned()).collect()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::script_saved_tests::Shown;
+    use super::*;
+
+    #[test]
+    fn double_clicking_the_material_reference_opens_its_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let relative = "brick.material.hor";
+        let path = root.path().join(relative);
+        std::fs::write(&path, "material Brick {}").unwrap();
+        let scene = format!("scene 3d\nentity Sample {{ Material3D look {{ material: \"{relative}\" }}, }}\n");
+        let mut shown = Shown::new(&scene);
+        let view = shown.view_mut();
+        view.root = Some(root.path().to_owned());
+        view.project = Some(root.path().to_owned());
+        let property = Property { kind: Kind::Reference, ..Property::new(Some(0), "material", relative) };
+        view.edit_property(property, Vec2::ZERO, Shown::BOUNDS, true);
+        assert_eq!(view.editors.front_path(), Some(path));
+        assert!(view.files_to_open.is_empty());
     }
 }

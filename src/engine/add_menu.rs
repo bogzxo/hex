@@ -32,7 +32,7 @@ pub(super) const SEARCH: &str = "create-search";
 impl EngineWorkspaceView {
     /// The components as entries below their headings.
     fn component_menu(&self) -> Vec<(String, Hit)> {
-        let kinds = self.component_kinds();
+        let kinds: Vec<_> = self.component_kinds().into_iter().filter(|kind| kind != super::ways::TUBE).collect();
         let entry = |kind: &String| (kind.clone(), Hit::Create(Some(kind.clone())));
         if !self.is_3d() {
             return std::iter::once(heading(FLAT)).chain(kinds.iter().map(entry)).collect();

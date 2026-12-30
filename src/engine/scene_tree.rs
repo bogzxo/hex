@@ -62,6 +62,7 @@ const SIGNS: &[(&str, Icon)] = &[
     ("Road3D", Icon::PATH),
     ("TerrainHole3D", Icon::PATH),
     ("PathMesh3D", Icon::PATH),
+    ("Tube3D", Icon::PATH),
     ("Path3D", Icon::PATH),
     ("OmniLight3D", Icon::LIGHT),
     ("SpotLight3D", Icon::LIGHT),

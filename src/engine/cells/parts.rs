@@ -388,11 +388,17 @@ impl Cells {
         let Some((planned, part)) = self.part() else {
             if is_known {
                 scene.load_part(LoadedPart::default());
+                horizon::components3d::limit_path_sections(&mut scene.world, None);
                 show_proxies(&mut scene.world, &Proxies::default(), &[]);
             }
             return None;
         };
         scene.load_part(planned.part(&part.loaded));
+        let areas = part.loaded.iter().map(|key| {
+            let area = area_of(*key);
+            [Vec2::new(area.x, area.y), Vec2::new(area.right(), area.bottom())]
+        }).collect();
+        horizon::components3d::limit_path_sections(&mut scene.world, (!planned.cells.is_empty()).then_some(areas));
         let shown = part.shown(planned);
         show_proxies(&mut scene.world, &part.proxies, &shown.iter().copied().collect::<Vec<_>>());
         // The others are read again when they are wanted.
@@ -504,6 +510,31 @@ pub(super) mod tests {
         let (area, _) = super::super::tests::planned(&area.replace("light {} } }", "light {} } } }"), "");
         assert_eq!(area.part(&HashSet::new()).left_out, names(&["Harbor/Tower", "Rock"]));
         assert_eq!(area.part(&area.around(Vec2::new(1000.0, 0.0))).left_out, names(&["Rock"]));
+    }
+
+    #[test]
+    fn loading_cells_limits_sections_of_an_always_loaded_path() {
+        let source = format!("{SCENE}entity Wire {{ loading: always, Path3D path {{ points: [(-900, 4, 0), (900, 4, 0)] }}, Tube3D cable {{ collision: false }} }}\n");
+        let (planned, document) = planned(&source, "");
+        let index = document.entities.iter().position(|node| node.name == "Wire").unwrap();
+        let path = document.path.clone();
+        let near_tower = planned.cells_of(&["Tower".into()]).into_iter().collect();
+        let mut cells = Cells {
+            planned: Some(Arc::new(planned)),
+            path: path.clone(),
+            parts: HashMap::from([(path, Part { loaded: near_tower, ..Part::default() })]),
+            ..Cells::default()
+        };
+        let mut scene = DocumentWorld3D::new(Path::new("."));
+        assert!(cells.show(&mut scene).is_some());
+        scene.read(&document);
+        horizon::components3d::show_path_geometry(&mut scene.world);
+        let wire = scene.id_of(index).unwrap();
+        let near = scene.world.children_of(wire).unwrap().len();
+        assert!(near > 0);
+        horizon::components3d::limit_path_sections(&mut scene.world, None);
+        horizon::components3d::show_path_geometry(&mut scene.world);
+        assert!(scene.world.children_of(wire).unwrap().len() > near);
     }
 
     #[test]

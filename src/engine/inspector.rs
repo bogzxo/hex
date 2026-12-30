@@ -963,7 +963,13 @@ impl Inspector {
         for (i, component) in node.components.iter().enumerate() {
             // Which one it is matters only beside others of its kind.
             let same = node.components.iter().filter(|other| other.kind == component.kind).count();
-            let name = if same > 1 { &*component.name } else { "" };
+            let path_stats = (component.kind == crate::engine::path3d::PATH)
+                .then(|| crate::engine::path3d::Path::of(doc, id)).flatten().map(|path| {
+                    let count = path.places().count();
+                    let length = path.line().map_or(0.0, |line| line.length());
+                    format!("{count} points · {length:.2} m")
+                });
+            let name = path_stats.as_deref().unwrap_or(if same > 1 { &*component.name } else { "" });
             items.push(section(i, &component.kind, name, Some(i)));
             let start = items.len();
             let wrong = (component.kind == GROUND).then(|| wrong_layers(node, &doc.source)).flatten();

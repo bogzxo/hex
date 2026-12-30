@@ -1,50 +1,60 @@
 //! The page Outfit of the Character Editor: the garments of the project, which of them the model wears, and what the file of one says.
 //! What is worn here is only tried on. The files are written with Save.
 
-use std::collections::BTreeMap;
+mod details;
+mod shelf;
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use horizon::assets3d::{AssetPath, CookService};
-use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Support3D};
+use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D};
 use horizon::render3d::nanite::mesh3d::rig::BodyZones;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Color;
+use horizon_input::{Key, Modifiers};
 use horizon_ui::controls::Tool;
-use horizon_ui::details::{Block, DetailsEvent, Holds, PageRow};
-use horizon_ui::lists::{LineSign, LineSource, LineTool, ListLine, Taken};
+use horizon_ui::lists::{CardSource, CarriedCard, Landing, LineSign, LineSource, LineTool, ListLine, Taken};
 use horizon_ui::look::files::kind_of;
 use horizon_ui::look::parts::Variant;
-use horizon_ui::look::{Icon, Ink};
+use horizon_ui::look::Icon;
+use horizon_ui::menus::MenuEntries;
 use horizon_ui::theme::Tone;
-use horizon_ui::units::Unit;
-use horizon_ui::view::{Parts, Rows, Said};
+use horizon_ui::view::{Cards, Field, Parts, Rows, Said};
 
-use super::super::clips::write_beside;
+use super::super::file_editor::{ProjectSave, TextSaveResult, TextSaves, TextWrite, TextWritten, project_file};
+use super::super::material3d::file::{ENDING as MATERIALS, Texts, name_of};
+use super::super::material3d::shots::{Shots, Shown};
+use super::super::material3d::{Bench, Done, User};
 use super::super::project_names::{Index, Looks};
+use super::super::thumbs::kept;
 use super::page::{PageModel, Side};
-use super::wearer::as_written;
 use super::{Swap, Wearer};
 use crate::words::counted;
+use details::COVERS;
+use shelf::Shelf;
 
-const LIST: &str = "garments";
-const PAGE: &str = "garment";
+/// The parts of the panels.
+const WORN: &str = "worn";
+const LIST: &str = "layers";
 const HELP: &str = "help";
 const SCENE: &str = "scene";
-
+const APPLIES: &str = "applies";
 const APPLY: &str = "apply";
-const WEAR: &str = "wear";
-const SLOT: &str = "slot";
-const FABRIC: &str = "fabric";
-const BONE: &str = "bone";
-const TINT: &str = "tint";
-const DENIER: &str = "denier";
-const COVERS: &str = "covers";
+const SEARCH: &str = "search";
+const SLOTS: &str = "slots";
+const CARDS: &str = "cards";
+const WRONG: [&str; 3] = ["wrong 1", "wrong 2", "wrong 3"];
+const PAGE: &str = "garment";
+/// What the chip for all slots is called.
+const ALL: &str = "All";
 
-const MATERIALS: &str = ".material.hor";
-const GARMENTS: &str = ".garment.hor";
+pub(super) const GARMENTS: &str = ".garment.hor";
 /// Steps back that are kept.
 const MOST_STEPS: usize = 200;
 
@@ -53,6 +63,7 @@ const MOST_STEPS: usize = 200;
 struct State {
     files: BTreeMap<AssetPath, Rc<GarmentFile>>,
     worn: Vec<Garment3D>,
+    materials: Texts,
 }
 
 #[derive(Default)]
@@ -63,19 +74,24 @@ pub(super) struct Outfit {
     /// The garment that is compared with the body on a thread.
     finds: Option<(AssetPath, Receiver<Result<BodyZones, String>>)>,
     looks: Option<Looks>,
-    /// The material files of the project.
-    materials: Vec<String>,
+    /// What edits the materials, and the garment that it was opened from while it is in front.
+    bench: Bench,
+    edits: Option<AssetPath>,
+    open_source: Option<PathBuf>,
     /// The garments that can't be read, each with what is wrong.
     wrong: Vec<(String, String)>,
     now: State,
     /// As the files are on the disk.
     saved: BTreeMap<AssetPath, Rc<GarmentFile>>,
+    saved_texts: Texts,
     back: Vec<State>,
     forth: Vec<State>,
     /// What the last step was about. The next one about the same is one with it, as a slider that is dragged.
     about: Option<(AssetPath, String)>,
     chosen: Option<AssetPath>,
     asks: Vec<AssetPath>,
+    conflicts: BTreeMap<AssetPath, Option<Vec<u8>>>,
+    writes: TextSaves,
     /// The entity of the scene, and what it wears there. The last one stays known while another one is selected.
     wearer: Option<(Wearer, Vec<Garment3D>)>,
     is_selected: bool,
@@ -84,6 +100,25 @@ pub(super) struct Outfit {
     revision: u64,
     /// The components of the figure, one for each garment that was ever worn at once.
     parts: Vec<ComponentId>,
+    /// The garments that the first of them show, and the one under the pointer.
+    shown: Vec<AssetPath>,
+    over: Option<AssetPath>,
+    shots: Option<Rc<Shots>>,
+    /// Prepared card names and their order, reused when thumbnails arrive.
+    shelf_stands: RefCell<Option<Rc<[shelf::Stand]>>>,
+    /// What the cards are narrowed down to.
+    search: String,
+    slot: Option<GarmentSlot>,
+    /// Worn, and not shown here.
+    hidden: BTreeSet<AssetPath>,
+    /// The groups of the right panel that were opened or closed.
+    turned: BTreeSet<String>,
+    /// The files as they are saved, and what the entity wears, in place of the changes.
+    shows_saved: bool,
+    /// The garment whose card is dragged.
+    lifts: Option<AssetPath>,
+    /// The garment whose menu is open.
+    menu_of: RefCell<Option<AssetPath>>,
 }
 
 /// `leather_jacket` for `clothes/leather_jacket.garment.hor`.
@@ -92,13 +127,41 @@ fn short<'a>(path: &'a str, end: &str) -> &'a str {
     name.strip_suffix(end).unwrap_or(name)
 }
 
-fn percent(share: f32) -> Holds {
-    Holds::Number { value: f64::from(share), range: [0.0, 1.0], step: 0.05, unit: Unit::PERCENT, has_slider: true, is_whole: false }
+/// `Leather Jacket` for `clothes/leather_jacket.garment.hor`.
+pub(super) fn spoken(garment: &AssetPath) -> String {
+    let words = short(garment.as_str(), GARMENTS).split(['_', '-', ' ']).filter(|word| !word.is_empty());
+    let words = words.map(|word| word.chars().take(1).flat_map(char::to_uppercase).chain(word.chars().skip(1)).collect::<String>());
+    words.collect::<Vec<_>>().join(" ")
 }
+
+/// How far inside something in a slot is worn, the outermost first.
+const fn depth(slot: GarmentSlot) -> u8 {
+    match slot {
+        GarmentSlot::Outer => 0,
+        GarmentSlot::Full => 1,
+        GarmentSlot::Top => 2,
+        GarmentSlot::Legs => 3,
+        GarmentSlot::Waist => 4,
+        GarmentSlot::Hat => 5,
+        GarmentSlot::Neck => 6,
+        GarmentSlot::Hands => 7,
+        GarmentSlot::Shoes => 8,
+        GarmentSlot::Skin => 9,
+        GarmentSlot::Under => 10,
+    }
+}
+
+/// The entries of the menu of a garment.
+const MENU_WEAR: u32 = 0;
+const MENU_HIDE: u32 = 1;
+const MENU_COVERS: u32 = 2;
+const MENU_RESET: u32 = 3;
 
 impl Outfit {
     pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
-        Self { root, body: Some((cooks, body)), ..Self::default() }
+        let shots = Rc::new(Shots::new(root.clone(), kept()));
+        let bench = Bench::new(root.clone(), shots.clone());
+        Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
     }
 
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
@@ -136,16 +199,41 @@ impl Outfit {
         self.now.files.iter().filter(|(path, file)| self.saved.get(*path) != Some(*file)).map(|(path, _)| path)
     }
 
-    /// What the file of one says at this moment, `None` if there is none that can be read.
-    fn on_disk(&self, garment: &AssetPath) -> Option<GarmentFile> {
-        GarmentFile::read(&std::fs::read_to_string(self.root.join(garment.as_str())).ok()?).ok()
+    fn garment_plan(&self, garment: &AssetPath, confirmed: bool) -> Result<TextWrite, String> {
+        Ok(TextWrite {
+            path: PathBuf::from(garment.as_str()),
+            text: self.now.files[garment].write()?,
+            original: self.saved_texts.get(garment).map(|text| text.as_bytes().to_vec()),
+            confirmed: self.conflicts.get(garment).filter(|_| confirmed).cloned(),
+        })
     }
 
-    fn write(&mut self, garment: &AssetPath) -> Result<(), String> {
-        let file = self.now.files[garment].clone();
-        write_beside(&self.root, garment.as_str(), &file.write()?)?;
-        self.saved.insert(garment.clone(), file);
-        Ok(())
+    fn finish_write(&mut self, saved: TextWritten) -> Result<Option<PathBuf>, String> {
+        if saved.path.to_string_lossy().ends_with(MATERIALS) {
+            return self.bench.finish_write(saved);
+        }
+        let TextWritten { path, text, result } = saved;
+        let garment = AssetPath::new(&path.to_string_lossy());
+        if let ProjectSave::Changed(disk) = result? {
+            self.conflicts.insert(garment.clone(), disk);
+            if !self.asks.contains(&garment) {
+                self.asks.push(garment);
+            }
+            return Ok(None);
+        }
+        let file = GarmentFile::read(&text).map_err(|why| format!("Can't read saved garment {}: {why}", garment.as_str()))?;
+        self.conflicts.remove(&garment);
+        self.asks.retain(|path| path != &garment);
+        self.saved.insert(garment.clone(), Rc::new(file));
+        self.saved_texts.insert(garment, text.into());
+        Ok(Some(self.root.join(path)))
+    }
+
+    fn copy_text(&self, file: &Path) -> Result<String, String> {
+        match self.bench.material_in(&self.now.materials, file) {
+            Some(material) => Ok(self.now.materials[&material].to_string()),
+            None => self.now.files[&self.garment_in(file)?].write(),
+        }
     }
 
     fn garment_in(&self, file: &Path) -> Result<AssetPath, String> {
@@ -156,59 +244,85 @@ impl Outfit {
         self.now.worn.iter().any(|own| own.garment == *garment)
     }
 
-    /// The garments in the order of the list: first what is worn, from the outside to the inside, then the others.
-    fn listed(&self) -> (Vec<&AssetPath>, Vec<&AssetPath>) {
-        let by_slot = |path: &&AssetPath| (self.now.files.get(*path).map(|file| file.slot), path.as_str().to_owned());
-        let (mut worn, mut others): (Vec<_>, Vec<_>) = self.now.files.keys().partition(|path| self.is_worn(path));
-        worn.sort_by_key(by_slot);
-        others.sort_by_key(by_slot);
-        (worn, others)
+    /// What is worn, from the outside to the inside.
+    fn layers(&self) -> Vec<&AssetPath> {
+        let mut worn: Vec<_> = self.now.worn.iter().map(|own| &own.garment).collect();
+        worn.sort_by_key(|path| (self.now.files.get(*path).map(|file| depth(file.slot)), path.as_str().to_owned()));
+        worn
     }
 
-    /// The garment of each line. A head has none.
-    fn lines(&self) -> (Vec<Option<&AssetPath>>, Vec<ListLine>) {
-        let (worn, others) = self.listed();
-        let head = |name: &str, count: usize| ListLine { name: name.to_owned(), note: count.to_string(), is_label: true, ..ListLine::default() };
-        let (mut paths, mut lines) = (vec![], vec![]);
-        for (name, group, is_worn) in [("Worn", worn, true), ("Garments", others, false)] {
-            paths.push(None);
-            lines.push(head(name, group.len()));
-            for path in group {
-                let file = &self.now.files[path];
-                let is_changed = self.saved.get(path) != Some(file);
-                let tool = if is_worn { LineTool::new(Icon::EYE, "Take off") } else { LineTool::new(Icon::ADD, "Wear") };
-                lines.push(ListLine {
-                    sign: Some(LineSign::File(kind_of(path.file().as_ref()).0)),
-                    name: short(path.as_str(), GARMENTS).to_owned(),
-                    note: if is_changed { format!("{}, changed", file.slot.name()) } else { file.slot.name().to_owned() },
-                    tools: vec![tool.on(is_worn)],
-                    ..ListLine::default()
-                });
-                paths.push(Some(path));
-            }
-        }
-        for (path, why) in &self.wrong {
-            paths.push(None);
-            lines.push(ListLine {
-                sign: Some(LineSign::Icon(Icon::WARNING, Ink::Tone(Tone::Warning))),
-                name: short(path, GARMENTS).to_owned(),
-                note: why.clone(),
-                tone: Some(Tone::Warning),
+    /// The material file that a garment has.
+    fn fabric(&self, file: &GarmentFile) -> Option<&Arc<Material3D>> {
+        self.bench.materials(false).get(&file.fabric)
+    }
+
+    /// `outer · leather`
+    fn says(&self, file: &GarmentFile) -> String {
+        let fabric = short(file.fabric.as_str(), MATERIALS);
+        if fabric.is_empty() { file.slot.name().to_owned() } else { format!("{} \u{b7} {}", file.slot.name(), fabric.replace('_', " ")) }
+    }
+
+    fn shot(&self, garment: &AssetPath, file: &GarmentFile) -> Shown {
+        self.shots.as_ref().map_or_else(Shown::default, |shots| shots.garment(garment, file, self.bench.materials(false)))
+    }
+
+    fn lines(&self) -> Vec<ListLine> {
+        let layers = self.layers().into_iter();
+        let line = |path: &AssetPath| {
+            let file = self.now.files.get(path);
+            let is_hidden = self.hidden.contains(path);
+            let eye = if is_hidden { LineTool::new(Icon::EYE_OFF, "Show in the viewport") } else { LineTool::new(Icon::EYE, "Hide in the viewport") };
+            let shown = file.map(|file| self.shot(path, file)).unwrap_or_default();
+            let tint = self.now.worn.iter().find(|own| own.garment == *path).map_or(Color::WHITE, |own| own.tint);
+            let color = file.and_then(|file| self.fabric(file)).map(|fabric| fabric.base_color);
+            let color = color.map(|color| Color { r: color.x * tint.r, g: color.y * tint.g, b: color.z * tint.b, a: 1.0 });
+            ListLine {
+                sign: Some(LineSign::File(kind_of(path.file().as_ref()).0)),
+                picture: shown.shot.map(|shot| shot.over(f32::MAX).clone()),
+                is_pictured: true,
+                name: spoken(path),
+                second: Some(file.map_or_else(|| "garment file not found".to_owned(), |file| self.says(file))),
+                dots: color.map(|color| (color, "Color of the fabric")).into_iter().collect(),
+                tools: vec![LineTool::new(Icon::CLOSE, "Take off"), LineTool { is_kept: true, ..eye.on(is_hidden) }],
+                is_quiet: is_hidden,
                 ..ListLine::default()
-            });
+            }
+        };
+        layers.map(line).collect()
+    }
+
+    /// The slots that have garments in the project and nothing on, in words.
+    fn empty_slots(&self) -> String {
+        let slot_of = |own: &Garment3D| self.now.files.get(&own.garment).map(|file| file.slot);
+        let is_free = |slot: &GarmentSlot| {
+            let has_some = self.now.files.values().any(|file| file.slot == *slot);
+            has_some && !self.now.worn.iter().filter_map(slot_of).any(|worn| slot.replaces(worn))
+        };
+        GarmentSlot::ALL.into_iter().filter(is_free).map(GarmentSlot::name).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The garment of a line or a card.
+    fn at(&self, list: &str, line: usize) -> Option<AssetPath> {
+        match list {
+            LIST => self.layers().get(line).map(|path| (*path).clone()),
+            _ => self.shelf().garment(line).cloned(),
         }
-        (paths, lines)
     }
 
     fn changed(&mut self) {
+        self.shelf_stands.get_mut().take();
         self.revision += 1;
         self.said = None;
     }
 
     /// Keeps how it is for a step back. `about` says what the step changes.
     fn step(&mut self, about: Option<(AssetPath, String)>) {
+        self.keep(self.now.clone(), about);
+    }
+
+    fn keep(&mut self, before: State, about: Option<(AssetPath, String)>) {
         if about.is_none() || self.about != about {
-            self.back.push(self.now.clone());
+            self.back.push(before);
             if self.back.len() > MOST_STEPS {
                 self.back.remove(0);
             }
@@ -229,6 +343,7 @@ impl Outfit {
             own.garment != *garment && (was_worn || !other.is_some_and(|other| slot.replaces(other)))
         };
         self.now.worn.retain(stays);
+        self.hidden.remove(garment);
         if !was_worn {
             self.now.worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
         }
@@ -248,154 +363,389 @@ impl Outfit {
             change(own);
         }
     }
+}
 
-    fn page(&self, garment: &AssetPath, file: &GarmentFile) -> horizon_ui::details::Page {
-        let worn = self.now.worn.iter().find(|own| own.garment == *garment);
-        let tool = match worn {
-            Some(_) => Tool::new(WEAR, "Take Off").with_variant(Variant::Secondary),
-            None => Tool::new(WEAR, "Wear").with_variant(Variant::Primary),
+impl Outfit {
+    /// Leaves a garment out of the viewport, or shows it again. It stays worn.
+    fn hide(&mut self, garment: &AssetPath) {
+        if !self.hidden.remove(garment) {
+            self.hidden.insert(garment.clone());
+        }
+        self.changed();
+    }
+
+    fn build_worn(&self, parts: &mut Parts<'_>) {
+        parts.head(WORN, "Worn", vec![Tool::words("outer to inner")]);
+        let chosen = self.chosen.as_ref().and_then(|chosen| self.layers().iter().position(|path| *path == chosen));
+        let lines: Rc<dyn LineSource> = Rc::new(self.lines());
+        parts.list(LIST, Rows::new(lines).chosen(chosen).empty("Nothing worn. Double-click a garment or drag it onto the figure."));
+        let empty = self.empty_slots();
+        if !empty.is_empty() && !self.now.worn.is_empty() {
+            parts.words(HELP, format!("Empty slots: {empty}"), Tone::Neutral);
+        }
+        parts.rule("rule");
+        let Some((wearer, there)) = self.wearer.as_ref().filter(|_| self.is_selected) else {
+            return parts.words(APPLIES, "To dress an entity in this outfit, select one with this model in the scene.", Tone::Neutral);
         };
-        let known = self.saved.get(garment);
-        let is_new = |of: fn(&GarmentFile) -> String| known.is_some_and(|known| of(known) != of(file));
+        let name = &wearer.name;
+        let (says, why) = if *there == self.now.worn {
+            (format!("{name} wears this outfit in the scene."), format!("{name} already wears this outfit"))
+        } else {
+            (format!("{name} wears something else in the scene. Apply replaces it with this outfit."), String::new())
+        };
+        parts.words(APPLIES, says, Tone::Neutral);
+        let apply = Tool::new(APPLY, format!("Apply to {name}")).with_variant(Variant::Primary);
+        parts.actions(SCENE, vec![apply.with_tip(format!("Writes the garments into the entity {name}. Ctrl+Z in the scene takes it back.")).off_because(why)]);
+    }
 
-        let mut blocks = vec![Block::Tools(vec![tool]), Block::section("Garment")];
-        let names = GarmentSlot::NAMES.map(str::to_owned).to_vec();
-        let slot = Holds::Choice { names, chosen: GarmentSlot::ALL.iter().position(|slot| *slot == file.slot).unwrap_or(0) };
-        let tip = "Only one garment is worn in each slot. full replaces top and legs.";
-        blocks.push(Block::Row(PageRow::new(SLOT, "Slot", slot).tipped(tip).changed(is_new(|file| file.slot.name().to_owned()))));
-        blocks.push(Block::Row(PageRow::value("Model", file.model.as_str())));
-        let bone = Holds::Text { text: file.bone.clone(), hint: "none".to_owned(), is_code: false, is_wrong: false };
-        let tip = "The bone that a model without bones follows, for example head";
-        blocks.push(Block::Row(PageRow::new(BONE, "Bone", bone).tipped(tip).changed(is_new(|file| file.bone.clone()))));
-        let covers = if file.covers.is_empty() { "nothing".to_owned() } else { file.covered().join(", ") };
-        let tip = "Parts of the body that aren't drawn while the garment is worn";
-        blocks.push(Block::Row(PageRow::value("Covers", covers).tipped(tip).changed(is_new(|file| file.covered().join(", ")))));
-        let finds = if self.finds.is_some() { "Comparing the garment with the body" } else { "" };
-        let detect = Tool::new(COVERS, "Detect Covers").with_variant(Variant::Secondary).off_because(finds);
-        blocks.push(Block::Tools(vec![detect.with_tip("Finds the parts of the body that are completely hidden by the garment")]));
-
-        blocks.push(Block::section("Fabric"));
-        let mut names = vec!["From the model".to_owned()];
-        names.extend(self.materials.iter().map(|path| short(path, MATERIALS).to_owned()));
-        let chosen = self.materials.iter().position(|path| path == file.fabric.as_str()).map_or(0, |at| at + 1);
-        let fabric = PageRow::new(FABRIC, "Material", Holds::Choice { names, chosen });
-        blocks.push(Block::Row(fabric.changed(is_new(|file| file.fabric.as_str().to_owned()))));
-        if let Some(worn) = worn {
-            let tint = Holds::Color { color: worn.tint, usual: String::new(), has_opacity: false, offers: vec![], title: "Tint".to_owned() };
-            blocks.push(Block::Row(PageRow::new(TINT, "Tint", tint).tipped("Set in Garment3D, not in the file").changed(worn.tint != Color::WHITE)));
-            let denier = Holds::Number { value: f64::from(worn.denier), range: [0.0, 100.0], step: 5.0, unit: Unit::NONE, has_slider: true, is_whole: true };
-            let tip = "Density of a sheer fabric, set in Garment3D. 0 uses the value of the material.";
-            blocks.push(Block::Row(PageRow::new(DENIER, "Denier", denier).tipped(tip).changed(worn.denier > 0.0)));
+    fn build_shelf(&self, parts: &mut Parts<'_>) {
+        parts.field(SEARCH, Field { is_search: true, hint: "Search by name, slot or fabric", ..Field::new(&self.search) });
+        let chip = |id: &str, name: &str, is_chosen: bool| Tool::new(id, name).chosen(is_chosen);
+        let mut chips = vec![chip(ALL, ALL, self.slot.is_none())];
+        for slot in GarmentSlot::ALL {
+            if self.now.files.values().any(|file| file.slot == slot) || self.slot == Some(slot) {
+                chips.push(chip(slot.name(), &capital(slot.name()), self.slot == Some(slot)));
+            }
         }
-
-        blocks.push(Block::noted("Support", "less soft motion"));
-        let (mut support, mut before) = (file.support, known.map_or(file.support, |known| known.support));
-        for ((name, share), before) in Support3D::NAMES.into_iter().zip(support.shares()).zip(before.shares()) {
-            let mut title = name.to_owned();
-            title[..1].make_ascii_uppercase();
-            blocks.push(Block::Row(PageRow::new(format!("support {name}"), title, percent(*share)).changed(*share != *before)));
-        }
-        horizon_ui::details::Page {
-            blocks,
-            is_small: true,
-            ..horizon_ui::details::Page::new(garment.as_str(), short(garment.as_str(), GARMENTS), garment.as_str())
+        parts.tools(SLOTS, chips);
+        let shelf = self.shelf();
+        let chosen = self.chosen.as_ref().and_then(|chosen| shelf.place(chosen));
+        let empty = if self.now.files.is_empty() {
+            "No garments in this project. A garment is a model with a .garment.hor file beside it."
+        } else {
+            "No garment matches the search."
+        };
+        parts.cards(CARDS, Cards::new(shelf).chosen(chosen).empty(empty));
+        for (part, (path, why)) in WRONG.into_iter().zip(&self.wrong) {
+            parts.words(part, format!("Can't read {}: {why}", path.rsplit('/').next().unwrap_or(path)), Tone::Danger);
         }
     }
 
-    fn wants(&mut self, of: DetailsEvent) {
-        let Some(garment) = self.chosen.clone() else { return };
-        match of {
-            DetailsEvent::Pressed(id) if id == WEAR => self.toggle(&garment),
-            DetailsEvent::Pressed(id) if id == COVERS => self.find_covers(&garment),
-            DetailsEvent::Chose(id, at) if id == SLOT => {
-                if let Some(slot) = GarmentSlot::ALL.get(at).copied() {
-                    self.change(&garment, SLOT, |file| file.slot = slot);
-                    // It may lie where something else is worn now.
-                    let files = &self.now.files;
-                    let is_free = |own: &Garment3D| own.garment == garment || files.get(&own.garment).is_none_or(|other| !slot.replaces(other.slot));
-                    if self.now.worn.iter().any(|own| own.garment == garment) {
-                        self.now.worn.retain(is_free);
+    /// The cards that the search and the chosen slot leave.
+    fn shelf(&self) -> Rc<Shelf> {
+        let mut cached = self.shelf_stands.borrow_mut();
+        let stands = cached.get_or_insert_with(|| {
+            let words: Vec<_> = self.search.split_whitespace().map(str::to_lowercase).collect();
+            let mut stands: Vec<_> = self.now.files.iter().filter_map(|(path, file)| {
+                if self.slot.is_some_and(|slot| slot != file.slot) {
+                    return None;
+                }
+                let name = spoken(path);
+                let says = self.says(file);
+                if !words.is_empty() {
+                    let all = format!("{name} {} {says}", short(path.as_str(), GARMENTS)).to_lowercase();
+                    if !words.iter().all(|word| all.contains(word)) {
+                        return None;
                     }
                 }
+                Some(shelf::Stand {
+                    garment: path.clone(),
+                    name,
+                    says,
+                    file: file.clone(),
+                    is_worn: self.is_worn(path),
+                    is_changed: self.saved.get(path) != Some(file),
+                })
+            }).collect();
+            stands.sort_by(|a, b| (a.file.slot, &a.name).cmp(&(b.file.slot, &b.name)));
+            stands.into()
+        });
+        Rc::new(Shelf {
+            stands: stands.clone(),
+            shots: self.shots.clone(),
+            materials: self.bench.materials(false).clone(),
+        })
+    }
+}
+
+/// The material of a garment, edited in the place of the page.
+impl Outfit {
+    fn edit_fabric(&mut self, garment: &AssetPath) {
+        let Some(fabric) = self.now.files.get(garment).map(|file| file.fabric.clone()).filter(|fabric| self.now.materials.contains_key(fabric)) else { return };
+        self.bench.choose(fabric);
+        (self.edits, self.about) = (Some(garment.clone()), None);
+        self.changed();
+    }
+
+    /// The garments that have the material in front.
+    fn users(&self) -> Vec<(&AssetPath, &GarmentFile)> {
+        let of = self.bench.chosen();
+        self.now.files.iter().filter(|(_, file)| of == Some(&file.fabric)).map(|(path, file)| (path, &**file)).collect()
+    }
+
+    fn build_material(&self, side: Side, parts: &mut Parts<'_>) {
+        let now = &self.now.materials;
+        match side {
+            Side::Left => {
+                let user = |(path, file): (&AssetPath, &GarmentFile)| {
+                    let worn = if self.is_worn(path) { " \u{b7} worn" } else { "" };
+                    User { name: spoken(path), says: format!("{}{worn}", file.slot.name()), shot: self.shot(path, file).shot }
+                };
+                let users: Vec<_> = self.users().into_iter().map(user).collect();
+                let uses = |material: &AssetPath| self.now.files.values().filter(|file| file.fabric == *material).count();
+                self.bench.build_family(now, &users, uses, parts);
             }
-            DetailsEvent::Chose(id, at) if id == FABRIC => {
-                let fabric = at.checked_sub(1).and_then(|at| self.materials.get(at)).map_or(AssetPath::default(), |path| AssetPath::new(path));
-                self.change(&garment, FABRIC, |file| file.fabric = fabric);
+            Side::Cards => self.bench.build_wear(parts),
+            Side::Right => self.bench.build_values(now, parts),
+        }
+    }
+
+    /// Takes what came of something in the panels of the material.
+    fn material_done(&mut self, before: State, done: Done) {
+        let is_other = before.materials != self.now.materials;
+        let about = |of: &Self, word: String| of.bench.chosen().map(|material| (material.clone(), word));
+        match done {
+            Done::Changed(word) if is_other => {
+                let about = word.and_then(|word| about(self, word));
+                self.keep(before, about);
             }
-            DetailsEvent::Typed(id, text) if id == BONE => self.change(&garment, BONE, |file| file.bone = text.trim().to_owned()),
-            DetailsEvent::Colored(id, color) if id == TINT => self.dye(&garment, TINT, |own| own.tint = as_written(color)),
-            // The next color is a step of its own.
-            DetailsEvent::Picked(_) | DetailsEvent::Left(_) | DetailsEvent::Entered(_) => self.about = None,
-            DetailsEvent::Number(id, value) if id == DENIER => self.dye(&garment, DENIER, |own| own.denier = value as f32),
-            DetailsEvent::Number(id, value) => {
-                let at = Support3D::NAMES.iter().position(|name| id.strip_prefix("support ") == Some(*name));
-                if let Some(at) = at {
-                    // 0.15 and not 0.1500034.
-                    let share = (value.clamp(0.0, 1.0) * 100.0).round() as f32 / 100.0;
-                    self.change(&garment, &id, |file| *file.support.shares()[at] = share);
+            // The next change is a step of its own.
+            Done::Changed(_) => self.about = None,
+            Done::Made(material) => {
+                self.keep(before, None);
+                // A variant is made for the garment that somebody came from.
+                if let Some(file) = self.edits.as_ref().and_then(|garment| self.now.files.get_mut(garment)) {
+                    Rc::make_mut(file).fabric = material;
                 }
             }
-            _ => {}
+            Done::Shows(user, _) => {
+                self.chosen = self.users().get(user).map(|(path, _)| (*path).clone());
+                self.edits = None;
+                self.changed();
+            }
+            Done::OpenSource(path) => self.open_source = Some(self.root.join(path.as_str())),
+            Done::Looked => self.changed(),
         }
     }
 }
 
+/// `Outer` for `outer`.
+fn capital(word: &str) -> String {
+    let mut word = word.to_owned();
+    if let Some(first) = word.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    word
+}
+
 impl PageModel for Outfit {
     fn build(&self, side: Side, parts: &mut Parts<'_>) {
-        match (side, self.chosen.as_ref().and_then(|path| Some((path, self.now.files.get(path)?)))) {
-            (Side::Left, _) => {
-                if let Some((wearer, there)) = self.wearer.as_ref().filter(|_| self.is_selected) {
-                    let is_there = *there == self.now.worn;
-                    let apply = Tool::new(APPLY, format!("Apply to {}", wearer.name)).with_tip("Writes the Garment3D components of the entity");
-                    let apply = apply.with_variant(if is_there { Variant::Secondary } else { Variant::Primary });
-                    parts.buttons(SCENE, vec![apply.off_because(if is_there { "The entity already wears this outfit" } else { "" })]);
-                } else {
-                    parts.words(SCENE, "Select an entity with this model in the scene to apply the outfit to it.", Tone::Neutral);
-                }
-                let (paths, lines) = self.lines();
-                let chosen = self.chosen.as_ref().and_then(|chosen| paths.iter().position(|path| *path == Some(chosen)));
-                let lines: Rc<dyn LineSource> = Rc::new(lines);
-                parts.list(LIST, Rows::new(lines).chosen(chosen));
-            }
-            (Side::Right, Some((garment, file))) => parts.details(PAGE, self.page(garment, file)),
-            (Side::Right, None) if self.now.files.is_empty() => {
-                parts.words(HELP, "No garments in the project. A garment is a model with a .garment.hor file.", Tone::Neutral);
-            }
-            (Side::Right, None) => parts.words(HELP, "Select a garment to edit it.", Tone::Neutral),
+        if self.edits.is_some() {
+            return self.build_material(side, parts);
+        }
+        match side {
+            Side::Left => self.build_worn(parts),
+            Side::Cards => self.build_shelf(parts),
+            Side::Right => match self.chosen.as_ref().and_then(|path| Some((path, self.now.files.get(path)?))) {
+                Some((garment, file)) => parts.details(PAGE, self.page(garment, file)),
+                None => parts.words(HELP, "Select a garment to edit its slot, fabric and fit.", Tone::Neutral),
+            },
         }
     }
 
-    fn tip(&self, list: &'static str, line: usize) -> Option<String> {
-        let garment = self.lines().0.get(line).copied().flatten().filter(|_| list == LIST)?.clone();
-        let twice = if self.is_worn(&garment) { "take it off" } else { "wear it" };
-        Some(format!("{}\nClick to edit, double-click to {twice}", garment.as_str()))
+    fn has_cards(&self) -> bool {
+        true
     }
 
-    fn heard(&mut self, _: Side, _: &'static str, said: Said) {
-        let at = |line: usize| self.lines().0.get(line).copied().flatten().cloned();
+    fn tip(&self, list: &'static str, line: usize) -> Option<String> {
+        if self.edits.is_some() {
+            return self.bench.tip(&self.now.materials, list, line, "Open the garment in the Outfit page");
+        }
+        if list == CARDS {
+            return CardSource::tip(&*self.shelf(), line);
+        }
+        let garment = self.at(list, line)?;
+        Some(format!("{}\nClick to edit, double-click to take it off", garment.as_str()))
+    }
+
+    fn heard(&mut self, _: Side, part: &'static str, said: Said) {
+        if self.edits.is_some() {
+            let before = self.now.clone();
+            let done = self.bench.heard(&mut self.now.materials, part, said);
+            return self.material_done(before, done);
+        }
         match said {
+            Said::Typed(text) => {
+                self.search = text;
+                self.changed();
+            }
             Said::Chose(line) => {
-                if let Some(garment) = line.and_then(at) {
+                if let Some(garment) = line.and_then(|line| self.at(part, line)) {
                     self.chosen = Some(garment);
                     self.changed();
                 }
             }
             Said::Took(line, taken) => {
-                let Some(garment) = at(line) else { return };
+                let Some(garment) = self.at(part, line) else { return };
                 self.chosen = Some(garment.clone());
                 self.changed();
                 if matches!(taken, Taken::Twice | Taken::Entered) {
                     self.toggle(&garment);
                 }
             }
-            Said::Tool(line, _) => {
-                if let Some(garment) = at(line) {
-                    self.toggle(&garment);
+            Said::Tool(line, tool) if part == LIST => {
+                if let Some(garment) = self.at(part, line) {
+                    if tool == 0 { self.toggle(&garment) } else { self.hide(&garment) }
                 }
             }
+            Said::Lifted(line) => {
+                self.lifts = self.at(part, line);
+                self.revision += 1;
+            }
             Said::Details(of) => self.wants(of),
+            Said::Pressed(id) if part == SLOTS => {
+                self.slot = GarmentSlot::of_name(&id);
+                self.changed();
+            }
             Said::Pressed(id) if id == APPLY => self.applies = true,
             _ => {}
+        }
+    }
+
+    fn menu(&self, list: &'static str, line: usize) -> MenuEntries<u32> {
+        let mut menu = MenuEntries::new();
+        let garment = self.at(list, line).filter(|_| self.edits.is_none());
+        if let Some(garment) = &garment {
+            let is_worn = self.is_worn(garment);
+            menu.add(if is_worn { "Take Off" } else { "Wear" }, MENU_WEAR);
+            if is_worn {
+                menu.add(if self.hidden.contains(garment) { "Show" } else { "Hide" }, MENU_HIDE);
+            }
+            menu.add_separator();
+            menu.add("Detect Covers", MENU_COVERS).enabled = self.finds.is_none();
+            let is_changed = self.now.files.get(garment) != self.saved.get(garment);
+            menu.add("Discard Changes", MENU_RESET).enabled = is_changed;
+        }
+        *self.menu_of.borrow_mut() = garment;
+        menu
+    }
+
+    fn picked(&mut self, entry: u32) {
+        let Some(garment) = self.menu_of.take() else { return };
+        self.chosen = Some(garment.clone());
+        self.changed();
+        match entry {
+            MENU_WEAR => self.toggle(&garment),
+            MENU_HIDE => self.hide(&garment),
+            MENU_COVERS => self.find_covers(&garment),
+            _ => {
+                if let Some(saved) = self.saved.get(&garment).cloned() {
+                    self.step(None);
+                    self.now.files.insert(garment, saved);
+                }
+            }
+        }
+    }
+
+    fn carries(&self, list: &'static str, line: usize) -> Option<String> {
+        if self.edits.is_some() {
+            return self.bench.carries(list, line);
+        }
+        self.at(list, line).filter(|_| list == CARDS).map(|garment| spoken(&garment))
+    }
+
+    fn lands(&self, list: &'static str, over: Option<(usize, f32)>) -> Option<Landing> {
+        self.edits.as_ref().and_then(|_| self.bench.lands(list, over))
+    }
+
+    fn back(&self) -> Option<&'static str> {
+        self.edits.as_ref().map(|_| "Outfit")
+    }
+
+    fn go_back(&mut self) {
+        if let Some(garment) = self.edits.take() {
+            self.chosen = Some(garment);
+            self.about = None;
+            self.changed();
+        }
+    }
+
+    fn held(&self) -> Option<CarriedCard> {
+        let garment = self.lifts.as_ref()?;
+        let file = self.now.files.get(garment)?;
+        let does = if self.is_worn(garment) {
+            vec!["Already worn".to_owned()]
+        } else {
+            let slot_of = |own: &Garment3D| self.now.files.get(&own.garment).map(|file| file.slot);
+            let replaced = self.now.worn.iter().filter(|own| slot_of(own).is_some_and(|other| file.slot.replaces(other)));
+            let replaced = replaced.map(|own| spoken(&own.garment)).collect::<Vec<_>>().join(" and ");
+            let wears = format!("Drop to wear as {}", file.slot.name());
+            if replaced.is_empty() { vec![wears] } else { vec![wears, format!("Replaces {replaced}")] }
+        };
+        let image = self.shot(garment, file).shot.map(|shot| shot.over(f32::MAX).clone());
+        Some(CarriedCard { name: spoken(garment), says: self.says(file), image, does })
+    }
+
+    fn dropped(&mut self, is_in_view: bool) {
+        let Some(garment) = self.lifts.take() else { return };
+        self.revision += 1;
+        if is_in_view && !self.is_worn(&garment) {
+            self.toggle(&garment);
+            self.chosen = Some(garment);
+        }
+    }
+
+    fn compares(&self) -> Option<bool> {
+        Some(self.shows_saved)
+    }
+
+    fn compare(&mut self, shows_saved: bool) {
+        if std::mem::replace(&mut self.shows_saved, shows_saved) != shows_saved {
+            self.revision += 1;
+        }
+    }
+
+    fn has_picks(&self) -> bool {
+        true
+    }
+
+    fn found(&mut self, part: Option<ComponentId>, is_clicked: bool) {
+        self.over = part.and_then(|part| self.parts.iter().position(|own| *own == part)).and_then(|at| self.shown.get(at)).cloned();
+        if !is_clicked {
+            return;
+        }
+        match (self.over.clone(), self.edits.is_some()) {
+            (Some(garment), true) => self.edit_fabric(&garment),
+            // The material stays open, what is beside the clothes isn't about it.
+            (None, true) => {}
+            (over, false) => {
+                self.chosen = over;
+                self.changed();
+            }
+        }
+    }
+
+    fn note(&self) -> Option<String> {
+        self.over.as_ref().map(spoken)
+    }
+
+    fn key(&mut self, key: Key, held: Modifiers) -> bool {
+        if self.edits.is_some() {
+            match key {
+                Key::Escape => self.go_back(),
+                Key::Delete if held == Modifiers::default() => {
+                    let before = self.now.clone();
+                    let done = self.bench.remove_effect(&mut self.now.materials);
+                    self.material_done(before, done);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let Some(garment) = self.chosen.clone().filter(|garment| self.is_worn(garment)) else { return false };
+        match key {
+            Key::Delete if held == Modifiers::default() => self.toggle(&garment),
+            Key::H if held == Modifiers::default() => self.hide(&garment),
+            _ => return false,
+        }
+        true
+    }
+
+    fn files_changed(&mut self, files: &[PathBuf]) {
+        self.bench.files_changed(files);
+        if let Some(shots) = self.shots.as_ref().filter(|_| Shots::affected_by(files)) {
+            shots.forget();
+            self.revision += 1;
         }
     }
 
@@ -404,22 +754,37 @@ impl PageModel for Outfit {
     }
 
     fn learn(&mut self, names: &Index) {
-        if self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
+        if self.writes.is_pending() || self.looks.as_ref().is_some_and(|known| known.is(&names.looks)) {
             return;
         }
         let texts = names.looks.texts();
-        self.materials = texts.keys().filter(|path| path.ends_with(MATERIALS)).cloned().collect();
+        let materials: Texts = texts.iter().filter(|(path, _)| path.ends_with(MATERIALS)).map(|(path, text)| (AssetPath::new(path), Rc::from(&**text))).collect();
         let mut files = BTreeMap::new();
+        let mut saved_texts = Texts::new();
         self.wrong.clear();
         for (path, text) in texts.iter().filter(|(path, _)| path.ends_with(GARMENTS)) {
             match GarmentFile::read(text) {
-                Ok(file) => drop(files.insert(AssetPath::new(path), Rc::new(file))),
+                Ok(file) => {
+                    let path = AssetPath::new(path);
+                    saved_texts.insert(path.clone(), Rc::from(text.as_str()));
+                    files.insert(path, Rc::new(file));
+                }
                 Err(why) => self.wrong.push((path.clone(), why)),
             }
         }
         self.looks = Some(names.looks.clone());
+        self.shelf_stands.get_mut().take();
         self.revision += 1;
-        if files == self.saved {
+        let is_known = self.bench.knows(&materials);
+        if !is_known {
+            self.bench.learn(materials, &mut self.now.materials);
+        }
+        if is_known && files == self.saved {
+            for (path, text) in saved_texts {
+                if self.now.files.get(&path) == self.saved.get(&path) {
+                    self.saved_texts.insert(path, text);
+                }
+            }
             return;
         }
         // What was changed here and isn't saved stays, and is still known by what the file had before. If that is something else now, it
@@ -429,9 +794,12 @@ impl PageModel for Outfit {
             if let Some(before) = self.saved.get(path).filter(|before| *before != file && files.get(path) != Some(file)) {
                 now.insert(path.clone(), file.clone());
                 files.insert(path.clone(), before.clone());
+                if let Some(text) = self.saved_texts.get(path) {
+                    saved_texts.insert(path.clone(), text.clone());
+                }
             }
         }
-        (self.now.files, self.saved) = (now, files);
+        (self.now.files, self.saved, self.saved_texts) = (now, files, saved_texts);
         // The steps before know the old files.
         (self.back, self.forth, self.about) = (vec![], vec![], None);
     }
@@ -452,6 +820,7 @@ impl PageModel for Outfit {
                 self.step(None);
             }
             self.now.worn = worn;
+            self.shelf_stands.get_mut().take();
         }
     }
 
@@ -466,15 +835,21 @@ impl PageModel for Outfit {
     }
 
     fn show(&mut self, world: &mut World, figure: EntityId, is_in_front: bool) {
+        let before = self.wearer.as_ref().filter(|_| self.shows_saved).map(|(_, worn)| worn);
+        let mut worn = if is_in_front { before.unwrap_or(&self.now.worn).clone() } else { vec![] };
+        worn.retain(|own| !self.hidden.contains(&own.garment));
         if is_in_front {
-            if let Some(looks) = &self.looks {
-                looks.provide(world);
-            }
-            // As they are here, which no file says yet.
-            Garments3D::new(self.now.files.iter().map(|(path, file)| (path.clone(), (**file).clone()))).provide(world);
+            // Only worn garments are submitted to this preview world.
+            Materials3D::clone(self.bench.materials(self.shows_saved)).provide(world);
+            let files = if self.shows_saved { &self.saved } else { &self.now.files };
+            let worn_files = worn.iter().filter_map(|own| {
+                let file = files.get(&own.garment)?;
+                Some((own.garment.clone(), (**file).clone()))
+            });
+            Garments3D::new(worn_files).provide(world);
         }
         self.parts.retain(|part| world.component::<Garment3D>(*part).is_some());
-        let worn = if is_in_front { &self.now.worn[..] } else { &[] };
+        self.shown = worn.iter().map(|own| own.garment.clone()).collect();
         for (at, own) in worn.iter().enumerate() {
             match self.parts.get(at) {
                 Some(part) => {
@@ -492,29 +867,43 @@ impl PageModel for Outfit {
     }
 
     fn poll(&mut self) -> bool {
-        let Some((garment, answer)) = self.finds.take() else { return false };
+        if self.shots.as_ref().is_some_and(|shots| shots.poll()) {
+            self.revision += 1;
+        }
+        let (has_images, finds_images) = self.bench.poll();
+        self.revision += u64::from(has_images);
+        let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy());
+        let Some((garment, answer)) = self.finds.take() else { return draws };
         match answer.try_recv() {
             Err(TryRecvError::Empty) => self.finds = Some((garment, answer)),
             Ok(found) => self.take_covers(&garment, found),
             Err(TryRecvError::Disconnected) => self.take_covers(&garment, Err("the comparison stopped unexpectedly".into())),
         }
-        self.finds.is_some()
+        draws || self.finds.is_some()
     }
 
     fn status(&self) -> (String, bool) {
         if let Some(said) = &self.said {
             return said.clone();
         }
+        if self.edits.is_some() {
+            let count = self.bench.unsaved(&self.now.materials).len();
+            return (if count == 0 { "No changes".to_owned() } else { format!("{} changed", counted(count, "material")) }, false);
+        }
         let count = counted(self.now.files.len(), "garment");
-        (format!("{count}, {} worn. Double-click a garment to wear it or to take it off.", self.now.worn.len()), false)
+        (format!("{count}, {} worn", self.now.worn.len()), false)
     }
 
     fn title(&self) -> String {
+        if let Some((garment, material)) = self.edits.as_ref().zip(self.bench.chosen()) {
+            return format!("{}, opened from {}", name_of(material), spoken(garment));
+        }
         self.chosen.as_ref().map(|path| path.as_str().rsplit('/').next().unwrap_or_default().to_owned()).unwrap_or_default()
     }
 
     fn unsaved(&self) -> Vec<PathBuf> {
-        self.changes().map(|path| self.root.join(path.as_str())).collect()
+        let garments = self.changes().map(|path| self.root.join(path.as_str()));
+        garments.chain(self.bench.unsaved(&self.now.materials)).collect()
     }
 
     fn steps(&self) -> [bool; 2] {
@@ -524,53 +913,137 @@ impl PageModel for Outfit {
     fn history(&mut self, redo: bool) {
         let (from, to) = if redo { (&mut self.forth, &mut self.back) } else { (&mut self.back, &mut self.forth) };
         let Some(state) = from.pop() else { return };
-        to.push(std::mem::replace(&mut self.now, state));
+        let before = std::mem::replace(&mut self.now, state);
+        if before.materials != self.now.materials {
+            self.bench.read_again(&self.now.materials);
+            // The variant that was in front is gone, and what the garment has now takes its place.
+            if self.bench.chosen().is_none() {
+                match self.edits.as_ref().and_then(|garment| self.now.files.get(garment)).filter(|file| self.now.materials.contains_key(&file.fabric)) {
+                    Some(file) => self.bench.choose(file.fabric.clone()),
+                    None => self.edits = None,
+                }
+            }
+        }
+        to.push(before);
         self.about = None;
         self.changed();
         self.said = Some((if redo { "Redo" } else { "Undo" }.to_owned(), false));
     }
 
+    fn take_source_request(&mut self) -> Option<PathBuf> {
+        self.open_source.take()
+    }
+
     fn save(&mut self) -> Result<(), String> {
-        let changes: Vec<_> = self.changes().cloned().collect();
-        let (clash, changes): (Vec<_>, Vec<_>) = changes.into_iter().partition(|path| self.on_disk(path).as_ref() != self.saved.get(path).map(|file| &**file));
-        for path in &changes {
-            self.write(path)?;
-        }
-        if !changes.is_empty() {
-            self.changed();
-            self.about = None;
-            self.said = Some((format!("Saved {}", counted(changes.len(), "garment")), false));
-        }
-        self.asks = clash;
+        let writing = |path: &Path| self.writes.writing(path);
+        let mut writes = self.now.files.iter()
+            .filter(|(path, file)| self.saved.get(*path) != Some(*file) || writing(Path::new(path.as_str())))
+            .map(|(path, _)| self.garment_plan(path, false))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.asks.clear();
+        writes.extend(self.bench.save_plans(&self.now.materials, writing));
+        self.writes.writes(self.root.clone(), writes)?;
+        self.about = None;
         Ok(())
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.writes.is_pending()
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        let mut results = Vec::new();
+        while let Some(answer) = self.writes.finish(until) {
+            let complete = match &answer {
+                Ok(TextSaveResult::Update(writes)) => writes.iter().all(|write| matches!(write.result, Ok(ProjectSave::Written))),
+                Ok(TextSaveResult::Copy { result, .. }) => result.is_ok(),
+                Err(_) => false,
+            };
+            let done = match answer {
+                Ok(TextSaveResult::Update(writes)) => {
+                    let done: Vec<_> = writes.into_iter().filter_map(|write| self.finish_write(write).transpose()).collect();
+                    let count = done.iter().filter(|result| result.is_ok()).count();
+                    if count > 0 {
+                        self.changed();
+                        self.said = Some((format!("Saved {}", counted(count, "file")), false));
+                    }
+                    done
+                }
+                Ok(TextSaveResult::Copy { source, target, text, keep_source, result }) => {
+                    let done = result.and_then(|()| {
+                        if !keep_source && self.copy_text(&source).is_ok_and(|current| current == text) {
+                            self.take_other(&source)?;
+                        }
+                        Ok(target)
+                    });
+                    vec![done]
+                }
+                Err(why) => vec![Err(why)],
+            };
+            let succeeded = complete && done.iter().all(Result::is_ok);
+            results.extend(done);
+            if !succeeded {
+                self.writes.keep_copies();
+            }
+            if let Err(why) = self.writes.resume(self.root.clone(), |path| {
+                if path.to_string_lossy().ends_with(MATERIALS) {
+                    return self.bench.saved_bytes(path);
+                }
+                let garment = AssetPath::new(&path.to_string_lossy());
+                self.saved_texts.get(&garment).map(|text| text.as_bytes().to_vec())
+            }) {
+                self.writes.discard_waiting();
+                results.push(Err(why));
+                break;
+            }
+        }
+        results
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.asks).iter().map(|path| self.root.join(path.as_str())).collect()
+        let garments: Vec<_> = std::mem::take(&mut self.asks).iter().map(|path| self.root.join(path.as_str())).collect();
+        garments.into_iter().chain(self.bench.asks()).collect()
     }
 
     fn keep_mine(&mut self, file: &Path) -> Result<(), String> {
-        let path = self.garment_in(file)?;
-        self.write(&path)?;
-        self.changed();
-        Ok(())
+        let write = match self.bench.material_in(&self.now.materials, file) {
+            Some(material) => self.bench.plan(&self.now.materials, &material, true),
+            None => self.garment_plan(&self.garment_in(file)?, true)?,
+        };
+        self.writes.writes(self.root.clone(), vec![write])
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
+        if let Some(material) = self.bench.material_in(&self.now.materials, file) {
+            self.step(None);
+            return self.bench.take_other(&mut self.now.materials, &material);
+        }
         let path = self.garment_in(file)?;
-        let text = std::fs::read_to_string(file).map_err(|why| format!("Can't read {}: {why}", path.as_str()))?;
-        let other = Rc::new(GarmentFile::read(&text).map_err(|why| format!("{}: {why}", path.as_str()))?);
-        self.step(None);
-        self.now.files.insert(path.clone(), other.clone());
-        self.saved.insert(path, other);
+        let resolved = project_file(&self.root, Path::new(path.as_str()))?;
+        match std::fs::read_to_string(&resolved) {
+            Ok(text) => {
+                let other = Rc::new(GarmentFile::read(&text).map_err(|why| format!("{}: {why}", path.as_str()))?);
+                self.step(None);
+                self.now.files.insert(path.clone(), other.clone());
+                self.saved.insert(path.clone(), other);
+                self.saved_texts.insert(path.clone(), text.into());
+            }
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
+                self.step(None);
+                self.now.files.remove(&path);
+                self.saved.remove(&path);
+                self.saved_texts.remove(&path);
+            }
+            Err(why) => return Err(format!("Can't read {}: {why}", path.as_str())),
+        }
+        self.conflicts.remove(&path);
+        self.asks.retain(|asked| asked != &path);
         Ok(())
     }
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
-        let path = self.garment_in(file)?;
-        let text = self.now.files[&path].write()?;
-        crate::editor::write_note(target, text.as_bytes()).map_err(|why| format!("Can't write {}: {}", target.display(), std::io::Error::from(why)))?;
-        self.take_other(file)
+        let text = self.copy_text(file)?;
+        self.writes.copy(self.root.clone(), file.to_owned(), target.to_owned(), text)
     }
 }
 
@@ -578,6 +1051,7 @@ impl PageModel for Outfit {
 mod tests {
     use super::super::wearer::Written3D;
     use super::*;
+    use horizon_ui::details::DetailsEvent;
 
     fn outfit(slots: &[(&str, &str)]) -> Outfit {
         let mut own = Outfit::default();
@@ -591,6 +1065,143 @@ mod tests {
 
     fn path(name: &str) -> AssetPath {
         AssetPath::new(&format!("clothes/{name}.garment.hor"))
+    }
+
+    #[test]
+    fn saving_a_garment_keeps_an_external_edit_until_it_is_confirmed() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let target = own.root.join(garment.as_str());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let original = own.saved[&garment].write().unwrap();
+        own.saved_texts.insert(garment.clone(), Rc::from(original.as_str()));
+        Rc::make_mut(own.now.files.get_mut(&garment).unwrap()).model = AssetPath::new("another.glb");
+
+        let other = format!("// Added outside Hex\n{original}");
+        std::fs::write(&target, &other).unwrap();
+        own.save().unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
+        assert_eq!(own.asks(), [target.clone()]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), other);
+
+        let third = format!("// Another edit\n{original}");
+        std::fs::write(&target, &third).unwrap();
+        own.keep_mine(&target).unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
+        assert_eq!(own.asks(), [target.clone()]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), third);
+        own.keep_mine(&target).unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
+        assert!(own.asks().is_empty());
+        assert!(std::fs::read_to_string(&target).unwrap().contains("another.glb"));
+    }
+
+    #[test]
+    fn a_small_shelf_has_every_card_from_its_first_view() {
+        let mut own = outfit(&[("coat", "outer"), ("shirt", "top"), ("hat", "hat")]);
+        assert_eq!(own.shelf().count(), 3);
+        let mut world = World::new();
+        let figure = world.spawn("Preview");
+        for _ in 0..2 {
+            own.poll();
+            own.show(&mut world, figure, true);
+            assert_eq!(own.shelf().count(), 3);
+        }
+    }
+
+    #[test]
+    fn a_batch_save_preserves_outfit_history_and_queues_newer_edits() {
+        use crate::engine::EngineWorkspaceView;
+        use crate::engine::project_names::ProjectNames;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer"), ("shirt", "top")]);
+        own.root = root.path().to_owned();
+        let [coat, shirt] = [path("coat"), path("shirt")];
+        let paths = [own.root.join(coat.as_str()), own.root.join(shirt.as_str())];
+        std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+        let mut names = ProjectNames::default();
+        for (garment, file) in [&coat, &shirt].into_iter().zip(&paths) {
+            std::fs::write(file, own.saved[garment].write().unwrap()).unwrap();
+        }
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        own.change(&coat, "support arms", |file| file.support.arms = 0.3);
+        own.change(&shirt, "support arms", |file| file.support.arms = 0.4);
+
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save().unwrap();
+        // Simulate the file index reporting only the first completed write in this batch.
+        let before = std::fs::read_to_string(&paths[0]).unwrap();
+        std::fs::write(&paths[0], own.now.files[&coat].write().unwrap()).unwrap();
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        std::fs::write(&paths[0], before).unwrap();
+        assert_eq!(own.back.len(), 2);
+        own.change(&coat, "support arms", |file| file.support.arms = 0.6);
+        own.save().unwrap();
+        own.change(&coat, "support arms", |file| file.support.arms = 0.8);
+        drop(disk);
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
+        assert!(own.asks().is_empty() && own.is_changed());
+        let written = GarmentFile::read(&std::fs::read_to_string(&paths[0]).unwrap()).unwrap();
+        assert_eq!(written.support.arms, 0.6);
+        assert_eq!(own.now.files[&coat].support.arms, 0.8);
+        names.read_now(&own.root, &paths);
+        own.learn(&names.index);
+        own.history(false);
+        assert_eq!(own.now.files[&coat].support.arms, 0.6);
+        assert!(!own.is_changed());
+    }
+
+    #[test]
+    fn a_queued_copy_is_written_after_a_garment_conflict() {
+        use crate::engine::EngineWorkspaceView;
+
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let file = own.root.join(garment.as_str());
+        let copy = file.with_file_name("copy.garment.hor");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let other = r#"let garment = { slot: "outer", model: "other.glb" };"#;
+        std::fs::write(&file, other).unwrap();
+        own.saved_texts.insert(garment.clone(), own.saved[&garment].write().unwrap().into());
+        own.change(&garment, "support arms", |garment| garment.support.arms = 0.5);
+        let disk = EngineWorkspaceView::hold_project_writer();
+        own.save().unwrap();
+        own.save_as(&file, &copy).unwrap();
+        assert!(!copy.exists());
+        drop(disk);
+        assert_eq!(own.finished_saves(None), [Ok(copy.clone())]);
+        assert_eq!(own.asks(), [file.clone()]);
+        assert!(own.is_changed());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), other);
+        let saved = GarmentFile::read(&std::fs::read_to_string(copy).unwrap()).unwrap();
+        assert_eq!(saved.support.arms, 0.5);
+    }
+
+    #[test]
+    fn undo_restores_a_garment_after_accepting_its_deletion() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let target = own.root.join(garment.as_str());
+        own.saved_texts.insert(garment.clone(), own.saved[&garment].write().unwrap().into());
+        own.change(&garment, "support arms", |file| file.support.arms = 0.5);
+        own.save().unwrap();
+        assert!(own.finished_saves(None).is_empty());
+        assert_eq!(own.asks(), [target.clone()]);
+        own.take_other(&target).unwrap();
+        assert!(!own.now.files.contains_key(&garment));
+        own.history(false);
+        own.save().unwrap();
+        assert_eq!(own.finished_saves(None), [Ok(target.clone())]);
+        assert_eq!(GarmentFile::read(&std::fs::read_to_string(target).unwrap()).unwrap().support.arms, 0.5);
     }
 
     fn worn(own: &Outfit) -> Vec<&str> {
@@ -674,7 +1285,9 @@ mod tests {
         own.root = root.clone();
         let [shirt, coat] = ["shirt", "coat"].map(|name| root.join(path(name).as_str()));
         for (name, file) in [("shirt", &shirt), ("coat", &coat)] {
-            std::fs::write(file, own.now.files[&path(name)].write().unwrap()).unwrap();
+            let text = own.now.files[&path(name)].write().unwrap();
+            std::fs::write(file, &text).unwrap();
+            own.saved_texts.insert(path(name), text.into());
         }
         for name in ["shirt", "coat"] {
             own.change(&path(name), "support arms", |file| file.support.arms = 0.5);
@@ -683,6 +1296,7 @@ mod tests {
         let theirs = "let garment = { slot: \"top\", model: \"clothes/other.glb\" };";
         std::fs::write(&shirt, theirs).unwrap();
         own.save().unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert_eq!((own.asks(), own.asks()), (vec![shirt.clone()], vec![]));
         assert_eq!(own.unsaved(), [shirt.clone()], "the other one is written");
         assert_eq!(std::fs::read_to_string(&shirt).unwrap(), theirs);
@@ -691,17 +1305,130 @@ mod tests {
         own.history(false);
         assert_eq!(own.unsaved(), [shirt.clone()], "a step back brings it again");
         own.keep_mine(&shirt).unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert!(!own.is_changed() && std::fs::read_to_string(&shirt).unwrap().contains("arms: 0.5"));
         _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn the_list_has_what_is_worn_first() {
-        let mut own = outfit(&[("shirt", "top"), ("coat", "outer"), ("hat", "hat")]);
-        own.toggle(&path("coat"));
-        let names: Vec<_> = own.lines().1.into_iter().map(|line| line.name).collect();
-        assert_eq!(names, ["Worn", "coat", "Garments", "hat", "shirt"]);
-        own.heard(Side::Left, LIST, Said::Took(4, Taken::Twice));
-        assert_eq!((worn(&own), own.title()), (vec!["coat", "shirt"], "shirt.garment.hor".to_owned()));
+    fn what_is_worn_goes_from_the_outside_to_the_inside_and_the_cards_have_all() {
+        let mut own = outfit(&[("shirt", "top"), ("leather_coat", "outer"), ("hat", "hat"), ("vest", "under")]);
+        for name in ["shirt", "vest", "leather_coat"] {
+            own.toggle(&path(name));
+        }
+        let names: Vec<_> = own.lines().into_iter().map(|line| line.name).collect();
+        assert_eq!(names, ["Leather Coat", "Shirt", "Vest"]);
+        assert_eq!(own.empty_slots(), "hat");
+        let cards = |own: &Outfit| own.shelf().stands.iter().map(|stand| stand.name.clone()).collect::<Vec<_>>();
+        assert_eq!(cards(&own), ["Hat", "Vest", "Shirt", "Leather Coat"]);
+        own.heard(Side::Cards, SEARCH, Said::Typed("coat outer".into()));
+        assert_eq!(cards(&own), ["Leather Coat"]);
+        own.heard(Side::Cards, SEARCH, Said::Typed(String::new()));
+        own.heard(Side::Cards, SLOTS, Said::Pressed("hat".into()));
+        assert_eq!(cards(&own), ["Hat"]);
+        own.heard(Side::Cards, CARDS, Said::Took(0, Taken::Twice));
+        assert!(own.is_worn(&path("hat")) && own.title() == "hat.garment.hor");
+        own.heard(Side::Cards, SLOTS, Said::Pressed(ALL.into()));
+        assert_eq!(cards(&own).len(), 4);
+    }
+
+    #[test]
+    fn a_card_that_is_dropped_on_the_figure_is_worn_and_one_beside_it_is_not() {
+        let mut own = outfit(&[("shirt", "top"), ("dress", "full"), ("jeans", "legs")]);
+        own.toggle(&path("shirt"));
+        own.toggle(&path("jeans"));
+        let dress = own.shelf().place(&path("dress")).unwrap();
+        assert!(own.carries(CARDS, dress).is_some() && own.carries(LIST, 0).is_none());
+        own.heard(Side::Cards, CARDS, Said::Lifted(dress));
+        assert_eq!(own.held().unwrap().does, ["Drop to wear as full", "Replaces Shirt and Jeans"]);
+        own.dropped(false);
+        assert!(own.held().is_none() && own.now.worn.len() == 2);
+        own.heard(Side::Cards, CARDS, Said::Lifted(dress));
+        own.dropped(true);
+        assert_eq!((worn(&own), own.back.len()), (vec!["dress"], 3));
+    }
+
+    #[test]
+    fn a_hidden_garment_stays_worn_and_a_value_goes_back_to_the_saved_one() {
+        let mut own = outfit(&[("shirt", "top")]);
+        own.toggle(&path("shirt"));
+        own.heard(Side::Left, LIST, Said::Tool(0, 1));
+        assert!(own.is_worn(&path("shirt")) && own.lines()[0].is_quiet && !own.is_changed());
+        own.heard(Side::Left, LIST, Said::Tool(0, 0));
+        assert!(!own.is_worn(&path("shirt")) && own.hidden.is_empty());
+        own.chosen = Some(path("shirt"));
+        own.wants(DetailsEvent::Number("support chest".into(), 0.4));
+        own.wants(DetailsEvent::Chose("slot".into(), 1));
+        own.wants(DetailsEvent::Pressed("reset slot".into()));
+        assert!(own.is_changed() && own.now.files[&path("shirt")].slot == GarmentSlot::Top);
+        own.wants(DetailsEvent::Pressed("reset support chest".into()));
+        assert!(!own.is_changed());
+        let (_, _) = (own.menu(LIST, 9), own.picked(MENU_WEAR));
+        assert!(own.now.worn.is_empty(), "a menu beside the garments does nothing");
+    }
+
+    /// A shirt of linen, which is in front as the material of it.
+    fn sewn() -> Outfit {
+        let mut own = outfit(&[]);
+        let text = "let garment = { slot: \"top\", model: \"clothes/shirt.glb\", fabric: \"materials/linen.material.hor\" };";
+        own.now.files.insert(path("shirt"), Rc::new(GarmentFile::read(text).unwrap()));
+        own.saved = own.now.files.clone();
+        let linen = (AssetPath::new("materials/linen.material.hor"), Rc::from("material Linen {\n    roughness: 0.8,\n}\n"));
+        own.bench.learn(Texts::from([linen]), &mut own.now.materials);
+        own.toggle(&path("shirt"));
+        own.chosen = Some(path("shirt"));
+        own.edit_fabric(&path("shirt"));
+        own
+    }
+
+    #[test]
+    fn a_material_and_the_garments_have_the_same_steps_back() {
+        let mut own = sewn();
+        assert_eq!((own.back(), own.title().as_str()), (Some("Outfit"), "linen, opened from Shirt"));
+        let of_linen = |own: &Outfit| own.fabric(&own.now.files[&path("shirt")]).unwrap().roughness;
+        for value in [0.7, 0.6, 0.5] {
+            own.heard(Side::Right, "material", Said::Details(DetailsEvent::Number("roughness".into(), value)));
+        }
+        assert_eq!((of_linen(&own), own.steps(), own.back.len()), (0.5, [true, false], 2));
+        assert_eq!(own.unsaved(), [PathBuf::from("materials/linen.material.hor")]);
+        assert!(own.key(Key::Escape, Modifiers::default()) && own.back().is_none());
+        assert_eq!(own.chosen, Some(path("shirt")));
+        own.wants(DetailsEvent::Number("support chest".into(), 0.4));
+        assert_eq!(own.unsaved().len(), 2);
+        own.history(false);
+        own.history(false);
+        assert_eq!(of_linen(&own), 0.8);
+        assert!(!own.is_changed() && own.is_worn(&path("shirt")));
+        own.history(true);
+        assert_eq!(of_linen(&own), 0.5);
+    }
+
+    #[test]
+    fn a_variant_that_is_made_from_a_garment_becomes_its_fabric_in_one_step() {
+        let mut own = sewn();
+        own.heard(Side::Left, "makes", Said::Pressed("new".into()));
+        own.heard(Side::Left, "name", Said::Typed("linen_red".into()));
+        own.heard(Side::Left, "name", Said::Entered);
+        assert_eq!(own.now.files[&path("shirt")].fabric.as_str(), "materials/linen_red.material.hor");
+        assert_eq!((own.unsaved().len(), own.users().len()), (2, 1));
+        own.history(false);
+        assert!(!own.is_changed() && own.now.files[&path("shirt")].fabric.as_str() == "materials/linen.material.hor");
+    }
+
+    #[test]
+    fn a_click_on_the_figure_selects_the_garment_that_was_hit() {
+        let mut own = sewn();
+        own.go_back();
+        let mut world = World::new();
+        let figure = world.spawn("Figure");
+        own.show(&mut world, figure, true);
+        let part = own.parts[0];
+        own.found(Some(part), false);
+        assert_eq!(own.note().as_deref(), Some("Shirt"));
+        own.chosen = None;
+        own.found(Some(part), true);
+        assert_eq!(own.chosen, Some(path("shirt")));
+        own.found(None, true);
+        assert_eq!((own.note(), &own.chosen), (None, &None));
     }
 }

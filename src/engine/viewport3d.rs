@@ -8,6 +8,7 @@ mod ground;
 pub(super) mod measure;
 mod navigation;
 mod over;
+pub(super) use over::{QUALITIES, quality_name};
 mod ranges;
 mod repeat;
 mod ruler;
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, FieldSet3D, EnvironmentPresets3D, GroundPart3D, Hair3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_path_meshes};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, has_path_geometry, show_path_geometry, show_path_meshes};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
@@ -90,7 +91,7 @@ const NOTE: f32 = 12.0;
 const NOTE_LINE: f32 = 16.0;
 
 /// What the view can show, as its menu has it.
-const VIEWS: &[(DebugView, &str)] = &[
+pub(super) const VIEWS: &[(DebugView, &str)] = &[
     (DebugView::Lit, "Lit"),
     (DebugView::Triangles, "Wireframe"),
     (DebugView::Clusters, "Clusters"),
@@ -1031,8 +1032,9 @@ impl Viewport3D {
         if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
             wake(frame, again);
         }
-        // Nothing ticks here, so somebody has to say when the fences follow their paths and the ground.
-        let waits_for_fences = show_path_meshes(&mut self.scene.world);
+        // Nothing ticks here, so somebody has to say when path models follow their paths and the ground.
+        show_path_geometry(&mut self.scene.world);
+        let waits_for_path_models = show_path_meshes(&mut self.scene.world);
         // The strands come from a file, which may be another one at any time.
         if self.scene.world.query::<Hair3D>().next().is_some() {
             self.library.provide(&mut self.scene.world);
@@ -1057,11 +1059,11 @@ impl Viewport3D {
         let provide = |world: &mut World| library.provide(world);
         // The heights of land come from files, which may be others at any time.
         let has_land = self.scene.world.resources.get::<TerrainHeights3D>().is_some_and(|heights| !heights.is_empty());
-        if self.stage.extractor.waits_for_heights() || has_land || waits_for_fences {
+        if self.stage.extractor.waits_for_heights() || has_land || waits_for_path_models || has_path_geometry(&self.scene.world) {
             provide(&mut self.scene.world);
         }
-        if waits_for_fences && !show_path_meshes(&mut self.scene.world) {
-            // The model has a size now, and the rest of its fence is still to be seen.
+        if waits_for_path_models && !show_path_meshes(&mut self.scene.world) {
+            // The model has a size now, and the rest of the path models are still to be seen.
             frame.wake_after = Some(0.0);
         }
         let grows = !self.stage.extractor.grass().is_empty()
@@ -2216,7 +2218,9 @@ impl EngineWorkspaceView {
         let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
         let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
-        everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes).collect()
+        let tubes = super::ways::TubePreset::ALL.into_iter().map(|preset| makes("Tube", preset.name()));
+        everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes)
+            .chain([super::heading("Path Tubes")]).chain(tubes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2226,6 +2230,11 @@ impl EngineWorkspaceView {
             return true;
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
+        if what == "Tube" {
+            let Some(preset) = super::ways::TubePreset::ALL.into_iter().find(|preset| preset.name() == name) else { return false };
+            self.create_tube(preset);
+            return true;
+        }
         let spot = self.new_spot(what == "Block");
         let place = spot.at;
         if what == environment3d::VOLUME_MENU {
@@ -2317,6 +2326,35 @@ impl EngineWorkspaceView {
             self.select(added);
         }
         true
+    }
+
+    fn create_tube(&mut self, preset: super::ways::TubePreset) {
+        let selected = self.selected();
+        let at = self.new_spot(false).at;
+        let Some(document) = &mut self.document else { return };
+        let fields = preset.fields();
+        let before = document.source.clone();
+        let result = if let Some(index) = selected.filter(|index| document.entities[*index].component(path3d::PATH).is_some()) {
+            let fields: Vec<_> = fields.iter().map(|(field, value)| (*field, value.as_str())).collect();
+            (|| {
+                if matches!(preset, super::ways::TubePreset::Pipe) {
+                    let path = document.entities[index].components.iter().position(|component| component.kind == path3d::PATH).unwrap();
+                    document.preview_field(index, Some(path), "corners", "sharp".into())?;
+                }
+                document.bring_component(index, super::ways::TUBE, &fields, false)
+            })()
+        } else {
+            let path = matches!(preset, super::ways::TubePreset::Pipe).then(|| "corners: sharp".to_owned()).into_iter().collect();
+            let fields = fields.into_iter().map(|(field, value)| format!("{field}: {value}")).collect();
+            let name = document.free_name(document.root_of_prefab(), preset.name());
+            document.preview_with(&name, at, None, &[(path3d::PATH, path), (super::ways::TUBE, fields)])
+        };
+        if result.is_ok() {
+            document.finish_edit(before);
+        } else {
+            document.cancel_edit(before);
+        }
+        self.result(result);
     }
 
     /// A cut works on the block that is its parent, so it goes into the chosen one, through its wall and down to its
@@ -4538,7 +4576,7 @@ mod tests {
         seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
     }
 
-    /// The viewport shows a fence as the game does, takes it along with its path, and a click on it chooses the path.
+    /// Path models follow the path in the viewport. Clicking one selects its path.
     #[test]
     fn a_fence_stands_along_its_path_and_follows_it() {
         let root = tempfile::tempdir().unwrap();

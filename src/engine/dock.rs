@@ -57,7 +57,8 @@ impl EngineWorkspaceView {
     fn open_asset(&mut self, path: PathBuf) {
         match Category::path(&path) {
             Some(Category::Scenes | Category::Prefabs) => self.load(path),
-            Some(Category::Scripts | Category::Environments | Category::Materials | Category::Garments) => self.files_to_open.push((path, None)),
+            Some(Category::Scripts | Category::Environments | Category::Garments) => self.files_to_open.push((path, None)),
+            Some(Category::Materials) => self.open_material(&path),
             _ if self.dock().is_animation(&path) => self.try_clips(path),
             _ if incoming::is_model(&path) => self.open_rig(&path),
             _ => {}
@@ -111,6 +112,24 @@ mod tests {
         view.dock_mut().set_files(Some(&root), files.iter().map(|file| root.join(file)).collect());
         shown.frame();
         shown
+    }
+
+    #[test]
+    fn double_clicking_a_material_card_opens_its_editor() {
+        use horizon::graphics::Font;
+        use horizon_ui::lists::Taken;
+        use horizon_ui::view::{Said, ViewModel};
+
+        let file = "brick.material.hor";
+        let mut shown = with_files("scene 3d\nentity Shelf {}\n", &[file]);
+        let path = shown.view().root.as_ref().unwrap().join(file);
+        let bounds = Shown::BOUNDS;
+        let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::default());
+        let view = shown.view_mut();
+        ViewModel::heard(&mut **view.dock_mut(), CARDS, Said::Took(0, Taken::Twice), &mut ctx);
+        view.grant_dock_wishes(&mut ctx, bounds);
+        assert_eq!(view.editors.front_path(), Some(path));
+        assert!(view.files_to_open.is_empty());
     }
 
     #[test]
