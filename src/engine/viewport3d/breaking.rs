@@ -908,24 +908,33 @@ mod tests {
     #[test]
     #[ignore = "wall pointer timing on the reference PC with HEX_CUT_TIMING_WALL"]
     fn a_large_wall_stroke_keeps_each_pointer_move_under_sixteen_milliseconds() {
+        use horizon::assets3d::CookState;
+
         const LIMIT: Duration = Duration::from_millis(16);
+        const LOADING: Duration = Duration::from_secs(25);
         let wall = std::env::var_os("HEX_CUT_TIMING_WALL").expect("the 93,600-triangle wall OBJ");
         let folder = tempfile::tempdir().unwrap();
         std::fs::copy(wall, folder.path().join("wall.obj")).unwrap();
         let mut shown = Shown::new("scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.obj\" } }\n");
         shown.view_mut().project = Some(folder.path().to_path_buf());
         let loaded = Instant::now();
+        shown.look();
         loop {
-            shown.look();
-            let mesh = shown.view().view3d.borrow().as_ref()
-                .and_then(|view| view.library.models.borrow().mesh("wall.obj"));
-            if let Some(mesh) = mesh {
-                assert_eq!(mesh.indices.len(), 93_600);
-                break;
+            let state = shown.view().view3d.borrow().as_ref()
+                .and_then(|view| view.library.models.borrow().cook_state("wall.obj"))
+                .expect("drawing the imported wall must request its model");
+            match state {
+                CookState::Ready(cooked) => {
+                    assert_eq!(cooked.collision.indices.len(), 93_600);
+                    break;
+                }
+                CookState::Failed(why) => panic!("the imported wall could not be cooked: {why}"),
+                CookState::Waiting | CookState::Cooking { .. } => {}
             }
-            assert!(loaded.elapsed() < Duration::from_secs(45), "the wall has not loaded");
+            assert!(loaded.elapsed() < LOADING, "the imported wall was requested but did not finish cooking within {LOADING:?}");
             std::thread::sleep(Duration::from_millis(4));
         }
+        shown.look();
         shown.view_mut().choose(vec![0]);
         shown.view_mut().begin_region();
         shown.frame();
