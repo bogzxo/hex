@@ -17,6 +17,7 @@ use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
+use horizon_core::diagnostics::SlowRender;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::overlay::SceneOverlay;
 use horizon_ui::pane::{Pane, Panes};
@@ -1002,7 +1003,9 @@ impl FileEditor for RigTab {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) -> Vec<String> {
+        let _slow = SlowRender::scope("the Character Editor", "update");
         let (is_ready, rig) = {
+            let _slow = SlowRender::scope("the Character Editor", "look up its model");
             let mut models = self.library.models.borrow_mut();
             let is_ready = models.mesh(&self.model).is_some();
             if !is_ready {
@@ -1010,14 +1013,20 @@ impl FileEditor for RigTab {
             }
             (is_ready, models.rig(&self.model))
         };
-        let waits = self.editor.poll(is_ready.then_some(rig.as_ref()));
+        let waits = {
+            let _slow = SlowRender::scope("the Character Editor", "poll its rig");
+            self.editor.poll(is_ready.then_some(rig.as_ref()))
+        };
         if waits {
             ctx.redraw_after(LOADING);
         }
         if std::mem::replace(&mut self.is_waiting, waits) != waits {
             ctx.redraw();
         }
-        self.library.provide(&mut self.world);
+        {
+            let _slow = SlowRender::scope("the Character Editor", "provide its preview with assets");
+            self.library.provide(&mut self.world);
+        }
         if let Some(edit) = self.editor.edit() {
             if self.shown.as_ref().is_none_or(|shown| !Arc::ptr_eq(shown, edit.anatomy())) {
                 edit.show(&mut self.world, &self.asset);
@@ -1025,7 +1034,11 @@ impl FileEditor for RigTab {
                 ctx.redraw();
             }
             let (cooked, now) = (&self.editor.cooked, &edit.file().bones);
-            if self.preview.tick(&self.library.root, &self.model, cooked, now, self.window_in_front) {
+            let preview_changed = {
+                let _slow = SlowRender::scope("the Character Editor", "update its preview");
+                self.preview.tick(&self.library.root, &self.model, cooked, now, self.window_in_front)
+            };
+            if preview_changed {
                 ctx.redraw();
             }
             if self.preview.is_busy() {
@@ -1036,15 +1049,29 @@ impl FileEditor for RigTab {
             ctx.redraw();
             ctx.request_smooth();
         }
-        if self.pages.iter().fold(false, |waits, (_, paged)| paged.page.borrow_mut().poll() || waits) {
+        let pages_wait = {
+            let _slow = SlowRender::scope("the Character Editor", "poll its pages");
+            self.pages.iter().fold(false, |waits, (_, paged)| paged.page.borrow_mut().poll() || waits)
+        };
+        if pages_wait {
             ctx.redraw_after(LOADING);
         }
         let room = self.room(self.area);
         match self.pages.iter_mut().find(|(page, _)| *page == self.page) {
             Some((_, paged)) => {
-                paged.refresh();
-                paged.place(&room);
-                if paged.show(ctx, &mut self.world, self.figure) {
+                {
+                    let _slow = SlowRender::scope("the Character Editor", "refresh its page");
+                    paged.refresh();
+                }
+                {
+                    let _slow = SlowRender::scope("the Character Editor", "place its page");
+                    paged.place(&room);
+                }
+                let page_changed = {
+                    let _slow = SlowRender::scope("the Character Editor", "show its page");
+                    paged.show(ctx, &mut self.world, self.figure)
+                };
+                if page_changed {
                     self.settles = SETTLES;
                 }
             }
@@ -1057,13 +1084,17 @@ impl FileEditor for RigTab {
         self.look_under(ctx, room.view);
         self.tell();
         self.desk.place(Room { bar: room.bar, view: room.view, motion: room.motion });
-        self.keys.tick(ctx, dt, &mut panes(&mut self.desk, &mut self.pages, self.page));
+        {
+            let _slow = SlowRender::scope("the Character Editor", "update its controls");
+            self.keys.tick(ctx, dt, &mut panes(&mut self.desk, &mut self.pages, self.page));
+        }
         self.grant(ctx);
         self.stage.advance(ctx, dt);
         vec![]
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect) {
+        let _slow = SlowRender::scope("the Character Editor", "take an input event");
         match &event.event {
             InputEvent::MouseMotion(_) => self.pointer = Some(event.mouse),
             InputEvent::Pointer(p) => self.pointer = Some(p.position),

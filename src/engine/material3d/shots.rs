@@ -13,6 +13,7 @@ use horizon::assets3d::AssetPath;
 use horizon::assets3d::thumbnails::{ThumbnailScene, ThumbnailStore};
 use horizon::components3d::{GarmentFile, GarmentSlot, Material3D, Materials3D, Support3D};
 use horizon::render3d::nanite::mesh3d::rig::BodyZones;
+use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::Image;
 
 use super::super::thumbs::{self, Shot};
@@ -154,16 +155,28 @@ impl Shots {
 
     /// Takes those that are done. Whether there are any.
     pub fn poll(&self) -> bool {
+        let _slow = SlowRender::scope("the material and garment thumbnails", "collect finished images");
+        let mut scaling = std::time::Duration::ZERO;
         let mut is_new = false;
         while let Ok((name, of, made)) = self.answers.1.try_recv() {
             // It may look different again meanwhile.
             if let Some(entry) = self.all.borrow_mut().get_mut(&name).filter(|entry| entry.of == of) {
                 (entry.shot, entry.wrong) = match made {
-                    Ok(image) => (Some(Shot::new(image)), None),
+                    Ok(image) => {
+                        let started = SlowRender::start();
+                        let shot = Shot::new(image);
+                        if let Some(started) = started {
+                            scaling += started.elapsed();
+                        }
+                        (Some(shot), None)
+                    }
                     Err(why) => (None, Some(why.into())),
                 };
                 (entry.waits, is_new) = (false, true);
             }
+        }
+        if !scaling.is_zero() {
+            SlowRender::stop(std::time::Instant::now().checked_sub(scaling), "the material and garment thumbnails", "scale finished images");
         }
         is_new
     }
