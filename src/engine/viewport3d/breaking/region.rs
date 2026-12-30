@@ -15,6 +15,7 @@ use horizon::render3d::nanite::CollisionMesh;
 use horizon::scene::{ComponentId, EntityId};
 use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
+use horizon_input::{Key, Modifiers};
 use horizon_ui::{ContextMenuEntry, Cursor, Theme};
 use horizon_ui::overlay::{Form, Handle, HandleForm, Knob, Shape};
 
@@ -582,20 +583,48 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn scroll_cut_list(&mut self, rows: f32) -> bool {
-        let Some(state) = self.cut_list_mut().filter(|state| state.last_first() > 0) else { return false };
+        let Some(state) = self.cut_list_mut() else { return false };
+        if rows == 0.0 || (rows < 0.0 && state.first == 0) || (rows > 0.0 && state.first == state.last_first()) {
+            state.wheel = 0.0;
+            return false;
+        }
         state.list_focused = true;
         state.scroll(rows);
         true
     }
 
-    pub(in crate::engine) fn step_cut_list(&mut self, down: bool) -> bool {
-        let Some(state) = self.cut_list_mut().filter(|state| state.list_focused && !state.saved.is_empty()) else { return false };
+    fn step_cut_list(&mut self, down: bool) {
+        let Some(state) = self.cut_list_mut().filter(|state| !state.saved.is_empty()) else { return };
         let selected = state.selected_row();
         let at = selected.map_or(state.first, |at| {
             if down { (at + 1).min(state.saved.len() - 1) } else { at.saturating_sub(1) }
         });
         if selected != Some(at) {
             state.select(at);
+        }
+    }
+
+    pub(in crate::engine) fn cut_list_key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+        let focused = self.view3d.get_mut().as_ref().and_then(|view| view.breaking.as_ref())
+            .is_some_and(|open| open.region.active && open.region.list_focused);
+        if !focused {
+            return false;
+        }
+        let primary = modifiers.primary();
+        let unmodified = !primary && !modifiers.alt && !modifiers.shift;
+        let action = match key {
+            Key::Up | Key::Down if unmodified => {
+                self.step_cut_list(key == Key::Down);
+                return true;
+            }
+            Key::F2 if unmodified => "rename",
+            Key::D if primary && !modifiers.alt && !modifiers.shift => "duplicate",
+            Key::Delete if unmodified => "delete",
+            Key::F2 | Key::Delete => return true,
+            _ => return false,
+        };
+        if let Some(name) = self.cut_list_mut().and_then(|state| state.selected.clone()) {
+            self.act_on_named_cut(action, &name);
         }
         true
     }
@@ -605,15 +634,20 @@ impl EngineWorkspaceView {
         let Some(state) = view.as_ref().and_then(|view| view.breaking.as_ref()).map(|open| &open.region)
             .filter(|state| state.active && !state.writing) else { return Vec::new() };
         let Some((name, _)) = state.saved.get(row) else { return Vec::new() };
+        let menu = |action, label, shortcut| ContextMenuEntry::new(format!("cut-row-{action}:{name}"), label).with_shortcut(shortcut);
         vec![
-            ContextMenuEntry::new(format!("cut-row-rename:{name}"), "Rename"),
-            ContextMenuEntry::new(format!("cut-row-duplicate:{name}"), "Duplicate"),
-            ContextMenuEntry::new(format!("cut-row-delete:{name}"), "Delete").with_danger(true),
+            menu("rename", "Rename", "F2"),
+            menu("duplicate", "Duplicate", if cfg!(target_os = "macos") { "Cmd+D" } else { "Ctrl+D" }),
+            menu("delete", "Delete", "Delete").with_danger(true),
         ]
     }
 
     pub(in crate::engine) fn act_on_cut_row(&mut self, id: &str) -> bool {
         let Some((action, name)) = id.strip_prefix("cut-row-").and_then(|id| id.split_once(':')) else { return false };
+        self.act_on_named_cut(action, name)
+    }
+
+    fn act_on_named_cut(&mut self, action: &str, name: &str) -> bool {
         let Some(state) = self.cut_list_mut() else { return true };
         let Some(row) = state.saved.iter().position(|(saved, _)| saved == name) else { return true };
         state.list_focused = true;
@@ -623,6 +657,7 @@ impl EngineWorkspaceView {
                     state.select(row);
                 }
                 if action == "rename" {
+                    state.reveal(row);
                     self.begin_edit(super::super::super::Edit::CutName(row), cut_label(name, row));
                 } else {
                     self.apply_region(Edit::Remove);
@@ -1125,6 +1160,12 @@ entity Wall {
         assert_eq!(selected(&shown).as_deref(), Some("fourth"));
         assert_eq!(shown.view().view3d.borrow().as_ref().unwrap().breaking.as_ref().unwrap().region.draft.size.x, 1.2);
         assert!(!shown.view().hits.borrow().iter().any(|region| row(3)(&region.hit)));
+        shown.send(InputEvent::key(Key::F2, true));
+        let view = shown.view();
+        let edit = view.edit.as_ref().unwrap();
+        assert!(matches!(edit.kind, super::super::super::super::Edit::CutName(3)));
+        assert_eq!(view.edit_spot(edit, &view.hits.borrow()), Some(shown.area(row(3))));
+        shown.send(InputEvent::key(Key::Escape, true));
         shown.send(InputEvent::key(Key::Up, true));
         assert_eq!(selected(&shown).as_deref(), Some("third"));
         shown.send(InputEvent::key(Key::Down, true));
@@ -1170,7 +1211,11 @@ entity Wall {
         assert!(shown.view_mut().act_on_cut_row(&menu[0].id));
         assert!(matches!(shown.view().edit.as_ref().map(|edit| &edit.kind), Some(super::super::super::super::Edit::CutName(1))));
         shown.send(InputEvent::key(Key::Escape, true));
-        assert!(shown.view_mut().act_on_cut_row(&menu[1].id));
+        let primary = if cfg!(target_os = "macos") { Key::SuperLeft } else { Key::ControlLeft };
+        shown.send(InputEvent::key(primary, true));
+        shown.send(InputEvent::key(Key::D, true));
+        shown.send(InputEvent::key(Key::D, false));
+        shown.send(InputEvent::key(primary, false));
         shown.look();
         let view = shown.view();
         let scene = view.document.as_ref().unwrap();

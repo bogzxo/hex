@@ -3430,7 +3430,12 @@ impl EngineWorkspaceView {
                 } else {
                     scroll.pixels(area.size()).y
                 };
-                if !open && self.cut_list_at(event.mouse) && self.scroll_cut_list(-delta / 36.0) {
+                let rows = if scroll.unit == horizon_input::ScrollUnit::Lines {
+                    -scroll.delta.y
+                } else {
+                    -delta / horizon_ui::look::height::BUTTON
+                };
+                if !open && self.cut_list_at(event.mouse) && self.scroll_cut_list(rows) {
                     ctx.focus();
                 } else if let Some(view) = self.view3d.get_mut() {
                     view.tool_stands.scroll_at(event.mouse, delta);
@@ -3447,9 +3452,7 @@ impl EngineWorkspaceView {
                 let scene = &view.scene;
                 view.stage.event_in(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing
             }
-            InputEvent::Key { key: key @ (Key::Up | Key::Down), down: true, .. }
-                if !open && !event.modifiers.primary() && !event.modifiers.alt && !event.modifiers.shift
-                    && self.step_cut_list(*key == Key::Down) =>
+            InputEvent::Key { key, down: true, .. } if !open && self.cut_list_key(*key, event.modifiers) =>
             {
                 ctx.consume();
                 ctx.redraw();

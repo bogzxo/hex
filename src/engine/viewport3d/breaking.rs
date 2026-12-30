@@ -849,6 +849,8 @@ mod tests {
 
     #[test]
     fn a_region_is_baked_with_one_undo_and_redo_per_change() {
+        use horizon_input::{InputEvent, Key};
+
         let (folder, mut shown) = shown(WALL);
         let before = shown.source();
         shown.view_mut().begin_region();
@@ -868,12 +870,20 @@ mod tests {
         assert_eq!(document.source, cut);
         shown.frame();
 
-        let menu = shown.view().cut_row_menu(0);
-        assert!(shown.view_mut().act_on_cut_row(&menu[2].id));
+        press(&mut shown, Part::Row(region::SAVED_FIRST, 0));
+        shown.send(InputEvent::key(Key::Delete, true));
+        shown.send(InputEvent::key(Key::Delete, false));
         until(&mut shown, "region removed", |open| !region::is_pending(open));
         assert_eq!(shown.source(), before);
+        shown.send(InputEvent::key(Key::Delete, true));
+        shown.send(InputEvent::key(Key::Delete, false));
+        assert_eq!(shown.source(), before, "Delete with no cut selected leaves the wall alone");
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), cut);
+        shown.frame();
+        press(&mut shown, Part::Fold);
+        shown.send(InputEvent::key(Key::Delete, true));
+        assert!(!shown.source().contains("entity Wall"), "Delete returns to the scene selection outside the list");
     }
 
     #[test]
