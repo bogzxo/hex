@@ -13,7 +13,6 @@ use horizon_ui::controls::Tool;
 use horizon_ui::details::{Block, DetailsEvent, Holds, Page, PageRow};
 use horizon_ui::lists::{Card, CardSource, Landing, LineSource, LineTool, LineValue, ListLine};
 use horizon_ui::look::Icon;
-use horizon_ui::look::parts::Variant;
 use horizon_ui::theme::Tone;
 use horizon_ui::units::Unit;
 use horizon_ui::view::{Cards, Parts, Rows, Said};

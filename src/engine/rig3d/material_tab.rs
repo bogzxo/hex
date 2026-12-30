@@ -530,8 +530,11 @@ impl MaterialTab {
                 self.stage.extractor.cut();
             }
             Key::Tab if !held.primary() && !held.alt => {
-                let by = if held.shift { -1 } else { 1 };
-                self.keys.go(ctx, Some(by), &mut panes(&mut self.desk, &mut self.page));
+                let mut panes = panes(&mut self.desk, &mut self.page);
+                let count = panes.len();
+                let order = (0..count).map(|at| if held.shift { count - 1 - at } else { at });
+                let next = order.into_iter().find(|&at| panes[at].is_shown() && panes[at].ui().enter_tab(held.shift));
+                self.keys.go(ctx, next, &mut panes);
             }
             Key::Escape if self.keys.keyboard().is_some() => self.keys.go(ctx, None, &mut panes(&mut self.desk, &mut self.page)),
             _ => return self.page.page.borrow_mut().key(key, held),
