@@ -15,6 +15,12 @@ Changes in Hex, by version.
 - **Inspector:** the fields of `Material3D` are in groups: textures, displacement, emission, coat, glass, detail, layer, fabric, sheer, skin, brushed metal and weather.
 - **Separate textures** for occlusion, roughness, metallic and height. Export packs them into one.
 
+### Paths
+
+- **Road materials** draw road surfaces and their junctions. Pick a surface, a junction material and a terrain layer in the Path panel.
+- **Along Path** lays several models on the same path. Repeat places instances, Bend bends the model around turns, and control point models can place poles.
+- **Cables, ropes and pipes** follow a path with editable radius, sag, spacing and material.
+
 ### Clothes
 
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.

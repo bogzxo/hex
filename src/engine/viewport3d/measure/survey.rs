@@ -382,6 +382,21 @@ mod path_tests {
     use super::*;
 
     #[test]
+    fn the_world_check_reports_a_noncolliding_model_that_cannot_be_bent() {
+        let root = tempfile::tempdir().unwrap();
+        let document = Document::parse(root.path().join("Road.scene.hor"), r#"scene 3d
+entity Road {
+    Path3D path {},
+    PathMesh3D kerb { fit: bend, model: "missing.obj", collision: false },
+}
+"#.into()).unwrap();
+        let survey = Measurer::new(Library3D::new(root.path()), &document, &|| true);
+        assert!(survey.prepare_path_diagnostics(&|| true));
+        let issues = survey.path_issues(|_| true).join("\n");
+        assert!(issues.contains("missing.obj") && issues.contains("Try Repeat for this model"), "{issues}");
+    }
+
+    #[test]
     fn the_world_check_lists_path_geometry_and_terrain_issues() {
         let root = tempfile::tempdir().unwrap();
         let document = Document::parse(root.path().join("Roads.scene.hor"), r#"scene 3d
