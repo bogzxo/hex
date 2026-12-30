@@ -479,7 +479,7 @@ impl EngineWorkspaceView {
                 return Ok(SceneFiles::default());
             }
             if cancel.is_stopped() {
-                return Err("Growth preset cancelled.".into());
+                return Err("Growth preset canceled".into());
             }
             match save_project_file(root, relative, text.as_bytes(), |old| old.is_none())? {
                 ProjectSave::Written => {
