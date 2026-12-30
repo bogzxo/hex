@@ -41,6 +41,20 @@ pub(in crate::engine) struct StrengthDrag {
     pub value: f32,
 }
 
+impl StrengthDrag {
+    fn begin(document: &Document, index: usize, row: &Row, value: f32) -> Self {
+        Self { index, component: row.component, state: document.state(), original: row.strength, value }
+    }
+
+    fn finish(self, document: &mut Document, keep: bool) -> Result<(), String> {
+        let value = (self.value * 100.0).round() / 100.0;
+        if !keep || document.state() != self.state || (self.original - value).abs() < 1e-6 {
+            return Ok(());
+        }
+        field(document, self.index, self.component, "strength", format!("{value:.2}"))
+    }
+}
+
 pub(in crate::engine) fn rows(document: &Document, index: usize) -> Option<Vec<Row>> {
     let entity = document.entities.get(index)?;
     let base = entity
@@ -205,19 +219,17 @@ impl EngineWorkspaceView {
         let Some(index) = self.chosen_to_paint() else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
         let Some(row) = rows(document, index).and_then(|rows| rows.into_iter().find(|row| row.component == component && !row.is_base)) else { return false };
-        let Some(asset) = row.asset else { return false };
-        view.brush.edit_layer = Some(asset);
+        let Some(asset) = &row.asset else { return false };
+        view.brush.edit_layer = Some(asset.clone());
         view.brush.layer_menu = None;
-        view.brush.layer_strength = Some(StrengthDrag { index, component, state: document.state(), original: row.strength, value });
+        view.brush.layer_strength = Some(StrengthDrag::begin(document, index, &row, value));
         true
     }
 
     pub(in crate::engine) fn finish_layer_strength(&mut self, keep: bool) {
         let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.brush.layer_strength.take()) else { return };
-        let Some(document) = self.document.as_mut().filter(|document| keep && document.state() == drag.state) else { return };
-        let value = (drag.value * 100.0).round() / 100.0;
-        if (drag.original - value).abs() < 1e-6 { return; }
-        let result = field(document, drag.index, drag.component, "strength", format!("{value:.2}"));
+        let Some(document) = self.document.as_mut() else { return };
+        let result = drag.finish(document, keep);
         self.result(result);
     }
 }
@@ -228,6 +240,69 @@ mod tests {
     use horizon::terrain::{Area, Heights};
 
     use super::*;
+
+    const LAYERED: &str = r#"scene 3d
+entity Yard {
+    Terrain3D ground { heights: "terrain/Base" },
+    TerrainEditLayer3D crater { heights: "terrain/Crater", strength: 0.5, locked: true, enabled: false },
+}
+"#;
+
+    #[test]
+    fn releasing_strength_commits_one_edit_and_escape_leaves_the_source_unchanged() {
+        let mut document = Document::parse("Yard.scene.hor".into(), LAYERED.into()).unwrap();
+        let original = document.source.clone();
+        let state = document.state();
+        let row = rows(&document, 0).unwrap().remove(1);
+        let mut drag = StrengthDrag::begin(&document, 0, &row, 0.1);
+        for value in [0.3, 0.65, 0.8] {
+            drag.value = value;
+            assert_eq!(document.state(), state);
+        }
+        drag.finish(&mut document, true).unwrap();
+        assert_eq!(rows(&document, 0).unwrap()[1].strength, 0.8);
+        document.undo();
+        assert_eq!(document.source, original);
+        assert_eq!(rows(&document, 0).unwrap()[1].strength, 0.5);
+
+        let mut drag = StrengthDrag::begin(&document, 0, &row, 0.3);
+        drag.value = 0.1;
+        let state = document.state();
+        drag.finish(&mut document, false).unwrap();
+        assert_eq!(document.source, original);
+        assert_eq!(document.state(), state);
+    }
+
+    #[test]
+    fn duplicate_copies_the_layer_and_undo_keeps_its_folder_out_of_the_save() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let mut document = Document::parse(root.join("Yard.scene.hor"), LAYERED.into()).unwrap();
+        let original = rows(&document, 0).unwrap().remove(1);
+        let path = original.asset.as_ref().unwrap().as_str();
+        let corner = Area::new(IVec2::ZERO, IVec2::ONE);
+        let mut heights = Heights::default();
+        heights.write(corner, &[-3.0]);
+        document.lands.open(path, root.join(path), heights.clone(), None, next_revision());
+        let copied = insert(&mut document, 0, root, Some((&original, heights))).unwrap();
+        let copy_path = copied.as_str();
+        assert_ne!(copy_path, path);
+        let copied_row = rows(&document, 0).unwrap().pop().unwrap();
+        assert_eq!(copied_row.asset.as_ref(), Some(&copied));
+        assert_eq!((copied_row.strength, copied_row.locked, copied_row.visible), (0.5, true, false));
+        assert_eq!(document.lands.get(copy_path).unwrap().heights.at(IVec2::ZERO), -3.0);
+        document.lands.change(copy_path, next_revision(), |grid| {
+            grid.write(corner, &[5.0]);
+            corner
+        });
+        assert_eq!(document.lands.get(copy_path).unwrap().heights.at(IVec2::ZERO), 5.0);
+        assert_eq!(document.lands.get(path).unwrap().heights.at(IVec2::ZERO), -3.0);
+        assert!(document.unsaved_lands().any(|(path, _)| path == copy_path));
+
+        document.undo();
+        assert_eq!(rows(&document, 0).unwrap().len(), 2);
+        assert!(!document.unsaved_lands().any(|(path, _)| path == copy_path));
+    }
 
     #[test]
     fn adding_after_an_unsaved_removal_does_not_inherit_the_removed_layer() {

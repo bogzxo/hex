@@ -476,7 +476,7 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
 
 fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_layers::Row], hits: &mut Vec<Region>) {
     use EditLayerPress::*;
-    use horizon_ui::look::Icon;
+    use horizon_ui::look::{Icon, State};
     let chosen = rows.iter().find(|row| !row.is_base && row.asset.is_some() && row.asset == brush.edit_layer).unwrap_or(&rows[0]);
     let menu = brush.layer_menu.and_then(|part| rows.iter().find(|row| row.component == part && !row.is_base));
     let panel = Rect::new(at.x, at.y, PANEL.x, (rows.len() as f32 + 1.0) * 28.0 + 8.0);
@@ -501,15 +501,14 @@ fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_
             let eye = if row.visible { Icon::EYE } else { Icon::EYE_OFF };
             icon(ctx, hits, 4.0, y, eye, row.visible, Show(id), if row.visible { "Hide this layer" } else { "Show this layer" });
             button(ctx, hits, 32.0, y, 84.0, &row.name, Choose(id), chosen.component == id, &row.name);
-            let track = Rect::new(panel.x + 124.0, panel.y + y + 15.0, 48.0, 4.0);
-            let share = brush.layer_strength.as_ref().filter(|drag| drag.component == id).map_or(row.strength, |drag| drag.value);
+            let track = Rect::new(panel.x + 118.0, panel.y + y + 12.0, 60.0, 12.0);
+            let drag = brush.layer_strength.as_ref().filter(|drag| drag.component == id);
+            let share = drag.map_or(row.strength, |drag| drag.value);
             let value = format!("{:.0}%", share * 100.0);
-            parts::word(ctx.canvas, ctx.font, Rect::new(track.x, track.y - 16.0, track.width, 14.0), &value, text::SMALL, ctx.theme.quiet());
-            let filled = Rect::new(track.x, track.y, track.width * share, track.height);
-            ctx.canvas.rounded_rect(track, 2.0, ctx.theme.filled());
-            ctx.canvas.rounded_rect(filled, 2.0, ctx.theme.accent);
-            ctx.canvas.circle(Vec2::new(filled.right(), track.center().y), 4.0, ctx.theme.accent);
-            hits.push(Region::new(Rect::new(track.x - 3.0, panel.y + y, track.width + 6.0, 24.0), Hit::View3D(Chip::LayerStrength(id, track)), "Drag to adjust layer strength"));
+            parts::word(ctx.canvas, ctx.font, Rect::new(track.x, track.y - 12.0, track.width, 12.0), &value, text::SMALL, ctx.theme.quiet());
+            let state = if drag.is_some() { State::Pressed } else { State::Rest };
+            parts::slider(ctx.canvas, ctx.theme, track, Some(share), state);
+            hits.push(Region::new(Rect::new(track.x, panel.y + y, track.width, 24.0), Hit::View3D(Chip::LayerStrength(id, track)), "Drag to adjust layer strength"));
             icon(ctx, hits, 208.0, y, Icon::MORE, menu.is_some_and(|row| row.component == id), Menu(id), "Layer actions");
         }
         icon(ctx, hits, 180.0, y, Icon::LOCK, row.locked, Lock(id), if row.locked { "Unlock for sculpting" } else { "Lock against sculpting" });
@@ -3243,7 +3242,7 @@ impl EngineWorkspaceView {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
                 let free = self.view3d.get_mut().as_ref().is_some_and(|view| !view.stage.is_held());
                 if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::LayerStrength(part, track)))) = (free, open, p.button, &hit)
-                    && self.begin_layer_strength(*part, ((p.position.x - track.x) / track.width).clamp(0.0, 1.0))
+                    && self.begin_layer_strength(*part, parts::share_at(*track, p.position.x))
                 {
                     if let Some(view) = self.view3d.get_mut() { view.take_hold(Hold::LayerStrength(*track), p.position); }
                     ctx.focus();
@@ -3456,7 +3455,7 @@ impl EngineWorkspaceView {
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::LayerStrength(track) => {
                         if let Some(drag) = &mut view.brush.layer_strength {
-                            drag.value = ((p.position.x - track.x) / track.width).clamp(0.0, 1.0);
+                            drag.value = parts::share_at(track, p.position.x);
                         }
                     }
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
