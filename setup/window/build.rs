@@ -16,6 +16,12 @@ fn main() {
     );
     // As in Hex itself.
     println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    #[cfg(windows)]
+    resources();
+}
+
+#[cfg(windows)]
+fn resources() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../../assets/mark/hexrs.ico")

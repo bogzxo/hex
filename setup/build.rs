@@ -21,6 +21,12 @@ fn main() {
     if target("CARGO_CFG_TARGET_OS") != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
         return;
     }
+    #[cfg(windows)]
+    resources();
+}
+
+#[cfg(windows)]
+fn resources() {
     for (program, about, file) in [("hexrs-setup", "HexRS Setup", "HexRS-Setup.exe"), ("hexrs-start-window", "HexRS", "HexRS.exe"), ("hexrs-start", "HexRS in the terminal", "hex.exe")] {
         let mut resource = winresource::WindowsResource::new();
         resource
