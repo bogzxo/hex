@@ -2750,7 +2750,7 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_area() || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
+        if self.end_area(keep) || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
