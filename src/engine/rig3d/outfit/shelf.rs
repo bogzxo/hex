@@ -23,18 +23,19 @@ pub(super) struct Stand {
 
 /// The thumbnails are only asked for when a card comes into sight, so three hundred garments cost as much as twenty.
 pub(super) struct Shelf {
-    pub stands: Vec<Stand>,
+    pub stands: Rc<[Stand]>,
+    pub shown: usize,
     pub shots: Option<Rc<Shots>>,
     pub materials: Arc<Materials3D>,
 }
 
 impl Shelf {
     pub fn garment(&self, at: usize) -> Option<&AssetPath> {
-        self.stands.get(at).map(|stand| &stand.garment)
+        self.stands[..self.count()].get(at).map(|stand| &stand.garment)
     }
 
     pub fn place(&self, garment: &AssetPath) -> Option<usize> {
-        self.stands.iter().position(|stand| stand.garment == *garment)
+        self.stands[..self.count()].iter().position(|stand| stand.garment == *garment)
     }
 
     fn shown(&self, stand: &Stand) -> Shown {
@@ -44,7 +45,7 @@ impl Shelf {
 
 impl CardSource for Shelf {
     fn count(&self) -> usize {
-        self.stands.len()
+        self.stands.len().min(self.shown)
     }
 
     fn card(&self, at: usize, pixels: f32) -> Card {
