@@ -1952,6 +1952,7 @@ dependencies = [
  "horizon-render3d",
  "horizon-scatter",
  "horizon-scene",
+ "horizon-surface",
  "horizon-syntax",
  "horizon-terminal",
  "horizon-terrain",
@@ -2304,6 +2305,7 @@ dependencies = [
  "horizon-graphics",
  "horizon-nanite",
  "horizon-nature",
+ "horizon-surface",
  "thiserror 2.0.21",
  "thread-priority",
  "wasm-bindgen",
@@ -2325,6 +2327,14 @@ dependencies = [
  "glam 0.34.3",
  "horizon-core",
  "serde",
+]
+
+[[package]]
+name = "horizon-surface"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "glam 0.34.3",
 ]
 
 [[package]]
