@@ -375,3 +375,43 @@ fn shape_name(block: &PrototypeBlock3D) -> String {
     }
     name
 }
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn the_world_check_lists_path_geometry_and_terrain_issues() {
+        let root = tempfile::tempdir().unwrap();
+        let document = Document::parse(root.path().join("Roads.scene.hor"), r#"scene 3d
+entity Land { Terrain3D terrain { size: (30, 30), cell: 4 } }
+entity Main {
+    Path3D path { points: [(-10, 0, 0), (10, 0, 0)] },
+    Road3D road { surface: "road.material.hor" },
+}
+entity Crossing {
+    Path3D path { points: [(-10, 0, -1), (10, 0, 1)] },
+    Road3D road { surface: "road.material.hor" },
+}
+entity Away {
+    position: (50, 0, 0),
+    Path3D path {},
+    Road3D road {},
+}
+entity Tight {
+    Path3D path { points: [(20, 0, 20), (22, 0, 20), (22, 0, 22), (20, 0, 22)], closed: true },
+    PathMesh3D kerb { fit: bend, side: right, edge_distance: 7, model: "curb.obj" },
+}
+"#.into()).unwrap();
+        let survey = Measurer::new(Library3D::new(root.path()), &document, &|| false);
+        let issues = survey.path_issues(|_| true).join("\n");
+        for message in [
+            "Main: A crossing angle below 20 degrees",
+            "Main is narrower than two 4.00 m terrain cells",
+            "Away has no terrain below it",
+            "Tight has a curve too tight for its inside path mesh offset",
+        ] {
+            assert!(issues.contains(message), "Missing {message:?} in {issues}");
+        }
+    }
+}
