@@ -1,12 +1,9 @@
 //! Regional cuts share the Break panel with the whole-model tool.
 
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::assets3d::AssetPath;
 use horizon::blockout3d::pieces::RegionShape;
 use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D};
-use horizon_agent::Cancel;
 use horizon_core::Rect;
 use horizon_ui::Theme;
 use horizon_ui::overlay::{Form, Shape};
@@ -14,10 +11,11 @@ use horizon_ui::overlay::{Form, Shape};
 use super::super::super::cutting::{self, CUT};
 use super::super::super::document::Document;
 use super::super::super::library3d::Library3D;
+use super::super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::super::world3d::DocumentWorld3D;
 use super::super::ground::meets;
 use super::super::measure::Measurer;
-use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, LOADING, Line, NOTHING, Part, THICK, grown, number, pipeline, share_of, stem_of};
+use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, Line, NOTHING, Part, THICK, grown, number, pipeline, share_of, stem_of};
 
 const AREA: u8 = 80;
 const SHAPE: u8 = 81;
@@ -46,18 +44,6 @@ const SHAPE_NAMES: [&str; 3] = ["Sphere", "Box", "Stroke"];
 const AREAS: [&str; 2] = ["Whole Model", "Region"];
 const BEHAVIOR: [&str; 2] = ["Vanish", "Rubble"];
 
-struct Pending {
-    revision: u64,
-    cancel: Cancel,
-    done: Receiver<Result<(String, Option<cutting::Applied>), String>>,
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        self.cancel.stop();
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Regions {
     pub(super) active: bool,
@@ -68,7 +54,7 @@ pub(super) struct Regions {
     saved: Vec<(String, Cut3D)>,
     selected: Option<String>,
     page: usize,
-    pending: Option<Pending>,
+    pub(super) writing: bool,
     error: Option<String>,
 }
 
@@ -123,7 +109,7 @@ impl Regions {
         if let Some(why) = &self.error {
             lines.push(Line::Note(why.clone()));
         }
-        if self.pending.is_some() {
+        if self.writing {
             lines.push(Line::Said(STATUS, "Applying cuts…".to_owned(), ""));
             return lines;
         }
@@ -180,7 +166,7 @@ impl Regions {
             SUPPORT_WIDTH,
             format!("Support  {} m", number(cut.support_width)),
             (cut.support_width / MAX_SUPPORT_WIDTH).clamp(0.0, 1.0),
-            "Connections narrower than this near the cut break away",
+            "Narrow supports break away. Wider supports can fail under load.",
         ));
         let rubble = cut.removed == CutRemoved3D::Rubble;
         lines.push(Line::Pick(REMOVED, &BEHAVIOR, usize::from(rubble), "What becomes of the removed part"));
@@ -311,7 +297,7 @@ impl EngineWorkspaceView {
             return false;
         };
         let state = &mut open.region;
-        if state.pending.is_some() {
+        if state.writing {
             return true;
         }
         let whole_tab = match part {
@@ -439,91 +425,85 @@ impl EngineWorkspaceView {
 
     fn apply_region(&mut self, remove: bool) {
         let index = self.break_now();
-        let (Some(index), Some(document), Some(view)) = (index, &self.document, self.view3d.get_mut()) else {
+        let (Some(index), Some(view)) = (index, self.view3d.get_mut()) else {
             return;
         };
         let Some(open) = &mut view.breaking else { return };
+        let of = open.of.clone();
         let state = &mut open.region;
-        let (path, text, revision) = (document.path.clone(), document.source.clone(), document.revision());
-        let (root, draft, selected) = (view.library.root.clone(), state.draft.clone(), state.selected.clone());
-        let (tell, done) = channel();
-        let cancel = Cancel::default();
-        let stop = cancel.clone();
-        let work = move || {
-            let apply = || {
-                let mut document = Document::parse(path, text)?;
-                let part = selected.and_then(|name| {
-                    document.entities[index]
-                        .components
-                        .iter()
-                        .position(|part| part.name == name && part.kind == CUT)
-                });
-                let bake = if remove {
-                    cutting::remove(&mut document, index, part.ok_or("The selected region is gone.")?)?
-                } else {
-                    let fields = cutting::fields(&draft);
-                    if let Some(part) = part {
-                        for (key, value) in fields {
-                            document.preview_field(index, Some(part), key, value)?;
-                        }
-                    } else {
-                        let fields: Vec<_> = fields.iter().map(|(key, value)| (*key, value.as_str())).collect();
-                        cutting::add(&mut document, index, &fields)?;
-                    }
-                    true
-                };
-                let applied = if bake {
-                    let goes_on = || !stop.is_stopped();
-                    let mut measurer = Measurer::new(Library3D::new(&root), &document, &goes_on);
-                    Some(measurer.apply_cuts(&mut document, index, &goes_on)?)
-                } else {
-                    None
-                };
-                Ok((document.source, applied))
-            };
-            _ = tell.send(apply());
-        };
+        let (draft, selected) = (state.draft.clone(), state.selected.clone());
         state.error = None;
         state.picking = false;
-        match std::thread::Builder::new().name("hex-cut-region".into()).spawn(work) {
-            Ok(_) => state.pending = Some(Pending { revision, cancel, done }),
-            Err(why) => state.error = Some(format!("Can't start the cut: {why}")),
+        let started = self.start_scene_change(SceneChange::Cut(of), move |root, document, cancel| {
+            let part = selected.and_then(|name| {
+                document.entities[index]
+                    .components
+                    .iter()
+                    .position(|part| part.name == name && part.kind == CUT)
+            });
+            let bake = if remove {
+                cutting::remove(document, index, part.ok_or("The selected region is gone.")?)?
+            } else {
+                let fields = cutting::fields(&draft);
+                if let Some(part) = part {
+                    for (key, value) in fields {
+                        document.preview_field(index, Some(part), key, value)?;
+                    }
+                } else {
+                    let fields: Vec<_> = fields.iter().map(|(key, value)| (*key, value.as_str())).collect();
+                    cutting::add(document, index, &fields)?;
+                }
+                true
+            };
+            if !bake {
+                return Ok(SceneFiles::default());
+            }
+            let goes_on = || !cancel.is_stopped();
+            let mut measurer = Measurer::new(Library3D::new(root), document, &goes_on);
+            let applied = measurer.apply_cuts(document, index, &goes_on)?;
+            Ok(SceneFiles {
+                note: Some(applied.note.clone()),
+                keep: Some(Box::new(move || applied.keep())),
+            })
+        });
+        if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) {
+            open.region.writing = started;
         }
     }
 
-    pub(super) fn follow_region(&mut self) -> Option<f32> {
-        let state = &mut self.view3d.get_mut().as_mut()?.breaking.as_mut()?.region;
-        let pending = state.pending.as_ref()?;
-        let answer = match pending.done.try_recv() {
-            Ok(answer) => answer,
-            Err(TryRecvError::Empty) => return Some(LOADING),
-            Err(TryRecvError::Disconnected) => Err("The cut ended before it was applied.".to_owned()),
-        };
-        let revision = pending.revision;
-        state.pending = None;
-        let Some(document) = self.document.as_mut() else { return None };
-        let applied = answer.and_then(|(text, file)| {
-            if document.revision() != revision {
-                return Err("The scene changed while the cut was being applied. Try again.".to_owned());
-            }
-            document.change_text(text)?;
-            Ok(file.map(|file| {
-                let note = file.note.clone();
-                file.keep();
-                note
-            }))
-        });
-        match applied {
-            Ok(note) => {
-                state.fresh();
-                self.result(Ok(()));
-                if let Some(note) = note {
-                    self.push_console(note, false);
-                }
-            }
-            Err(why) => state.error = Some(why),
+    pub(in crate::engine) fn cancel_region(&mut self) -> bool {
+        if self.cut_saving() {
+            let path = self.document.as_ref().unwrap().path.clone();
+            self.discard_shape_change(&path);
+            return true;
         }
-        Some(0.0)
+        let Some(state) = self.view3d.get_mut().as_mut()
+            .and_then(|view| view.breaking.as_mut()).map(|open| &mut open.region)
+        else { return false };
+        if !state.active || !state.placed && !state.picking {
+            return false;
+        }
+        state.fresh();
+        true
+    }
+}
+
+impl super::Viewport3D {
+    pub(in crate::engine) fn cut_write_finished(&mut self, of: &[String], result: &Result<(), String>) {
+        if let Some(open) = self.breaking.as_mut().filter(|open| open.of.as_slice() == of) {
+            open.region.writing = false;
+            match result {
+                Ok(()) => open.region.fresh(),
+                Err(why) => open.region.error = Some(why.clone()),
+            }
+        }
+    }
+
+    pub(in crate::engine) fn cut_write_discarded(&mut self, of: &[String]) {
+        if let Some(open) = self.breaking.as_mut().filter(|open| open.of.as_slice() == of) {
+            open.region.writing = false;
+            open.region.fresh();
+        }
     }
 }
 
@@ -545,5 +525,5 @@ pub(super) fn test_cut(open: &mut Breaking) {
 
 #[cfg(test)]
 pub(super) fn is_pending(open: &Breaking) -> bool {
-    open.region.pending.is_some()
+    open.region.writing
 }

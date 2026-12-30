@@ -2993,6 +2993,15 @@ impl EngineWorkspaceView {
                 ctx.redraw();
                 true
             }
+            InputEvent::Key { key: Key::Escape, down: true, .. }
+                if !open && self.view3d.get_mut().as_ref().is_some_and(|view| !view.drags() && !view.brush.is_painting())
+                    && self.cancel_region() =>
+            {
+                self.release_3d(false);
+                ctx.release();
+                ctx.redraw();
+                true
+            }
             InputEvent::Key { key, down: true, .. } if self.mark_key(*key, event.modifiers.primary(), open) => true,
             InputEvent::Key { key, down, .. } => {
                 let Some(view) = self.view3d.get_mut() else { return false };

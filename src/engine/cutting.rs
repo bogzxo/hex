@@ -188,6 +188,9 @@ pub(super) fn apply(
         return Err("Stopped.".to_owned());
     }
     let bake = model.bake().map_err(|error| error.to_string())?;
+    if !goes_on() {
+        return Err("Stopped.".to_owned());
+    }
     let original = match &recipe.of {
         Whole::Model(model) => model.as_str(),
         Whole::Block(_) => "",

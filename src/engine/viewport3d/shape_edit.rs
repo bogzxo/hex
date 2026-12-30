@@ -216,7 +216,7 @@ impl EngineWorkspaceView {
         if self.view3d.get_mut().is_none() {
             return;
         }
-        if self.start_scene_change(SceneChange::Shape(open), move |root, draft| {
+        if self.start_scene_change(SceneChange::Shape(open), move |root, draft, _| {
             work(root, draft)?;
             Ok(SceneFiles::default())
         }) && let Some(view) = self.view3d.get_mut().as_mut() {

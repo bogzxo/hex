@@ -439,6 +439,7 @@ impl EngineWorkspaceView {
 
     /// Has the panel of what is chosen, with what the text says now, and goes on with what it shows. How soon it has to go on.
     pub(super) fn follow_break(&mut self, dt: f32) -> Option<f32> {
+        let cut_saving = self.cut_saving();
         let waits = self.end_baking();
         let chosen = self.chosen_breakable();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return waits };
@@ -470,10 +471,11 @@ impl EngineWorkspaceView {
             open.stop();
             open.region.read(document, index, &view.scene);
         }
+        open.region.writing = cut_saving;
         if open.region.active {
             view.breaking = Some(open);
             Pieces3D::look_at(&mut view.scene.world, None);
-            return waits.into_iter().chain(self.follow_region()).reduce(f32::min);
+            return waits.into_iter().chain(cut_saving.then_some(LOADING)).reduce(f32::min);
         }
         open.is_baking = view.baking.is_some();
         let baked = open.breaks.baked.clone();
@@ -844,6 +846,45 @@ mod tests {
         assert_eq!(shown.source(), before);
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), cut);
+    }
+
+    #[test]
+    fn cancelling_a_region_keeps_the_original_and_leaves_no_file() {
+        let (folder, mut shown) = shown(WALL);
+        let before = shown.source();
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        assert!(shown.view().cut_saving());
+        assert_eq!(shown.source(), before);
+        assert!(shown.view_mut().cancel_region());
+        assert!(!region::is_pending(open(&mut shown)));
+        shown.view_mut().finish_saves().unwrap();
+        assert_eq!(shown.source(), before);
+        let ruins = folder.path().join("ruins");
+        assert!(!ruins.is_dir() || std::fs::read_dir(ruins).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_failed_region_write_keeps_the_original_and_can_be_retried() {
+        let (folder, mut shown) = shown(WALL);
+        let before = shown.source();
+        let ruins = folder.path().join("ruins");
+        std::fs::write(&ruins, b"occupied").unwrap();
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        let error = shown.view_mut().finish_saves().unwrap_err();
+        assert!(error.contains("Can't create the ruins folder"), "{error}");
+        assert_eq!(shown.source(), before);
+        assert_eq!(std::fs::read(&ruins).unwrap(), b"occupied");
+
+        std::fs::remove_file(ruins).unwrap();
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        shown.view_mut().finish_saves().unwrap();
+        assert!(shown.source().contains("Cut3D "));
     }
 
     #[test]
