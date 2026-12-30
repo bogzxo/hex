@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 
+use super::guards::{Guard, holds};
+
 /// The port of PostgreSQL if nobody says another.
 pub const PORT: u16 = 5432;
 /// The user that PostgreSQL makes first.
@@ -71,7 +73,9 @@ impl Server {
             return None;
         }
         let mut server = Self { host: host.to_ascii_lowercase(), port, user: user.to_owned(), database: database.to_owned(), tls: Tls::Off };
-        server.tls = server.usual_tls();
+        if holds(Guard::Encryption) {
+            server.tls = server.usual_tls();
+        }
         Some(server)
     }
 

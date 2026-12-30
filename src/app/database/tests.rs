@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use horizon::ui::Action;
 use horizon::ui::palette::CommandPalette;
+use horizon_input::Key;
 use horizon_ui::choices::SortDirection;
 use horizon_ui::commands::{KeyStroke, parse_chord};
 use horizon_ui::lists::{ResultView, TableView};
@@ -277,6 +278,81 @@ fn a_server_of_a_project_is_called_only_after_a_click() {
     until(&mut window, "what went wrong", |hex| hex.status.message.starts_with("shop on localhost"));
     assert!(app(&mut window).databases_are_open() && results(app(&mut window)).is_none());
     assert!(!app(&mut window).status.message.contains("hidden"));
+    done(folder, window);
+}
+
+/// Goes to a row of the open list, as with the arrow keys.
+fn goes_to(window: &mut Window, name: &str) -> String {
+    let hex = app(window);
+    let widget = hex.databases_widget().expect("the list");
+    let at = list_rows(hex).iter().position(|row| row == name).unwrap_or_else(|| panic!("no row {name}"));
+    let list = hex.ui.get_mut::<CommandPalette>(widget).expect("the list");
+    list.choose(at);
+    let id = list.rows()[at].id.clone();
+    hex.databases_action(widget, &Action::Selected(at));
+    window.frame();
+    id
+}
+
+#[test]
+fn a_password_is_typed_beside_its_server_and_goes_to_no_other() {
+    let (mut window, folder) = with_a_file("database-password");
+    // They take a call and never answer.
+    let ports = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").expect("a port"));
+    let [shop, stock] = [("shop", &ports[0]), ("stock", &ports[1])].map(|(name, port)| format!("postgres://me@localhost:{}/{name}", port.local_addr().expect("its number").port()));
+    std::fs::write(folder.join("project/.env"), format!("SHOP_URL={shop}\nSTOCK_URL={stock}\n")).expect("settings");
+    command(&mut window, browse::OPEN);
+    until(&mut window, "the list", |hex| hex.databases_are_open());
+    let widget = app(&mut window).databases_widget().expect("the list");
+    let secret = |window: &mut Window| app(window).ui.get::<CommandPalette>(widget).and_then(|list| list.secret().map(|(of, typed)| (of.to_owned(), typed.to_owned())));
+    goes_to(&mut window, "shop");
+    window.key(Key::Tab, None);
+    window.types("only for shop");
+    assert_eq!(secret(&mut window), Some((shop.clone(), "only for shop".to_owned())));
+    assert_eq!(app(&mut window).databases_called(), None, "nobody selected Connect");
+
+    // As with a click on the other row, which is taken before anything is shown beside it.
+    let other = format!("use {stock}");
+    assert!(app(&mut window).databases_action(widget, &Action::Submitted(other)));
+    assert_eq!(app(&mut window).databases_called(), Some((stock.clone(), None, false)));
+    goes_to(&mut window, "stock");
+    assert_eq!(secret(&mut window), Some((stock, String::new())), "it is gone with its row");
+
+    goes_to(&mut window, "shop");
+    window.key(Key::Tab, None);
+    window.types("only for shop");
+    window.key(Key::Enter, None);
+    assert_eq!(app(&mut window).databases_called(), Some((shop, Some("only for shop".to_owned()), false)), "nothing is saved unless somebody wants it");
+    assert!(!app(&mut window).status.message.contains("only for shop"));
+    drop(ports);
+    done(folder, window);
+}
+
+/// With `HEX_TEST_POSTGRES` as in the tests of the server itself.
+#[test]
+fn a_refused_password_is_typed_again_beside_the_server() {
+    let Ok(address) = std::env::var("HEX_TEST_POSTGRES") else {
+        eprintln!("HEX_TEST_POSTGRES isn't set, so this isn't tried");
+        return;
+    };
+    let (server, password) = Server::from_url(&address).expect("an address");
+    let password = password.expect("the password of the server");
+    let (mut window, folder) = with_a_file("database-refused");
+    std::fs::write(folder.join("project/.env"), format!("DATABASE_URL={}\n", server.url())).expect("settings");
+    command(&mut window, browse::OPEN);
+    until(&mut window, "the list", |hex| hex.databases_are_open());
+    let says = |hex: &HexApp| hex.databases_widget().and_then(|widget| Some(hex.ui.get::<CommandPalette>(widget)?.side()?.says.clone())).unwrap_or_default();
+    takes(&mut window, &server.database);
+    until(&mut window, "that it asks for one", |hex| says(hex).contains("password"));
+    // The line has the keyboard by itself.
+    window.types("wrong");
+    window.key(Key::Enter, None);
+    until(&mut window, "the refusal", |hex| hex.databases_called().is_none() && says(hex).contains("failed"));
+    window.types(password.text());
+    window.key(Key::Enter, None);
+    until(&mut window, "the tables", |hex| hex.database_state.browsers.values().next().is_some_and(|browser| browser.has_tables()));
+    assert!(!app(&mut window).databases_are_open());
+    assert_eq!(crate::database::passwords::kept(&server), None, "nobody wanted it saved");
     done(folder, window);
 }
 

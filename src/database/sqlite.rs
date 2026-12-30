@@ -7,6 +7,7 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Error, ErrorCode, OpenFlags};
 
+use super::guards::{Guard, holds};
 use super::connection::{Field, Page, Table, Trouble, capital, shown};
 use crate::words::size_of;
 
@@ -21,15 +22,15 @@ pub struct Sqlite {
 impl Sqlite {
     /// Opens a file that is there. Without `allows_changes` SQLite refuses to write to it or to any other file.
     pub fn open(path: &Path, allows_changes: bool) -> Result<Self, Trouble> {
-        let access = if allows_changes { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
+        let access = if allows_changes || !holds(Guard::FileReads) { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
         let mut inner = rusqlite::Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|wrong| trouble(&wrong))?;
         let sets = |inner: &rusqlite::Connection| {
             // The file may come from anybody: what its views and triggers call has to be harmless, and nobody writes into its schema.
-            inner.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-            inner.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+            inner.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, holds(Guard::FileSchema))?;
+            inner.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, !holds(Guard::FileTrust))
         };
         sets(&inner).map_err(|wrong| trouble(&wrong))?;
-        if !allows_changes {
+        if !allows_changes && holds(Guard::FileAttach) {
             // VACUUM INTO and ATTACH write other files, also where this one is only read.
             let only_reads = |context: AuthContext<'_>| if matches!(context.action, AuthAction::Attach { .. }) { Authorization::Deny } else { Authorization::Allow };
             inner.authorizer(Some(only_reads)).map_err(|wrong| trouble(&wrong))?;
@@ -159,4 +160,22 @@ fn trouble(wrong: &Error) -> Trouble {
     };
     let says = if wants_changes { "This connection only reads.".to_owned() } else { capital(&says) };
     Trouble { says, at, wants_changes, refused: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_file_brings_along_is_not_trusted() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("shop.db");
+        std::fs::write(&path, "").expect("an empty file");
+        let shop = Sqlite::open(&path, true).expect("a database");
+        shop.inner.execute_batch("CREATE TABLE items (a)").expect("a table");
+        assert!(!shop.inner.db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA).expect("a setting"));
+        // Whoever writes there can have SQLite read a damaged file as if it were whole.
+        assert!(shop.inner.execute_batch("PRAGMA writable_schema = ON; DELETE FROM sqlite_schema").is_err());
+        assert_eq!(shop.tables().expect("tables").len(), 1);
+    }
 }

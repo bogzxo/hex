@@ -3,13 +3,13 @@
 //! Hex calls a server only after Connect, and says before what it is and where the address comes from. A password that is typed goes
 //! to that server, and into the credential store of the system if somebody wants that. It is in no file of Hex.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
 use horizon::ui::dialogs::FileFilter;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::palette::{CommandPalette, PaletteRow, PaletteSide};
+use horizon::ui::palette::{CommandPalette, PaletteRow, PaletteSecret, PaletteSide};
 use horizon::ui::{Action, WidgetId};
 use horizon_ui::lists::LineSign;
 use horizon_ui::look::{Icon, Ink};
@@ -20,6 +20,7 @@ use super::super::ask::Question;
 use super::super::navigation::list_place;
 use super::queries::Wants;
 use crate::answers;
+use crate::database::guards::{Guard, holds};
 use crate::database::{self, About, Database, ENDINGS, Found, Named, Place, Refused, Secret, Server, Tls, Trouble, passwords};
 use crate::editor::{TabId, write_note};
 
@@ -31,7 +32,6 @@ const LARGEST: u64 = 256 * 1024;
 const ADD: &str = "add";
 const BROWSE: &str = "browse";
 const CONNECT: &str = "connect";
-const KEEP: &str = "keep";
 const REMOVE: &str = "remove";
 
 /// What a database is chosen for.
@@ -54,7 +54,8 @@ pub(in crate::app) struct Known {
 /// A server that is being called.
 struct Call {
     server: Server,
-    has_password: bool,
+    password: Option<Secret>,
+    keeps: bool,
     said: Receiver<Result<(Option<Secret>, About, Option<String>), Trouble>>,
 }
 
@@ -62,8 +63,6 @@ struct Open {
     widget: WidgetId,
     previous_focus: Option<WidgetId>,
     targets: HashMap<String, Place>,
-    /// The server whose password is typed.
-    asks: Option<Server>,
 }
 
 #[derive(Default)]
@@ -77,6 +76,8 @@ pub(super) struct Choosing {
     call: Option<Call>,
     /// The server that couldn't be reached, and why.
     failed: Option<(String, String)>,
+    /// The servers that asked for a password, or for another one than they got.
+    denied: HashSet<String>,
     known: HashMap<String, Known>,
 }
 
@@ -129,14 +130,14 @@ impl Choosing {
         (rows, targets)
     }
 
-    /// What stands beside the rows for one of them.
-    fn side(&self, place: Option<&Place>, row: &str) -> PaletteSide {
+    /// What stands beside the rows for one of them. `typed` is what stands in the line above them.
+    fn side(&self, place: Option<&Place>, row: &str, typed: &str) -> PaletteSide {
         let server = match place {
             None if row == ADD => {
                 return PaletteSide {
                     title: "Add Server".to_owned(),
                     under: "PostgreSQL".to_owned(),
-                    says: "Type its address: postgres://user@host:5432/database. Leave out the password, Hex asks for it.".to_owned(),
+                    says: "Type its address: postgres://user@host:5432/database. The password has a line of its own here.".to_owned(),
                     ..PaletteSide::default()
                 };
             }
@@ -154,12 +155,26 @@ impl Choosing {
         let named = self.named(server);
         let file = named.map(|named| named.file.file_name().unwrap_or_default().to_string_lossy().into_owned());
         let mut facts = vec![("Server".to_owned(), format!("{}:{}", server.host, server.port)), ("User".to_owned(), server.user.clone())];
-        if let Some(file) = file.as_ref().filter(|_| named.is_some_and(|named| named.password.is_some())) {
-            facts.push(("Password".to_owned(), format!("from {file}")));
-        }
-        facts.push(("Encryption".to_owned(), if server.tls == Tls::Off { "none, this computer" } else { "TLS, verified" }.to_owned()));
-        let is_called = self.call.as_ref().is_some_and(|call| call.server.is_same(server));
         let url = server.url();
+        let is_denied = self.denied.contains(&url);
+        let from = if typed_password(typed, server).is_some() {
+            Some("from the address".to_owned())
+        } else {
+            file.as_ref().filter(|_| named.is_some_and(|named| named.password.is_some())).map(|file| format!("from {file}"))
+        };
+        let from = from.filter(|_| !is_denied);
+        let has_password = from.is_some();
+        if let Some(from) = from {
+            facts.push(("Password".to_owned(), from));
+        }
+        let encryption = match server.tls {
+            Tls::Checked => "TLS, verified",
+            Tls::Unchecked => "TLS, not verified",
+            Tls::Off if server.is_here() => "none, this computer",
+            Tls::Off => "none",
+        };
+        facts.push(("Encryption".to_owned(), encryption.to_owned()));
+        let is_called = self.call.as_ref().is_some_and(|call| call.server.is_same(server));
         let says = if is_called {
             "Connecting...".to_owned()
         } else if let Some((_, why)) = self.failed.as_ref().filter(|(failed, _)| *failed == url) {
@@ -173,8 +188,20 @@ impl Choosing {
         if self.added.iter().flatten().any(|added| added.is_same(server)) {
             buttons.push((REMOVE.to_owned(), "Remove".to_owned()));
         }
-        PaletteSide { title: server.database.clone(), under: "PostgreSQL".to_owned(), facts, says, buttons, ..PaletteSide::default() }
+        // One that answered already needs no password again.
+        let secret = (!has_password && !self.known.contains_key(&url)).then(|| PaletteSecret {
+            id: url,
+            title: "Password".to_owned(),
+            hint: "Empty if saved".to_owned(),
+            keeps: format!("Save in {}", passwords::STORE),
+        });
+        PaletteSide { title: server.database.clone(), under: "PostgreSQL".to_owned(), facts, secret, says, buttons, ..PaletteSide::default() }
     }
+}
+
+/// The password in a typed address, if it is the address of this server.
+fn typed_password(typed: &str, server: &Server) -> Option<Secret> {
+    Server::from_url(typed).filter(|(typed, _)| typed.is_same(server)).and_then(|(_, password)| password)
 }
 
 /// The servers of the file. The encryption isn't in there, so it is the usual one of the place.
@@ -228,6 +255,7 @@ impl HexApp {
         let Some(found) = state.looks.as_ref().and_then(|(_, looks)| looks.try_recv().ok()) else { return };
         let Some((purpose, _)) = state.looks.take() else { return };
         (state.found, state.purpose, state.failed) = (found, Some(purpose), None);
+        state.denied.clear();
         // Statements that wait take the only one there is, if nobody has to be called for it.
         if let (Purpose::Statements(_, wants), [only], []) = (purpose, state.found.files.as_slice(), state.found.servers.as_slice())
             && wants != Wants::Nothing
@@ -250,25 +278,45 @@ impl HexApp {
         list.set_answers(false);
         list.set_empty("No databases");
         list.set_foot([("\u{2191}\u{2193}", "Database"), ("Enter", "Connect"), ("Esc", "Close")], "");
-        self.databases_mount(list, None);
+        self.databases_mount(list);
         self.databases_fill();
     }
 
-    /// Asks for the password of a server.
-    fn databases_ask_password(&mut self, server: Server, why: Option<String>) {
-        self.databases_close(true);
-        let hint = format!("Password of {} for {server}", server.user);
-        let mut list = CommandPalette::of_a_host(hint).that_hides_text().with_width(WIDE * 0.75);
-        list.set_answers(false);
-        list.set_foot([("Enter", "Connect"), ("Esc", "Cancel")], why.unwrap_or_else(|| "The password isn't written to a project file, a log or a chat.".to_owned()));
-        list.set_rows(vec![
-            PaletteRow::new(CONNECT, "Connect").with_sign(sign(Icon::SERVER)),
-            PaletteRow::new(KEEP, format!("Connect and Save Password in {}", passwords::STORE)).with_sign(sign(Icon::KEY)),
-        ]);
-        self.databases_mount(list, Some(server));
+    /// Has the password of a server typed beside its row, after it took none or another one.
+    fn databases_ask_password(&mut self, server: &Server, why: String) {
+        let url = server.url();
+        let choosing = &mut self.database_state.choosing;
+        choosing.denied.insert(url.clone());
+        choosing.failed = Some((url.clone(), why));
+        // A question about the server has closed the list.
+        if !self.databases_are_open() {
+            self.databases_open();
+        }
+        let row = format!("use {url}");
+        let has_row = |app: &Self| app.database_state.choosing.open.as_ref().is_some_and(|open| open.targets.contains_key(&row));
+        let widget = self.database_state.choosing.open.as_ref().map(|open| open.widget);
+        if !has_row(self)
+            && let Some(list) = widget.and_then(|widget| self.ui.get_mut::<CommandPalette>(widget))
+        {
+            list.set_query(&url);
+            self.databases_fill();
+        }
+        // What was allowed for once still holds for the next try.
+        if let Some(open) = &mut self.database_state.choosing.open {
+            open.targets.insert(row.clone(), Place::Server(server.clone()));
+        }
+        if let Some(list) = widget.and_then(|widget| self.ui.get_mut::<CommandPalette>(widget))
+            && let Some(at) = list.rows().iter().position(|shown| shown.id == row)
+        {
+            list.choose(at);
+        }
+        self.databases_went();
+        if let Some(list) = widget.and_then(|widget| self.ui.get_mut::<CommandPalette>(widget)) {
+            list.go_to_secret();
+        }
     }
 
-    fn databases_mount(&mut self, list: CommandPalette, asks: Option<Server>) {
+    fn databases_mount(&mut self, list: CommandPalette) {
         let style = list_place(self.shell_frame_insets().top, self.ui.viewport());
         let (z, previous_focus) = (self.popup_next_z(), self.ui.focused());
         let widget = self.ui.add(list);
@@ -276,11 +324,18 @@ impl HexApp {
         self.ui.set_z(widget, z);
         self.ui.set_modal(widget, true);
         self.ui.set_keyboard_focus(Some(widget));
-        self.database_state.choosing.open = Some(Open { widget, previous_focus, targets: HashMap::new(), asks });
+        self.database_state.choosing.open = Some(Open { widget, previous_focus, targets: HashMap::new() });
     }
 
     pub(in crate::app) fn databases_are_open(&self) -> bool {
         self.database_state.choosing.open.is_some()
+    }
+
+    /// The server that is being called, the password that goes there, and whether it is saved.
+    #[cfg(test)]
+    pub(super) fn databases_called(&self) -> Option<(String, Option<String>, bool)> {
+        let call = self.database_state.choosing.call.as_ref()?;
+        Some((call.server.url(), call.password.as_ref().map(|password| password.text().to_owned()), call.keeps))
     }
 
     #[cfg(test)]
@@ -309,7 +364,7 @@ impl HexApp {
             Some(Purpose::Statements(tab, _)) => state.results.get(&tab).map(|results| results.place_of()),
             _ => None,
         };
-        let Some(widget) = state.choosing.open.as_ref().filter(|open| open.asks.is_none()).map(|open| open.widget) else { return };
+        let Some(widget) = state.choosing.open.as_ref().map(|open| open.widget) else { return };
         let Some(list) = self.ui.get_mut::<CommandPalette>(widget) else { return };
         let (rows, targets) = state.choosing.rows(list.query().trim(), now.as_ref(), folder);
         list.set_rows(rows);
@@ -322,29 +377,16 @@ impl HexApp {
     /// Shows beside the rows what the chosen one is.
     fn databases_went(&mut self) {
         let choosing = &self.database_state.choosing;
-        let Some(open) = choosing.open.as_ref().filter(|open| open.asks.is_none()) else { return };
+        let Some(open) = &choosing.open else { return };
         let Some(list) = self.ui.get_mut::<CommandPalette>(open.widget) else { return };
         let row = if list.query().trim().starts_with("postgres") && open.targets.is_empty() { ADD.to_owned() } else { list.chosen().map(|row| row.id.clone()).unwrap_or_default() };
-        list.set_side(Some(choosing.side(open.targets.get(&row), &row)));
+        list.set_side(Some(choosing.side(open.targets.get(&row), &row, list.query())));
     }
 
     /// What somebody does with the list. `true` when `widget` is the list.
     pub(in crate::app) fn databases_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         let Some(open) = self.database_state.choosing.open.as_ref().filter(|open| open.widget == widget) else { return false };
         let (typed, chosen) = self.ui.get::<CommandPalette>(widget).map_or_else(Default::default, |list| (list.query().to_owned(), list.chosen().map(|row| row.id.clone()).unwrap_or_default()));
-        if let Some(server) = open.asks.clone() {
-            match action {
-                Action::Submitted(row) => {
-                    if let Some(password) = Secret::new(typed) {
-                        self.databases_close(true);
-                        self.databases_call(server, Some(password), row == KEEP);
-                    }
-                }
-                Action::Custom(what) if what == "dismiss" => self.databases_close(true),
-                _ => {}
-            }
-            return true;
-        }
         let row = match action {
             Action::Changed => {
                 self.databases_fill();
@@ -417,17 +459,27 @@ impl HexApp {
             self.databases_take(Place::Server(server));
             return;
         }
-        let typed = Server::from_url(typed).filter(|(typed, _)| typed.is_same(&server)).and_then(|(_, password)| password);
-        let password = typed.or_else(|| choosing.named(&server).and_then(|named| named.password.clone()));
-        self.databases_call(server, password, false);
+        let typed = typed_password(typed, &server);
+        let beside = choosing.open.as_ref().and_then(|open| self.ui.get::<CommandPalette>(open.widget));
+        // What stands beside the rows belongs to the server that is named there.
+        let beside = beside.filter(|list| list.secret().is_some_and(|(of, _)| of == server.url() || !holds(Guard::PasswordRow)));
+        let keeps = beside.is_some_and(CommandPalette::keeps_secret);
+        let beside = beside.and_then(|list| Secret::new(list.secret()?.1));
+        let is_denied = choosing.denied.contains(&server.url());
+        let named = || choosing.named(&server).filter(|_| !is_denied).and_then(|named| named.password.clone());
+        let (password, keeps) = match beside {
+            Some(password) => (Some(password), keeps),
+            None => (typed.or_else(named), false),
+        };
+        self.databases_call(server, password, keeps);
     }
 
     /// Calls a server on a thread of its own, with the password that was kept for it if there is no other.
     fn databases_call(&mut self, server: Server, password: Option<Secret>, keeps: bool) {
         let (tell, said) = answers::channel();
-        let (theirs, has_password) = (server.clone(), password.is_some());
+        let (theirs, given) = (server.clone(), password.clone());
         std::thread::spawn(move || {
-            let password = password.or_else(|| passwords::kept(&theirs));
+            let password = given.or_else(|| passwords::kept(&theirs));
             let open = Database::open(&Place::Server(theirs.clone()), password.as_ref(), false, || false);
             tell.send(open.map(|open| {
                 let kept = password.as_ref().filter(|_| keeps).and_then(|password| passwords::keep(&theirs, password).err());
@@ -437,22 +489,22 @@ impl HexApp {
         self.set_status(format!("Connecting to {server}..."), false);
         let choosing = &mut self.database_state.choosing;
         choosing.failed = None;
-        choosing.call = Some(Call { server, has_password, said });
+        choosing.call = Some(Call { server, password, keeps, said });
         self.databases_went();
     }
 
     fn databases_answered(&mut self) {
         let choosing = &mut self.database_state.choosing;
         let Some(said) = choosing.call.as_ref().and_then(|call| call.said.try_recv().ok()) else { return };
-        let Some(Call { server, has_password, .. }) = choosing.call.take() else { return };
+        let Some(Call { server, password, keeps, .. }) = choosing.call.take() else { return };
         match said {
-            Ok((password, about, not_kept)) => {
+            Ok((used, about, not_kept)) => {
                 let url = server.url();
                 let is_new = choosing.named(&server).is_none() && choosing.added.iter().flatten().all(|added| !added.is_same(&server));
                 if is_new {
                     choosing.added.get_or_insert_default().push(Server { tls: server.usual_tls(), ..server.clone() });
                 }
-                choosing.known.insert(url, Known { server: server.clone(), password, about });
+                choosing.known.insert(url, Known { server: server.clone(), password: used, about });
                 if is_new {
                     self.databases_keep();
                 }
@@ -465,9 +517,9 @@ impl HexApp {
             }
             Err(Trouble { refused: Some(Refused::Password), says, .. }) => {
                 self.set_status(String::new(), false);
-                self.databases_ask_password(server, has_password.then_some(says));
+                self.databases_ask_password(&server, says);
             }
-            Err(Trouble { refused: Some(refused @ (Refused::Certificate | Refused::Encryption)), says, .. }) => self.databases_ask_trust(server, refused, &says),
+            Err(Trouble { refused: Some(refused @ (Refused::Certificate | Refused::Encryption)), says, .. }) => self.databases_ask_trust(server, refused, &says, password, keeps),
             Err(wrong) => {
                 // An open list says it itself.
                 let is_unseen = !self.databases_are_open();
@@ -479,7 +531,7 @@ impl HexApp {
     }
 
     /// Whether to go on although the server can't show who it is, or others on the way can read everything. For this once.
-    fn databases_ask_trust(&mut self, server: Server, refused: Refused, says: &str) {
+    fn databases_ask_trust(&mut self, server: Server, refused: Refused, says: &str, password: Option<Secret>, keeps: bool) {
         self.databases_close(true);
         self.set_status(String::new(), false);
         let (tls, heading, risk, yes) = match refused {
@@ -487,10 +539,7 @@ impl HexApp {
             _ => (Tls::Off, "Connect without encryption?", "Anyone on the network in between can read the password and the data.", "Connect Without Encryption"),
         };
         let question = Question::careful(format!("database trust {}", server.url()), heading, format!("{says} {risk} This applies until Hex closes."), [yes, "Cancel"]).with_code(server.url());
-        self.ask_if(question, move |app| {
-            let password = app.database_state.choosing.named(&server).and_then(|named| named.password.clone());
-            app.databases_call(Server { tls, ..server }, password, false);
-        });
+        self.ask_if(question, move |app| app.databases_call(Server { tls, ..server }, password, keeps));
     }
 
     /// Goes on with what a database was chosen for.
@@ -537,13 +586,13 @@ mod tests {
 
     #[test]
     fn the_list_says_where_an_address_comes_from_and_shows_no_password() {
-        let choosing = choosing();
+        let choosing = self::choosing();
         let (rows, targets) = choosing.rows("", None, |_| "data".to_owned());
         let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["Files in This Project", "shop.db", "Servers Found in This Project", "shop", "Added", "reports", "Add Server...", "Open SQLite File..."]);
         let side = |name: &str| {
             let id = &rows.iter().find(|row| row.name == name).expect("a row").id;
-            choosing.side(targets.get(id), id)
+            choosing.side(targets.get(id), id, "")
         };
         let shop = side("shop");
         assert!(shop.says.starts_with("Hex found this address in compose.yaml, line 9. It connects only when you select Connect"));
@@ -551,6 +600,12 @@ mod tests {
         assert!(!format!("{shop:?} {rows:?}").contains("hidden"));
         assert!(side("reports").facts.contains(&("Encryption".to_owned(), "TLS, verified".to_owned())));
         assert_eq!(side("reports").buttons.len(), 2, "an added one can be removed");
+        assert_eq!((shop.secret, side("shop.db").secret), (None, None), "the project has it, or none is needed");
+        let asks = side("reports").secret.expect("a line for the password");
+        assert!(asks.id == "postgres://me@db.example.com:5432/reports" && asks.keeps.starts_with("Save in "), "{asks:?}");
+        let named = Choosing { denied: HashSet::from(["postgres://shop@localhost:5432/shop".to_owned()]), ..self::choosing() };
+        let shop = named.side(targets.values().find(|place| place.name() == "shop on localhost"), "", "");
+        assert!(shop.secret.is_some() && !shop.facts.iter().any(|(name, _)| name == "Password"), "the one of the project was wrong");
     }
 
     #[test]
