@@ -1516,6 +1516,21 @@ impl Document {
         self.lands.rename(old, new, root);
     }
 
+    /// Scene and prefab texts that this session could still return to.
+    pub(super) fn cut_file_references(&self, mut visit: impl FnMut(&Path, &str)) {
+        visit(&self.path, &self.saved);
+        visit(&self.path, &self.source);
+        for step in self.undo.iter().chain(&self.redo) {
+            visit(&self.path, &step.source);
+            if let Some(files) = &step.files {
+                for file in files.iter() {
+                    visit(&file.path, &file.before);
+                    visit(&file.path, &file.after);
+                }
+            }
+        }
+    }
+
     /// Whether there is a step back and one forward.
     pub fn steps(&self) -> [bool; 2] {
         [!self.undo.is_empty(), !self.redo.is_empty()]

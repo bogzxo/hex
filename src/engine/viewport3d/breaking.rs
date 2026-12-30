@@ -3,6 +3,7 @@
 //! undo, and so is a slider from the press to the release.
 
 mod region;
+mod unused;
 
 use std::sync::PoisonError;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};

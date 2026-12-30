@@ -78,6 +78,7 @@ pub(super) struct Regions {
     not_applied: bool,
     checking: Option<Receiver<BakeState>>,
     changed: Option<Instant>,
+    pub(super) unused: super::unused::Files,
 }
 
 pub(super) fn area(region: bool) -> Line {
@@ -90,6 +91,7 @@ impl Regions {
         self.triangles.clear();
         self.checking = None;
         self.changed = Some(Instant::now());
+        self.unused.refresh();
         let components = scene.components_of(document, index);
         let previous = self.selected.as_ref().and_then(|name| {
             self.saved.iter().find(|(known, _)| name == known).map(|(_, cut)| cut.clone())
@@ -163,7 +165,7 @@ impl Regions {
     }
 
     pub(super) fn wants_placement(&self) -> bool {
-        self.active && self.picking && !self.writing
+        self.active && self.picking && !self.writing && !self.unused.reviewing()
     }
 
     pub(super) fn placement_hint(&self) -> Option<&'static str> {
@@ -200,6 +202,11 @@ impl Regions {
     }
 
     pub(super) fn lines(&self) -> Vec<Line> {
+        if self.unused.reviewing() {
+            let mut lines = vec![Line::Title("Unused Cut Files")];
+            self.unused.lines(&mut lines);
+            return lines;
+        }
         let mut lines = vec![Line::Title("Break"), area(true)];
         if let Some(why) = &self.error {
             lines.push(Line::Note(why.clone()));
@@ -311,6 +318,7 @@ impl Regions {
         if matches!(self.bake, Some(BakeState::Outdated | BakeState::Missing)) {
             lines.push(Line::Buttons(vec![(APPLY_ALL, "Apply Cuts".to_owned(), "Bake all enabled cuts")]));
         }
+        self.unused.lines(&mut lines);
         if self.writing {
             lines.push(Line::Said(STATUS, "Applying cuts… Press Esc to stop.".to_owned(), ""));
         }
@@ -400,6 +408,9 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn press_region(&mut self, part: Part) -> bool {
+        if !self.cut_saving() && self.press_unused_cut_files(part) {
+            return true;
+        }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) else {
             return false;
         };
@@ -461,7 +472,7 @@ impl EngineWorkspaceView {
             .borrow()
             .as_ref()
             .and_then(|view| view.breaking.as_ref())
-            .is_some_and(|open| open.region.active && open.region.picking)
+            .is_some_and(|open| open.region.wants_placement())
     }
 
     pub(in crate::engine::viewport3d) fn pick_region(&mut self, point: Vec2, area: Rect) -> bool {
@@ -471,7 +482,7 @@ impl EngineWorkspaceView {
             .breaking
             .as_ref()
             .map(|open| &open.region)
-            .filter(|region| region.active && region.picking)
+            .filter(|region| region.wants_placement())
         else {
             return false;
         };

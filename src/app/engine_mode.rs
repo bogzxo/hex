@@ -890,6 +890,7 @@ impl super::HexApp {
 
     /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
     pub(super) fn engine_saves_tick(&mut self) -> bool {
+        let cut_files = self.engine_cut_files_tick();
         let Some(view) = workspace_mut!(self) else {
             return false;
         };
@@ -913,7 +914,19 @@ impl super::HexApp {
             }
             engine_ui!(self).request_redraw();
         }
-        busy
+        busy || cut_files
+    }
+
+    fn engine_cut_files_tick(&mut self) -> bool {
+        let Some(snapshot) = workspace!(self).and_then(EngineWorkspaceView::cut_files_check) else {
+            return false;
+        };
+        let Some(code) = self.documents_cut_refs(snapshot) else { return true };
+        let wait = workspace_mut!(self).and_then(|view| view.follow_unused_cut_files(code));
+        if wait == Some(0.0) {
+            engine_ui!(self).request_redraw();
+        }
+        wait.is_some()
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.

@@ -13,6 +13,7 @@
 mod cook3d;
 mod package;
 pub(crate) mod program;
+pub(super) use reach::{bytes as cut_file_size, unreferenced_cut_models};
 mod reach;
 mod readiness;
 pub(crate) mod run;
