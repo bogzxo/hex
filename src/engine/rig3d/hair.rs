@@ -1900,7 +1900,9 @@ mod tests {
         std::fs::write(&file, b"something else").unwrap();
         page.files_changed(&[]);
         settle(&mut page);
-        assert!(page.wrong.as_ref().is_some_and(|why| why.contains(GROOM)) && page.status().0.is_empty() && page.steps() == [false; 2]);
+        assert!(page.wrong.as_ref().is_some_and(|why| why.contains(GROOM)), "missing groom error: {:?}", page.wrong);
+        assert!(page.status().0.is_empty(), "the error is already shown on the page: {:?}", page.status());
+        assert_eq!(page.steps(), [false; 2], "an unreadable groom has no available edit history");
         assert!(!page.grab(&look(0.03, high), Modifiers::default()));
         std::fs::write(&file, &other).unwrap();
         page.files_changed(&[]);
