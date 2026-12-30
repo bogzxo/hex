@@ -123,6 +123,9 @@ impl Known {
         let buildings = measurer.all::<horizon::components3d::FloorPlan3D>().filter_map(|(id, _)| {
             let world = measurer.world();
             let name = measurer.path_of(id);
+            if let Some(fault) = horizon::components3d::invalid_plan(world, id) {
+                told.odd.push(format!("{name}, {fault}"));
+            }
             for (child, fault) in horizon::components3d::invalid_openings(world, id) {
                 told.odd.push(format!("{} has an opening fault, {fault}", measurer.path_of(child)));
             }

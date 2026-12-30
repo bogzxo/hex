@@ -302,6 +302,7 @@ impl DocumentWorld3D {
             let error = report.failures.first().map_or("Some prefab components could not be loaded", |(_, _, why)| why.as_str());
             return Err(error.to_owned());
         }
+        horizon::components3d::prepare_buildings(&mut self.world);
         Ok(id)
     }
 
@@ -381,6 +382,7 @@ impl DocumentWorld3D {
         edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
         let part = self.part.clone();
         cut_grounds(edit.world, &self.nodes, &part);
+        horizon::components3d::prepare_buildings(edit.world);
         #[cfg(test)]
         {
             self.touched = edit.touched;
@@ -449,8 +451,10 @@ impl DocumentWorld3D {
             };
             DiagnosticItem { path: file, line, column, length: 0, message: message.to_owned(), severity: Severity::Error, source: String::new() }
         }).chain(self.world.query::<horizon::components3d::FloorPlan3D>().flat_map(|(id, _)| {
-            horizon::components3d::invalid_openings(&self.world, id).into_iter().map(|(child, fault)| {
-                let name = self.world.entity(child).map_or("Opening", |entity| entity.name.as_str());
+            let plan_fault = horizon::components3d::invalid_plan(&self.world, id);
+            let openings = horizon::components3d::invalid_openings(&self.world, id);
+            plan_fault.into_iter().map(|fault| (id, fault.to_owned())).chain(openings).map(|(entity, fault)| {
+                let name = self.world.entity(entity).map_or("Floor plan", |entity| entity.name.as_str());
                 DiagnosticItem { path: path.to_owned(), line: 0, column: 0, length: 0, message: format!("{name}, {fault}"),
                     severity: Severity::Warning, source: "Floor plan".into() }
             })

@@ -285,16 +285,16 @@ impl EngineWorkspaceView {
             .unwrap_or_else(blank_plan);
         let rooms = plan.rooms().unwrap_or_default();
         let faults = id.map_or_else(Vec::new, |id| {
-            components3d::invalid_openings(world, id)
+            let plan_fault = components3d::invalid_plan(world, id)
                 .into_iter()
-                .map(|(child, fault)| {
-                    format!(
-                        "{}: {fault}.",
-                        world
-                            .entity(child)
-                            .map_or("Opening", |entity| entity.name.as_str())
-                    )
-                })
+                .map(|fault| format!("{fault}."));
+            plan_fault
+                .chain(components3d::invalid_openings(world, id).into_iter().map(
+                    |(child, fault)| {
+                        let name = world.entity(child).map_or("Opening", |entity| entity.name.as_str());
+                        format!("{name}, {fault}.")
+                    },
+                ))
                 .collect()
         });
         let collision = id
