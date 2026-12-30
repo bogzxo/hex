@@ -363,6 +363,14 @@ impl EngineWorkspaceView {
             over.shapes.push(gizmos3d::edges(cut, theme));
         }
         self.lay_handles(over, theme, view, sight);
+        if let (Some(document), Some(index)) = (&self.document, self.selected()) {
+            for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
+            for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
+            if let Some(distance) = view.shape_handles(over, document, index, sight, theme).or_else(|| view.plan_distance()) {
+                over.plates.push(Plate::new(PlateCorner::BottomLeft).line(distance));
+            }
+        }
+        for shape in view.kit_shapes(theme) { over.shapes.push(shape); }
         over.notices.extend(notice(view));
         self.lay_brush(over, theme, view, sight, rows, pointer);
         if let (Some(open), Some(document)) = (&view.scattering, &self.document) {
@@ -391,6 +399,9 @@ impl EngineWorkspaceView {
     /// The handles of what is chosen, and what a drag of one shows.
     fn lay_handles(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight) {
         let (Some(document), Some(index)) = (&self.document, self.selected()) else { return };
+        if view.shape_edit.is_some() {
+            return;
+        }
         let is_held_otherwise = view.stage.is_held() && !matches!(view.hold, Some((Hold::Grip, _)));
         if document.entities[index].locked(&document.source) || is_held_otherwise {
             return;
@@ -414,7 +425,12 @@ impl EngineWorkspaceView {
         if let Some(at) = corner {
             over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(theme.accent));
         }
-        if let Some((_, path)) = self.chosen_path() {
+        let path = match &view.plan {
+            Some(panel) if panel.handles() => super::super::path3d::Path::of(document, index),
+            Some(_) => None,
+            None => self.chosen_path().map(|(_, path)| path),
+        };
+        if let Some(path) = path {
             for shape in path.shapes(theme) {
                 over.shapes.push(shape);
             }

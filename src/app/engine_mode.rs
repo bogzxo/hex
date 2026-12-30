@@ -846,7 +846,10 @@ impl super::HexApp {
             return true;
         };
         // What was saved a moment ago isn't asked about.
-        view.finish_saves();
+        if let Err(error) = view.finish_saves() {
+            self.set_status(format!("Can't save before closing: {error}"), true);
+            return false;
+        }
         let names = view.unsaved_documents();
         if names.is_empty() {
             return true;
@@ -925,8 +928,10 @@ impl super::HexApp {
     }
 
     pub(super) fn engine_finish_saves(&mut self) {
-        if let Some(view) = workspace_mut!(self) {
-            view.finish_saves();
+        if let Some(view) = workspace_mut!(self)
+            && let Err(error) = view.finish_saves()
+        {
+            self.set_status(error, true);
         }
     }
 

@@ -21,7 +21,7 @@ mod copies;
 mod past;
 mod strewn;
 mod swap;
-pub(super) use swap::{Swapped, With};
+pub(super) use swap::{Art, Bounds, Fit, Swapped, With};
 
 pub(super) use past::OwnStep;
 pub use strewn::{SCATTER, is_prefab, recipe_fields, stem_of};
@@ -2042,6 +2042,31 @@ impl Document {
         entries.extend(parts.iter().map(|(kind, fields)| block_text(&format!("{kind} {}", instance_name(kind, &[])), fields)));
         let text = block_text(&entity_head(&self.free_name(parent, name), None), &entries);
         self.patch(self.insertion(parent, &text), false)
+    }
+
+    /// Places authored prefab copies in one edit. Poses are in world space.
+    pub(super) fn place_prefabs(
+        &mut self, parent: Option<usize>, file: &str, name: &str, poses: &[Place3],
+    ) -> Result<(), String> {
+        let parent = self.place_for(parent);
+        let back = parent.map_or(Affine3A::IDENTITY, |id| self.world3(id).inverse());
+        if !back.is_finite() { return Err("The parent has no invertible pose.".into()); }
+        let mut names = self.entities.iter().filter(|node| node.parent == parent).map(|node| node.name.clone()).collect::<std::collections::HashSet<_>>();
+        let mut pieces = Vec::new();
+        let source = Some(file);
+        for (i, pose) in poses.iter().enumerate() {
+            let local = back * pose.matrix();
+            if horizon::scene::Transform3D::from_matrix(local.into()).is_none() {
+                return Err("The parent would shear a kit piece. Place it at the root or give its parent uniform scale.".into());
+            }
+            let pose = Place3::of(local);
+            let name = (i + 1..).map(|n| format!("{name} {n}")).find(|candidate| names.insert(candidate.clone())).ok_or("No unused piece name.")?;
+            let fields = vec![format!("position: {}", triple(pose.position)),
+                format!("rotation: {}", triple(pose.rotation)), format!("scale: {}", triple(pose.scale))];
+            pieces.push(block_text(&entity_head(&name, source), &fields));
+        }
+        if pieces.is_empty() { return Ok(()); }
+        self.patch(self.insertion(parent, &pieces.join("\n")), true)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.

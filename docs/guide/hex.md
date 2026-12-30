@@ -262,6 +262,10 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Paint, Foliage and Biomes:** Paint covers with terrain layers, Foliage with grass and single plants. Biomes paint ground, grass and plants together. If the project has no models for a biome, the panel offers those of the module Forest Sample with their size and license.
 - **Scatter:** select a path, river, lake or object and choose Scatter in the context menu. Without a selection, paint an area. Select the group again to change it. Objects that you moved by hand stay. Update places the others again after the ground has changed.
 - **Roads and paths:** select a `Path3D` and open **Road** to choose a material. In **Along Path**, add models for each curb, wall or row of posts and choose **Repeat** or **Bend**. Use **Cable** to add a cable, rope or pipe. Moving a control point updates the attached geometry.
+- **Floor plans:** Draw a closed outline and add any inside walls. Select a wall and drag its upper edge to move it. Use **Openings** to place doors and windows and **Roof** to choose the roof. The Inspector lists the rooms and their areas.
+- **Edit Shape:** Open the tool on a block or floor plan, then select a face, edge or corner. Drag a handle or type a distance while dragging. The panel also has Extrude, Inset, Bevel, Cut, Delete and face material controls.
+- **Replace with Art:** Choose a project model or prefab fitted to the selected blocks. Use **Restore Blocks** to bring back the original shapes.
+- **Building Kit:** Open the palette to place project prefabs that have a `KitPiece3D` on their root. Press **R** to turn a piece. Matching connections snap together. Use **Row** or **Area** to place several at once.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
 ## Saved outfits

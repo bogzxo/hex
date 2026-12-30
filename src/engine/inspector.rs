@@ -337,6 +337,7 @@ pub(super) fn is_name(property: &Property, raw: &str) -> bool {
 }
 
 /// A line of the inspector, made when the selection or a document changes.
+#[derive(Clone)]
 pub(super) enum Item {
     /// What is selected: its icon, or the thumbnail of the prefab that it is or is a copy of. The name, the switch, the tags and
     /// the layer stand in it, which are fields of their own.
@@ -379,6 +380,7 @@ pub(super) enum Item {
     },
     /// When the entity is loaded and why, below the field that can change it.
     Loads(Rc<Reason>),
+    Room { name: Rc<str>, area: Rc<str> },
     /// Opens the rig of this model, below the mesh of an entity that moves its bones.
     Rig(Rc<str>),
     /// Opens the scene file of an area, below its component.
@@ -482,6 +484,7 @@ struct Built {
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     checked: Instant,
     plain_size: Option<Vec2>,
+    rooms: Option<Rc<[(String, f32)]>>,
     items: Rc<[Item]>,
 }
 
@@ -489,6 +492,7 @@ struct Built {
 pub(super) struct Inspector {
     /// The size of the chosen entity where the file has none.
     pub plain_size: Cell<Option<Vec2>>,
+    pub rooms: RefCell<Option<Rc<[(String, f32)]>>>,
     pub collapsed: HashSet<usize>,
     /// The groups that are open though they start folded, and the other way round. They stay so for every entity.
     pub flipped: HashSet<Rc<str>>,
@@ -578,6 +582,7 @@ impl Inspector {
 
     pub(super) fn items(&self, doc: &Document, id: usize, also: &[usize], root: Option<&Path>) -> Rc<[Item]> {
         let mut built = self.built.borrow_mut();
+        let rooms = self.rooms.borrow();
         if let Some(built) = built.as_mut()
             && built.revision == doc.revision()
             && built.id == id
@@ -587,6 +592,7 @@ impl Inspector {
             && built.flipped == self.flipped
             && built.filter == self.filter
             && built.plain_size == self.plain_size.get()
+            && built.rooms.as_ref() == rooms.as_ref()
         {
             let now = Instant::now();
             if now.duration_since(built.checked) < RECHECK {
@@ -616,6 +622,23 @@ impl Inspector {
         } else {
             leave_found(&mut items, &self.filter);
         }
+        if self.filter.trim().is_empty() && also.is_empty() && let Some(rooms) = rooms.as_ref() {
+            let key: Rc<str> = Rc::from("floor-plan.rooms");
+            let is_open = !self.flipped.contains(&key);
+            let total: f32 = rooms.iter().map(|(_, area)| area).sum();
+            items.push(Item::Group {
+                key,
+                name: Rc::from("Rooms"),
+                says: format!("{} · {total:.1} m²", rooms.len()).into(),
+                is_open,
+            });
+            if is_open {
+                items.extend(rooms.iter().map(|(name, area)| Item::Room {
+                    name: name.clone().into(),
+                    area: format!("{area:.1} m²").into(),
+                }));
+            }
+        }
         let items: Rc<[Item]> = items.into();
         *built = Some(Built {
             revision: doc.revision(),
@@ -628,6 +651,7 @@ impl Inspector {
             stamps,
             checked: Instant::now(),
             plain_size: self.plain_size.get(),
+            rooms: rooms.clone(),
             items: Rc::clone(&items),
         });
         items
@@ -841,7 +865,7 @@ impl Inspector {
                         }
                     }
                 }
-                Item::Note { .. } | Item::Group { .. } | Item::Field { .. } => {}
+                Item::Note { .. } | Item::Group { .. } | Item::Field { .. } | Item::Room { .. } => {}
             }
             if is_shared {
                 shared.push(item);
@@ -1672,5 +1696,24 @@ entity Rock { position: (-900, 0, 0), PrototypeBlock3D block {} }
         let long = "A field with a name that nobody can read in a dock";
         assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains('…'));
         assert_eq!(rows::label_column(&font, &[], row), 128.0);
+    }
+}
+
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    #[test]
+    fn the_rooms_group_uses_square_metres_and_respects_the_filter() {
+        let text = "scene 3d\nentity House { FloorPlan3D plan {} }\n";
+        let document = Document::parse("House.scene.hor".into(), text.into()).unwrap();
+        let mut inspector = Inspector::default();
+        inspector.rooms.replace(Some(vec![("Kitchen".into(), 12.3)].into()));
+        let rooms = inspector.items(&document, 0, &[], None);
+        assert!(rooms.iter().any(|item| matches!(item, Item::Group { name, .. } if &**name == "Rooms")));
+        assert!(rooms.iter().any(|item| matches!(item, Item::Room { area, .. } if &**area == "12.3 m²")));
+        inspector.filter = "thickness".into();
+        assert!(!inspector.items(&document, 0, &[], None).iter().any(|item| matches!(item, Item::Room { .. })));
     }
 }

@@ -120,6 +120,23 @@ impl Known {
         told.list("Water", waters.iter().map(|water| self.water(water, &ways, &waters)).collect(), MOST_PLACES, "waters");
         let lines = ways.iter().filter(|way| !has(way, "River3D")).map(|way| way_line(way, self.painted_along(way), &mut told.odd)).collect();
         told.list("Ways", lines, MOST_PLACES, "ways");
+        let buildings = measurer.all::<horizon::components3d::FloorPlan3D>().filter_map(|(id, _)| {
+            let world = measurer.world();
+            let name = measurer.path_of(id);
+            if let Some(fault) = horizon::components3d::invalid_plan(world, id) {
+                told.odd.push(format!("{name}, {fault}"));
+            }
+            for (child, fault) in horizon::components3d::invalid_openings(world, id) {
+                told.odd.push(format!("{} has an opening fault, {fault}", measurer.path_of(child)));
+            }
+            let plan = horizon::components3d::floor_plan(world, id)?;
+            let rooms = plan.rooms().ok()?;
+            let area = rooms.iter().map(|room| room.area).sum::<f32>();
+            let names = rooms.iter().take(8).map(|room| format!("{} on floor {} ({} m2)", room.name, room.floor + 1, m(room.area)))
+                .collect::<Vec<_>>().join(", ");
+            Some(format!("{name}, {} rooms and {} m2 total. {names}", rooms.len(), m(area)))
+        }).collect();
+        told.list("Buildings", buildings, MOST_PLACES, "buildings");
         self.plants(&fields, &placed, &mut told);
         if wide > LARGE {
             regions(reach.unwrap_or_default(), &land, (&things, &waters, &ways, &placed), &mut told);

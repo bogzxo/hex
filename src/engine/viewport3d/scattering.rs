@@ -74,6 +74,9 @@ pub(in super::super) enum Offers {
     WayTubes,
     /// The textures for the cracks of something that breaks.
     Interiors,
+    Art,
+    ShapeMaterials,
+    Kit,
 }
 
 pub(super) struct Scattering {
@@ -371,7 +374,7 @@ impl Viewport3D {
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
         let scattered = || self.scattering.as_ref().map(Scattering::lines);
         let breaking = || self.breaking.as_ref().map(super::breaking::Breaking::lines);
-        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
+        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(scattered).or_else(breaking).or_else(|| self.kit_lines()).or_else(|| self.art_lines()).or_else(|| self.shape_lines()).or_else(|| self.plan.as_ref().map(super::plan::PlanPanel::lines)).or_else(|| self.wayside.as_ref().map(|open| open.lines(self.scene.world.resources.get())))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -386,6 +389,10 @@ impl Viewport3D {
             scattering.tracks = tracks;
         } else if let Some(breaking) = &mut self.breaking {
             breaking.tracks = tracks;
+        } else if let Some(edit) = &mut self.shape_edit {
+            edit.tracks = tracks;
+        } else if let Some(plan) = &mut self.plan {
+            plan.tracks = tracks;
         } else if let Some(wayside) = &mut self.wayside {
             wayside.tracks = tracks;
         }
@@ -789,6 +796,7 @@ impl EngineWorkspaceView {
             (self.popup, self.edit) = (None, None);
             return;
         }
+        self.start_building_catalogue(offers);
         let all = self.to_offer(offers);
         self.popup = Some(Popup::Scatter(offers, all.into()));
         self.begin_edit(Edit::File, String::new());
@@ -807,17 +815,23 @@ impl EngineWorkspaceView {
             Offers::WayModels => wayside::MODEL_LIST,
             Offers::WayTubes => wayside::TUBE_LIST,
             Offers::Interiors => super::breaking::INTERIOR,
+            Offers::Art => super::art::ASSET,
+            Offers::ShapeMaterials => super::shape_edit::MATERIAL,
+            Offers::Kit => super::kit::PALETTE,
         })))
     }
 
     /// The models and prefabs of the project, or what a group can go along or around.
-    fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
+    pub(super) fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
         if matches!(offers, Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes) {
             return self.offers_of_way(offers);
         }
         if offers == Offers::Interiors {
             return self.offers_of_break();
         }
+        if offers == Offers::Art { return self.art_offers(); }
+        if offers == Offers::ShapeMaterials { return self.shape_material_offers(); }
+        if offers == Offers::Kit { return self.kit_offers(); }
         let view = self.view3d.borrow();
         let Some(open) = view.as_ref().and_then(|view| view.scattering.as_ref()) else { return vec![] };
         let entry = |name: String| (name.clone(), name);
@@ -827,7 +841,7 @@ impl EngineWorkspaceView {
                 self.models_and_prefabs().into_iter().filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
-            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors => vec![],
+            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => vec![],
             Offers::Targets => {
                 let Some(document) = &self.document else { return vec![] };
                 let is_along = open.recipe.shape == ScatterShape3D::Along;
@@ -870,6 +884,9 @@ impl EngineWorkspaceView {
                 view.undone_scatter = None;
             }
         }
+        if offers == Offers::Art { return self.take_art(name); }
+        if offers == Offers::ShapeMaterials { return self.take_shape_material(name); }
+        if offers == Offers::Kit { return self.take_kit(name); }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
         match offers {
             Offers::Things => {
@@ -894,7 +911,7 @@ impl EngineWorkspaceView {
                 open.recipe.target = name.to_owned();
                 open.around = None;
             }
-            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors => return,
+            Offers::Layers | Offers::PathModels | Offers::AddPathModel | Offers::WayMaterials(_) | Offers::WayModels | Offers::WayTubes | Offers::Interiors | Offers::Art | Offers::Kit | Offers::ShapeMaterials => return,
         }
         self.strew_again();
     }

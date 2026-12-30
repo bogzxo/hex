@@ -415,7 +415,8 @@ impl Viewport3D {
             let heights = world.resources.get::<TerrainHeights3D>();
             let flat = world.query::<Terrain3D>().map(|(_, terrain)| &terrain.heights).filter(|path| !path.as_str().is_empty());
             let flat: Vec<String> = flat.filter(|path| heights.is_none_or(|heights| heights.get(path).is_none())).map(|path| path.as_str().to_owned()).collect();
-            let is_busy = models && library.models.borrow().is_busy();
+            let is_busy = models && (library.models.borrow().is_busy()
+                || library.cooks().lock().is_ok_and(|mut cooks| cooks.building_meshes_pending(world)));
             // What lies on the land is painted in files of their own.
             let masks = world.resources.get::<GroundMasks3D>();
             let is_read = |mask: &AssetPath| mask.as_str().is_empty() || masks.is_some_and(|masks| masks.get(mask).is_some()) || !library.root.join(mask.file()).is_file();
@@ -432,22 +433,26 @@ impl Viewport3D {
     /// The box of a block or a model by the corners of its mesh.
     fn exact_box(&self, id: EntityId) -> Option<Span> {
         let world = &self.scene.world;
-        if world.get::<PrototypeBlock3D>(id).is_some() {
-            return self.box_of(id);
-        }
         let place = world.world_matrix(id)?;
-        let mesh = self.library.models.borrow().mesh(world.get::<Mesh3D>(id)?.asset.as_str())?;
-        box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+        match self.solid_kind(id) {
+            Some(super::SolidKind::Building { .. }) => {
+                let mesh = self.building_mesh(id)?;
+                box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+            }
+            Some(super::SolidKind::Model(model)) => {
+                let mesh = self.library.models.borrow().mesh(model.asset.as_str())?;
+                box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+            }
+            _ => self.box_of(id),
+        }
     }
 
     /// The same by the box of the model, which is a little larger for one that is turned. Models that are there a thousand times
     /// are gone through once.
     fn quick_box(&self, id: EntityId, known: &mut HashMap<String, Option<Span>>) -> Option<Span> {
         let world = &self.scene.world;
-        if world.get::<PrototypeBlock3D>(id).is_some() {
-            return self.box_of(id);
-        }
-        let asset = world.get::<Mesh3D>(id)?.asset.as_str();
+        let Some(super::SolidKind::Model(model)) = self.solid_kind(id) else { return self.box_of(id); };
+        let asset = model.asset.as_str();
         if !known.contains_key(asset) {
             let mesh = self.library.models.borrow().mesh(asset);
             known.insert(asset.to_owned(), mesh.and_then(|mesh| box_around(mesh.positions.iter().map(|at| Vec3::from(*at)))));
@@ -473,6 +478,108 @@ mod tests {
         entity Roof {\n    position: (0, 9, 0),\n    PrototypeBlock3D block { size: (40, 1, 40) },\n}\n\
         entity Crate {\n    position: (5, 0, 5),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n\
         entity Lamp {\n    position: (0, 7, 0),\n    OmniLight3D bulb {},\n}\n";
+
+    const HOUSE: &str = r#"scene 3d
+entity Ground {
+    position: (0, -0.5, 0),
+    PrototypeBlock3D block { size: (14, 1, 14) },
+}
+entity House {
+    position: (0, 2, 0),
+    Path3D outline { points: [(-4, 0, -3), (4, 0, -3), (4, 0, 3), (-4, 0, 3)], closed: true, corners: sharp },
+    FloorPlan3D plan { thickness: 0.2, roof: none },
+    entity Door { Opening3D door { wall: 0, along: 3, size: (1.5, 2.1) } },
+}
+entity Crate {
+    position: (1, 6, 1),
+    PrototypeBlock3D block { size: (1, 1, 1) },
+}
+"#;
+
+    #[test]
+    fn a_crate_can_drop_onto_a_house_floor_and_the_house_can_drop() {
+        let root = tempfile::tempdir().unwrap();
+        let mut document = Document::parse(root.path().join("Drop.scene.hor"), HOUSE.into()).unwrap();
+        let measured = Measurer::new(Library3D::new(root.path()), &document, &|| true);
+        assert!(measured.drop_all(&mut document, &[3], &|| true).unwrap().is_empty());
+        let crate_y = document.entities[3].place(&document.source).position.y;
+        assert!((crate_y - 2.5).abs() < 0.06, "the crate rests on the house floor at {crate_y}");
+
+        let mut document = Document::parse(root.path().join("Drop.scene.hor"), HOUSE.into()).unwrap();
+        let measured = Measurer::new(Library3D::new(root.path()), &document, &|| true);
+        assert!(measured.drop_all(&mut document, &[1], &|| true).unwrap().is_empty());
+        let house_y = document.entities[1].place(&document.source).position.y;
+        assert!((house_y - 0.2).abs() < 0.08, "the house rests on the ground at {house_y}");
+    }
+
+    #[test]
+    fn a_walking_route_crosses_the_door_and_goes_around_the_wall() {
+        let root = tempfile::tempdir().unwrap();
+        let source = HOUSE.replace("position: (0, 2, 0),", "position: (0, 0, 0),");
+        let document = Document::parse(root.path().join("Walk.scene.hor"), source).unwrap();
+        let measured = Measurer::new(Library3D::new(root.path()), &document, &|| true);
+        assert!(measured.ray(Vec3::new(-1.0, 1.0, -5.0), Vec3::new(-1.0, 1.0, -1.0)).is_none());
+        assert!(measured.ray(Vec3::new(2.0, 1.0, -5.0), Vec3::new(2.0, 1.0, -1.0)).is_some());
+        let foot = measured.navigation(None, &|| true).unwrap();
+        let (route, complete) = foot.route(Vec3::new(2.0, 0.0, -5.0), Vec3::new(2.0, 0.0, 0.0)).unwrap();
+        assert!(complete);
+        let crosses = route.windows(2).find_map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            (a.z < -3.0 && b.z >= -3.0).then(|| a.lerp(b, (-3.0 - a.z) / (b.z - a.z)).x)
+        });
+        assert!(crosses.is_some_and(|x| (x + 1.0).abs() < 0.75), "route: {route:?}");
+    }
+
+    #[test]
+    fn measuring_a_turned_l_plan_uses_the_real_vertices() {
+        let root = tempfile::tempdir().unwrap();
+        let document = Document::parse(root.path().join("Turned.scene.hor"), r#"scene 3d
+entity House {
+    rotation: (0, 45, 0),
+    Path3D outline { points: [(0, 0, 0), (8, 0, 0), (8, 0, 3), (4, 0, 3), (4, 0, 8), (0, 0, 8)], closed: true, corners: sharp },
+    FloorPlan3D plan { thickness: 0.2, roof: none },
+}
+"#.into()).unwrap();
+        let measured = Measurer::new(Library3D::new(root.path()), &document, &|| true);
+        let (low, high) = measured.span(0).expect("the house was cooked");
+        let width = high.x - low.x;
+        assert!((width - 12.4 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.08, "{width}");
+        let id = measured.view.scene.id_of(0).unwrap();
+        let (quick_low, quick_high) = measured.view.box_of(id).unwrap();
+        assert!(quick_high.x - quick_low.x > width + 2.0);
+    }
+
+    #[test]
+    fn an_extruded_block_carries_at_its_new_height_until_it_is_replaced() {
+        use crate::engine::document::{Art, Fit, With};
+        use horizon::blockout3d::BlockSpec;
+        use horizon::build3d::PolygonMesh;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut mesh = PolygonMesh::from_triangles(&BlockSpec::default().mesh()).unwrap();
+        let top = (0..mesh.faces.len()).find(|&i| mesh.face_normal(i).is_some_and(|n| n.y > 0.99)).unwrap();
+        mesh.extrude(top, 2.0).unwrap();
+        std::fs::write(root.path().join("Tall.block.json"), serde_json::to_vec(&mesh).unwrap()).unwrap();
+        std::fs::write(root.path().join("Art.obj"), "v 0 0 0\nv 0.2 0 0\nv 0 0 0.2\nf 1 3 2\n").unwrap();
+        let source = r#"scene 3d
+entity Block {
+    PrototypeBlock3D original { enabled: false },
+    BlockMesh3D edited { mesh: "Tall.block.json" },
+}
+"#;
+        let mut document = Document::parse(root.path().join("Block.scene.hor"), source.into()).unwrap();
+        let library = Library3D::new(root.path());
+        let before = Measurer::new(Rc::clone(&library), &document, &|| true);
+        let hit = before.ray(Vec3::Y * 5.0, Vec3::ZERO).unwrap();
+        assert!((hit.away - 2.5).abs() < 0.02, "the extruded top is at 2.5 m: {hit:?}");
+        document.swap_all(&[0], With::Art(Art {
+            file: "Art.obj", prefab: false, fit: Fit::None, bounds: None, targets: &[None],
+        })).unwrap();
+        let after = Measurer::new(library, &document, &|| true);
+        let id = after.view.scene.id_of(0).unwrap();
+        assert!(!after.view.carries(id));
+        assert!(after.view.triangles(id, Vec3::ZERO).is_empty());
+    }
 
     fn hall() -> (Document, Measurer) {
         let document = Document::parse("Hall.scene.hor".into(), HALL.into()).expect("a scene");

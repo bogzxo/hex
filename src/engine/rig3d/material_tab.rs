@@ -979,7 +979,7 @@ mod tests {
 
         let copy = root.path().join("brick_copy.material.hor");
         assert!(view.is_unsaved(&file) && view.save_as(&file, &copy));
-        view.finish_saves();
+        let _ = view.finish_saves();
         assert_eq!(std::fs::read_to_string(file).unwrap(), original);
         assert_eq!(std::fs::read_to_string(copy).unwrap(), changed);
     }

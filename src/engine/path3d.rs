@@ -12,14 +12,14 @@ use horizon_ui::{Cursor, Theme};
 use super::EngineWorkspaceView;
 use super::document::{self, Document};
 use super::gizmos::Tool;
-use super::viewport3d::ABOVE_GROUND;
+use super::viewport3d::{ABOVE_GROUND, Viewport3D};
 use super::ways;
 
 pub(super) const PATH: &str = "Path3D";
 /// The components that are as wide as the path beside them.
 const WIDE: &[&str] = &["River3D", ways::ROAD];
 /// The components that are nothing without a path beside them.
-const ALONG: &[&str] = &["River3D", ways::ROAD, ways::PATH_MESH, ways::TUBE];
+const ALONG: &[&str] = &["River3D", ways::ROAD, ways::PATH_MESH, ways::TUBE, super::floor_plan::PLAN];
 
 /// How far away the ground may be that a point is pulled over, in metres.
 const FAR: f32 = 1_000.0;
@@ -366,11 +366,22 @@ impl EngineWorkspaceView {
 
     /// Takes hold of a handle of the path that is chosen, if one is under the pointer.
     pub(super) fn grab_path(&mut self, point: Vec2, area: Rect) -> bool {
-        let Some((index, path)) = self.chosen_path() else { return false };
+        let plan = self.view3d.get_mut().as_ref().and_then(|view| view.plan.as_ref()).is_some_and(|panel| panel.handles());
+        let chosen = if plan {
+            self.document.as_ref().zip(self.selected()).and_then(|(document, index)| {
+                Some((index, Path::of(document, index)?))
+            })
+        } else {
+            self.chosen_path()
+        };
+        let Some((index, path)) = chosen else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
         let Some(held) = path.pick(&view.stage.sight(area), point) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: path, before, revision, says: String::new() });
+        if plan {
+            preview_plan_corner(view, index);
+        }
         true
     }
 
@@ -381,18 +392,32 @@ impl EngineWorkspaceView {
         let Some(bend) = &mut view.bend else { return false };
         if bend.revision != document.revision() {
             view.bend = None;
+            horizon::components3d::end_building_preview(&mut view.scene.world);
             return true;
         }
         let sight = view.stage.sight(area);
         let ray = sight.ray(point);
         let physics = view.scene.world.resources.get::<Physics3D>();
         let ground = physics.and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point);
-        let how = How { ray, ground, grid: view.grid.filter(|_| !free), other };
-        let Some((path, says)) = bend.from.pulled(bend.held, how, &sight) else { return true };
+        let floor_plan = document.entities[bend.index].component(super::floor_plan::PLAN).is_some();
+        let how = How {
+            ray, ground: ground.filter(|_| !floor_plan), grid: view.grid.filter(|_| !free), other: other && !floor_plan,
+        };
+        let Some((mut path, says)) = bend.from.pulled(bend.held, how, &sight) else { return true };
+        if floor_plan {
+            for point in &mut path.path.points { point.y = 0.0; }
+        }
         // From the text it began with, so that a point that was gone for a moment is there again.
         document.cancel_edit(bend.before.clone());
-        let result = path.write(&bend.from, document, bend.index);
+        let result = path.write(&bend.from, document, bend.index).and_then(|_| {
+            if floor_plan { remap_plan_openings(document, bend.index, bend, &path) } else { Ok(()) }
+        });
         (bend.says, bend.revision) = (says, document.revision());
+        let index = bend.index;
+        if floor_plan && result.is_ok() {
+            view.scene.read(document);
+            preview_plan_corner(view, index);
+        }
         self.hover = Some(point);
         self.result(result);
         true
@@ -400,11 +425,48 @@ impl EngineWorkspaceView {
 
     /// Lets go of the path. The whole drag is one step of undo, or nothing if it is not kept. `false` when there was none.
     pub(super) fn end_bend(&mut self, keep: bool) -> bool {
-        let Some(bend) = self.view3d.get_mut().as_mut().and_then(|view| view.bend.take()) else { return false };
+        let Some(view) = self.view3d.get_mut().as_mut() else { return false };
+        let Some(bend) = view.bend.take() else { return false };
+        horizon::components3d::end_building_preview(&mut view.scene.world);
         if let Some(document) = self.document.as_mut().filter(|document| document.revision() == bend.revision) {
             if keep { document.finish_edit(bend.before) } else { document.cancel_edit(bend.before) }
         }
         true
+    }
+}
+
+fn preview_plan_corner(view: &mut Viewport3D, index: usize) {
+    if let Some(id) = view.scene.id_of(index)
+        && let Some(plan) = horizon::components3d::floor_plan(&view.scene.world, id)
+    {
+        horizon::components3d::preview_plan(&mut view.scene.world, id, plan);
+    }
+}
+
+fn remap_plan_openings(document: &mut Document, index: usize, old: &Bend, new: &Path) -> Result<(), String> {
+    let before = &old.from.path.points;
+    let after = &new.path.points;
+    let count = before.len();
+    let missing = super::floor_plan::MISSING_WALL;
+    match old.held {
+        Held::Point(at) if after.len() < count => {
+            let previous = (at + count - 1) % count;
+            super::floor_plan::remap_openings(document, index, missing as usize, |wall, distance| {
+                let wall = wall as usize;
+                if wall == at || wall == previous { (missing, distance) }
+                else { ((wall - usize::from(wall > at)) as u32, distance) }
+            })
+        }
+        Held::Between(at) if after.len() > count => {
+            let edge = before[(at + 1) % count] - before[at];
+            let split = (after[at + 1] - before[at]).dot(edge.normalize_or_zero()).clamp(0.0, edge.length());
+            super::floor_plan::remap_openings(document, index, missing as usize, |wall, distance| {
+                let wall = wall as usize;
+                if wall == at && distance > split { ((at + 1) as u32, distance - split) }
+                else { ((wall + usize::from(wall > at)) as u32, distance) }
+            })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -419,6 +481,55 @@ mod tests {
     fn document(fields: &str) -> Document {
         let source = format!("scene 3d\nentity Brook {{\n    position: (10, 0, 0),\n    River3D river {{}},\n    Path3D path {{\n{fields}    }},\n}}\n");
         Document::parse("Test.scene.hor".into(), source).unwrap()
+    }
+
+    #[test]
+    fn splitting_then_removing_a_plan_point_remaps_its_openings() {
+        let source = "scene 3d\nentity House {\n    Path3D outline { points: [(0, 0, 0), (8, 0, 0), (8, 0, 5), (0, 0, 5)], closed: true, corners: sharp },\n    FloorPlan3D plan {},\n    entity Near { Opening3D door { wall: 0, along: 2 } },\n    entity Far { Opening3D door { wall: 0, along: 6 } },\n    entity Next { Opening3D door { wall: 1, along: 1 } },\n}\n";
+        let mut document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        let original = Path::of(&document, 0).unwrap();
+        let mut split = original.clone();
+        split.path.points.insert(1, Vec3::X * 4.0);
+        let split_bend = Bend {
+            index: 0,
+            held: Held::Between(0),
+            from: original.clone(),
+            before: source.into(),
+            revision: document.revision(),
+            says: String::new(),
+        };
+        split.write(&original, &mut document, 0).unwrap();
+        remap_plan_openings(&mut document, 0, &split_bend, &split).unwrap();
+        document.finish_edit(split_bend.before);
+        let placement = |doc: &Document, child: usize| {
+            let values = &doc.entities[child].components[0].fields;
+            let read = |name| super::super::document::field_value(values, &doc.source, &[name])
+                .and_then(super::super::document::number).unwrap();
+            (read("wall") as u32, read("along"))
+        };
+        assert_eq!(placement(&document, 1), (0, 2.0));
+        assert_eq!(placement(&document, 2), (1, 2.0));
+        assert_eq!(placement(&document, 3), (2, 1.0));
+
+        let before = document.source.clone();
+        let remove = Bend {
+            index: 0,
+            held: Held::Point(1),
+            from: split.clone(),
+            before: before.clone(),
+            revision: document.revision(),
+            says: String::new(),
+        };
+        original.write(&split, &mut document, 0).unwrap();
+        remap_plan_openings(&mut document, 0, &remove, &original).unwrap();
+        document.finish_edit(before.clone());
+        assert!(placement(&document, 1).0 > 4);
+        assert!(placement(&document, 2).0 > 4);
+        assert_eq!(placement(&document, 3), (1, 1.0));
+        document.undo();
+        assert_eq!(document.source, before);
+        document.undo();
+        assert_eq!(document.source, source);
     }
 
     /// Pulls a handle from where it is to a place of the world.
@@ -511,5 +622,34 @@ mod tests {
         assert_eq!((usual.path.points.len(), usual.grips(&usual.line().unwrap()).len()), (2, 7));
         let still = Path::of(&document("        points: [(1, 0, 0)],\n"), 0).unwrap();
         assert!(still.line().is_none() && still.pick(&ViewCamera::default().sight(AREA), AREA.center()).is_none());
+    }
+
+
+    #[test]
+    fn a_dragged_plan_corner_updates_the_door_while_the_preview_is_open() {
+        use super::super::script_saved_tests::Shown;
+
+        let root = tempfile::tempdir().unwrap();
+        let source = "scene 3d\nentity House {\n    Path3D outline { points: [(0, 0, 0), (8, 0, 0), (8, 0, 5), (0, 0, 5)], closed: true, corners: sharp },\n    FloorPlan3D plan { roof: gable },\n    entity Door { Opening3D door { wall: 0, along: 2 } },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        let view = shown.view_mut();
+        view.follow_plan();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let eye = ViewCamera::towards(Vec3::new(-4.0, 14.0, -12.0), Vec3::new(3.0, 0.0, 2.0));
+        let sight = eye.sight(AREA);
+        viewport.stage.camera = eye;
+        let from = sight.on_screen(Vec3::ZERO).unwrap();
+        let to = sight.on_screen(Vec3::NEG_Z).unwrap();
+        assert!(view.grab_path(from, AREA));
+        assert!(view.bend_path(to, AREA, true, false));
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        horizon::components3d::show_buildings(&mut viewport.scene.world);
+        let door = viewport.scene.id_of(1).unwrap();
+        let position = viewport.scene.world.entity(door).unwrap().transform3d().unwrap().position;
+        assert!((position.z + 0.75).abs() < 0.02, "{position}");
+        assert!(view.end_bend(false));
+        assert_eq!(view.document.as_ref().unwrap().source, source);
     }
 }
