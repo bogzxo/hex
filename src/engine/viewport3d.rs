@@ -4961,7 +4961,7 @@ mod tests {
                 view.follow_plan();
                 view.press_plan(tool_panel::Part::Pick(plan::MODE, 0));
             },
-            |view| view.plan.as_ref().is_some_and(|panel| !panel.handles()),
+            |view| view.plan.as_ref().is_some_and(|panel| panel.corner_height().is_none()),
             true,
         );
     }
