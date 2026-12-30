@@ -18,7 +18,7 @@ use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
-use horizon_ui::overlay::{Form, SceneOverlay, Shape, paint_reference};
+use horizon_ui::overlay::{Form, Plate, PlateCorner, SceneOverlay, Shape, paint_reference};
 use horizon_ui::pane::{Pane, Panes};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
@@ -1469,12 +1469,11 @@ impl FileEditor for RigTab {
                 });
                 overlay.note = pointer.zip(page.note());
             }
+            if let Some(stats) = page.viewport_stats() {
+                overlay.plates.push(Plate::new(PlateCorner::BottomRight).line(stats));
+            }
             overlay.lay(ctx.font, view);
             overlay.paint(ctx, &self.stage.sight(view), None);
-            if let Some(stats) = page.viewport_stats() {
-                let room = view.expand(-8.0);
-                horizon_ui::overlay::note(ctx.canvas, ctx.font, ctx.theme, room.max(), &stats, room);
-            }
             paint_lines(ctx, &room);
             self.keys.paint(ctx, &self.all_panes());
             if let Some((at, card)) = held {
