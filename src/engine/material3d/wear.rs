@@ -422,6 +422,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn painted_wear_shows_its_placement() {
+        let bench = Bench::default();
+        let material = Material3D::default();
+        let effect = WearEffect3D { place: Some(WearPlace::Paint), ..WearEffect3D::default() };
+        let where_row = |effect: &WearEffect3D| {
+            bench.effect_page(0, effect, &material).blocks.into_iter().find_map(|block| {
+                if let Block::Row(row) = block && row.id == "place" { Some(row.holds) } else { None }
+            }).unwrap()
+        };
+        let Holds::Choice { names, chosen } = where_row(&effect) else { panic!("missing placement choices") };
+        assert_eq!(names[chosen], "Paint");
+        let Holds::Choice { names, .. } = where_row(&WearEffect3D::default()) else { panic!("missing placement choices") };
+        assert!(!names.iter().any(|name| name == "Paint"));
+    }
+
+    #[test]
     fn effects_are_written_as_the_engine_reads_them() {
         let rust = WearEffect3D {
             place: Some(WearPlace::Joints),

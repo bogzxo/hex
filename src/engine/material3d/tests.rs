@@ -113,3 +113,16 @@ fn wear_is_there_two_clicks_after_the_material_is_open() {
     // The base has none of it.
     assert!(bench.materials(false).get(&AssetPath::new(BRICK)).unwrap().wear.effects.is_empty());
 }
+
+#[test]
+fn a_material_diagnostic_is_matched_to_its_whole_path() {
+    let brick = AssetPath::new("brick.material.hor");
+    let mut bench = Bench {
+        chosen: Some(brick),
+        wrong: vec!["materials/red_brick.material.hor:1:1: Broken".into()],
+        ..Bench::default()
+    };
+    assert_eq!(bench.problem(), None);
+    bench.wrong.push("brick.material.hor:1:1: Broken".into());
+    assert_eq!(bench.problem(), Some("brick.material.hor:1:1: Broken"));
+}
