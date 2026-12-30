@@ -2119,10 +2119,13 @@ impl EngineWorkspaceView {
         if what == "Building" && name == "Floor Plan" {
             let at = self.new_spot(false).at;
             let Some(document) = &mut self.document else { return true };
-            let names = super::floor_plan::outline_fields(&super::floor_plan::rectangle());
-            let result = document.create_with("House", at, None, &[("Path3D", names), (super::floor_plan::PLAN, vec![])]);
+            let parent = document.root_of_prefab();
+            let name = document.free_name(parent, "House");
+            let outline = super::floor_plan::outline_fields(&super::floor_plan::rectangle());
+            let result = document.create_with(&name, at, None, &[("Path3D", outline), (super::floor_plan::PLAN, vec![])]);
             if result.is_ok() {
-                if let Some(index) = document.entities.len().checked_sub(1) { self.select(index); }
+                let added = document.entities.iter().position(|entity| entity.parent == parent && entity.name == name);
+                self.select(added);
                 self.follow_plan();
             }
             self.result(result);
