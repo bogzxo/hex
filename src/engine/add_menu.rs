@@ -53,6 +53,14 @@ impl EngineWorkspaceView {
         all
     }
 
+    #[cfg(test)]
+    pub(crate) fn creatable_components(&self) -> impl Iterator<Item = String> {
+        self.component_menu().into_iter().filter_map(|(_, hit)| match hit {
+            Hit::Create(kind) => kind,
+            _ => None,
+        })
+    }
+
     /// Everything that can be added, with a heading above each group.
     pub(super) fn all_to_add(&self) -> impl Iterator<Item = (String, Hit)> {
         std::iter::once(("Empty Entity".to_owned(), Hit::Create(None))).chain(self.block_menu()).chain(self.component_menu())
