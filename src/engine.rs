@@ -1742,7 +1742,7 @@ impl EngineWorkspaceView {
 
     pub(crate) fn history(&mut self, redo: bool) {
         // Copies whose panel is open are no step yet, and they are what somebody wants to take back.
-        if self.end_array(false) || self.end_scatter(false) {
+        if self.end_array(false) || self.scatter_history(redo) || !redo && self.end_scatter(false) {
             return;
         }
         self.is_behind = true;
@@ -1764,6 +1764,7 @@ impl EngineWorkspaceView {
                 doc.undo();
             }
         }
+        self.follow_scatter_history();
         if goes_along {
             self.save_aside();
         }

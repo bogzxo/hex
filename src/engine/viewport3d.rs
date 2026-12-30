@@ -661,6 +661,7 @@ pub(super) struct Viewport3D {
     copies: Option<repeat::Copies>,
     /// The group that is chosen, if it is one that was scattered.
     scattering: Option<scattering::Scattering>,
+    undone_scatter: Option<scattering::Undone>,
     wayside: Option<wayside::Wayside>,
     breaking: Option<breaking::Breaking>,
     falling: Option<drop::Falling>,
@@ -808,6 +809,7 @@ impl Viewport3D {
             tries: None,
             copies: None,
             scattering: None,
+            undone_scatter: None,
             wayside: None,
             breaking: None,
             falling: None,

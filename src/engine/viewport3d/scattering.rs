@@ -80,6 +80,8 @@ pub(super) struct Scattering {
     /// The names that lead to the group.
     of: Vec<String>,
     recipe: Scatter3D,
+    /// The recipe last written in the document.
+    written: Scatter3D,
     /// The text before the first change that isn't a step yet.
     before: Option<String>,
     /// Finished strokes and model choices wait here until their placement is ready.
@@ -108,6 +110,12 @@ struct AreaStroke {
     erases: bool,
     before: Scatter3D,
     changed: bool,
+}
+
+pub(super) struct Undone {
+    of: Vec<String>,
+    revision: u64,
+    recipes: Vec<Scatter3D>,
 }
 
 /// Whether a prefab is one for 3D scenes, by the first line of its file.
@@ -147,6 +155,7 @@ impl Scattering {
     fn new(of: Vec<String>, recipe: Scatter3D, seen: u64) -> Self {
         Self {
             of,
+            written: recipe.clone(),
             recipe,
             before: None,
             steps: VecDeque::new(),
@@ -178,6 +187,15 @@ impl Scattering {
             self.is_checked = false;
         }
         true
+    }
+
+    fn take_step(&mut self) -> Option<Scatter3D> {
+        let undone = self.steps.pop_back()?;
+        self.recipe = self.steps.back().unwrap_or(&self.written).clone();
+        self.recipe.placed.clone_from(&self.written.placed);
+        self.outline.clear();
+        self.is_checked = false;
+        Some(undone)
     }
 
     /// The smallest and the largest scale.
@@ -494,6 +512,7 @@ impl EngineWorkspaceView {
             models.let_go(view.library.scattered.get());
             return false;
         };
+        let revision = document.revision();
         let mut placed = None;
         let step = open.steps.front().cloned().filter(|_| open.draws.is_none());
         let latest = step.map(|mut recipe| {
@@ -535,6 +554,9 @@ impl EngineWorkspaceView {
                     }
                 }
                 latest.placed.clone_from(&open.recipe.placed);
+                if let Some(undone) = view.undone_scatter.as_mut().filter(|undone| undone.of == open.of && undone.revision == revision) {
+                    undone.revision = document.revision();
+                }
             }
             open.recipe = latest;
         }
@@ -611,7 +633,64 @@ impl EngineWorkspaceView {
         let (placed, heights) = open.strewn.as_ref().map_or((&[][..], &[][..]), |strewn| (&strewn.answer.placed, &strewn.heights));
         let result = document.put_strewn(group, &mut open.recipe, placed, heights);
         open.seen = document.revision();
+        if result.is_ok() {
+            open.written.clone_from(&open.recipe);
+        }
         result
+    }
+
+    /// Finishes a panel edit separately from the next stroke or model choice.
+    fn seal_scatter_panel(&mut self) {
+        if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut())
+            && std::mem::take(&mut open.is_due)
+        {
+            open.steps.push_back(open.recipe.clone());
+            return;
+        }
+        self.end_scatter(true);
+    }
+
+    /// Pending placements have their own Undo and Redo until they become authored steps.
+    pub(in super::super) fn scatter_history(&mut self, redo: bool) -> bool {
+        self.follow_scatter();
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut().as_mut()) else { return false };
+        if view.undone_scatter.as_ref().is_some_and(|undone| undone.revision != document.revision()) {
+            view.undone_scatter = None;
+        }
+        let Some(open) = view.scattering.as_mut().filter(|open| open.seen == document.revision()) else { return false };
+        if redo {
+            if open.draws.is_some() || open.is_due || open.before.is_some() {
+                return true;
+            }
+            if open.steps.is_empty() && document.steps()[1] {
+                return false;
+            }
+            if let Some(undone) = view.undone_scatter.as_mut().filter(|undone| undone.of == open.of)
+                && let Some(mut recipe) = undone.recipes.pop()
+            {
+                recipe.placed.clone_from(&open.written.placed);
+                open.recipe = recipe.clone();
+                open.steps.push_back(recipe);
+                return true;
+            }
+            return !open.steps.is_empty();
+        }
+        if open.draws.is_some() || open.is_due {
+            return false;
+        }
+        let Some(recipe) = open.take_step() else { return false };
+        let undone = view.undone_scatter.get_or_insert_with(|| Undone { of: open.of.clone(), revision: open.seen, recipes: vec![] });
+        if undone.of != open.of {
+            *undone = Undone { of: open.of.clone(), revision: open.seen, recipes: vec![] };
+        }
+        undone.recipes.push(recipe);
+        true
+    }
+
+    pub(in super::super) fn follow_scatter_history(&mut self) {
+        if let Some((document, undone)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut().and_then(|view| view.undone_scatter.as_mut())) {
+            undone.revision = document.revision();
+        }
     }
 
     /// Ends the step that is open. The group stays chosen, and its panel stays. `false` when there was none.
@@ -620,16 +699,7 @@ impl EngineWorkspaceView {
         if open.end_stroke(keep) && !keep {
             return true;
         }
-        if !keep && open.steps.pop_back().is_some() {
-            if let Some(step) = open.steps.back() {
-                let mut step = step.clone();
-                step.placed.clone_from(&open.recipe.placed);
-                open.recipe = step;
-            } else {
-                open.seen = 0;
-            }
-            open.outline.clear();
-            open.is_checked = false;
+        if !keep && open.take_step().is_some() {
             return true;
         }
         let Some(before) = open.before.take() else { return false };
@@ -692,16 +762,19 @@ impl EngineWorkspaceView {
 
     /// The recipe is another one, and the next frame places its things.
     fn strew_again(&mut self) {
-        if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) {
+        if let Some(view) = self.view3d.get_mut().as_mut() && let Some(open) = view.scattering.as_mut() {
+            view.undone_scatter = None;
             open.is_due = true;
         }
     }
 
     pub(super) fn slide_scatter(&mut self, which: u8, x: f32) {
-        let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
+        let Some(view) = self.view3d.get_mut().as_mut() else { return };
+        let Some(open) = view.scattering.as_mut() else { return };
         let Some((_, track)) = open.tracks.iter().find(|(known, _)| *known == which) else { return };
         let track = *track;
         if open.slide(which, horizon_ui::look::parts::share_at(track, x)) {
+            view.undone_scatter = None;
             open.is_due = true;
         }
     }
@@ -788,7 +861,10 @@ impl EngineWorkspaceView {
             return self.take_offer_of_break(name);
         }
         if offers == Offers::Things {
-            self.end_scatter(true);
+            self.seal_scatter_panel();
+            if let Some(view) = self.view3d.get_mut().as_mut() {
+                view.undone_scatter = None;
+            }
         }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
         match offers {
@@ -824,7 +900,7 @@ impl EngineWorkspaceView {
         if !self.draws_scatter() {
             return false;
         }
-        self.end_scatter(true);
+        self.seal_scatter_panel();
         if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) {
             open.draws = Some(AreaStroke { erases, before: open.recipe.clone(), changed: false });
         }
@@ -843,6 +919,7 @@ impl EngineWorkspaceView {
         if !open.draw(place, erases) {
             return;
         }
+        view.undone_scatter = None;
         if let Some(stroke) = &mut open.draws {
             stroke.changed = true;
         }
@@ -883,7 +960,7 @@ impl EngineWorkspaceView {
                 match key {
                     Key::Escape => self.end_scatter(false),
                     Key::Enter | Key::KeypadEnter => self.end_scatter(true),
-                    Key::Z if primary => self.end_scatter(false),
+                    Key::Z if primary => return false,
                     Key::Delete | Key::F2 => {
                         self.end_scatter(true);
                         return false;
@@ -1168,6 +1245,79 @@ mod tests {
             shown.frame();
             assert_eq!(shown.source(), *expected);
         }
+    }
+
+    fn prepare_waiting_stroke(shown: &mut Shown, by: Vec2) {
+        let area = shown.view().view_area.get();
+        assert!(shown.view_mut().begin_area(area.center() + by, area, false));
+        assert!(shown.view_mut().end_area(true));
+    }
+
+    #[test]
+    fn a_waiting_stroke_can_be_undone_and_redone() {
+        for count in [1, 2] {
+            let (_folder, mut shown) = bank(None);
+            take(&mut shown);
+            let model = shown.source();
+            prepare_waiting_stroke(&mut shown, Vec2::ZERO);
+            let first = open(&shown, |open| open.recipe.area.clone());
+            if count == 2 {
+                prepare_waiting_stroke(&mut shown, Vec2::new(200.0, 40.0));
+            }
+            let all = open(&shown, |open| open.recipe.area.clone());
+            assert_eq!(open(&shown, |open| open.steps.len()), count);
+            assert_eq!(shown.source(), model, "placement has not run yet");
+
+            shown.view_mut().history(true);
+            assert_eq!(open(&shown, |open| open.steps.len()), count, "Redo alone leaves waiting strokes in place");
+            shown.view_mut().history(false);
+            assert_eq!(open(&shown, |open| open.steps.len()), count - 1);
+            if count == 1 {
+                shown.frame();
+                assert_eq!(shown.source(), model);
+            }
+            shown.view_mut().history(true);
+            assert_eq!(open(&shown, |open| open.recipe.area.clone()), all);
+            assert_eq!(open(&shown, |open| open.steps.len()), count);
+
+            shown.frame();
+            shown.frame();
+            assert!(!stones(&shown).is_empty());
+            shown.view_mut().history(false);
+            shown.frame();
+            if count == 2 {
+                assert_eq!(open(&shown, |open| open.recipe.area.clone()), first);
+                shown.view_mut().history(false);
+                shown.frame();
+            }
+            assert_eq!(shown.source(), model);
+        }
+    }
+
+    #[test]
+    fn a_waiting_count_change_keeps_its_own_step_before_painting() {
+        let (_folder, mut shown) = bank(None);
+        take(&mut shown);
+        let model = shown.source();
+        let count = {
+            let view = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+            let open = view.scattering.as_mut().unwrap();
+            assert!(open.slide(AMOUNT, 0.15));
+            open.recipe.count
+        };
+        shown.view_mut().strew_again();
+        prepare_waiting_stroke(&mut shown, Vec2::ZERO);
+        assert_eq!(open(&shown, |open| open.steps.len()), 2, "the count and the stroke wait separately");
+        shown.frame();
+        shown.frame();
+        assert!(open(&shown, |open| open.before.is_none() && open.steps.is_empty()));
+
+        shown.view_mut().history(false);
+        shown.frame();
+        assert!(open(&shown, |open| open.recipe.area.is_empty() && open.recipe.count == count));
+        shown.view_mut().history(false);
+        shown.frame();
+        assert_eq!(shown.source(), model);
     }
 
     #[test]
