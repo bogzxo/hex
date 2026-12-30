@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::{AudioArea3D, AudioSource3D, OmniLight3D, SpotLight3D};
+use horizon::core::diagnostics::SlowRender;
 use horizon::scene_view::CameraSight;
 use horizon_core::{Color, Rect};
 use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, SceneLabel, Shape, plane_meets, secondary_ink, stepped};
@@ -285,6 +286,7 @@ impl EngineWorkspaceView {
     pub(super) fn pull_range(&mut self, point: Vec2, area: Rect, free: bool) -> bool {
         let Some((document, view)) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(drag) = &mut view.range_drag else { return false };
+        let _slow = SlowRender::scope("a viewport range handle", "drag");
         if document.revision() != drag.revision {
             view.range_drag = None;
             return true;
