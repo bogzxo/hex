@@ -1432,6 +1432,11 @@ impl FileEditor for RigTab {
                     .map(|(_, _, file)| file.clone()).collect();
                 hair.page.borrow_mut().hair_clothing(clothing);
             }
+        } else if let Some((_, hair)) = self.pages.iter_mut().find(|(page, _)| *page == Page::Hair)
+            // The figure keeps its hair on every page. Without this it would show the hair cards of its model.
+            && hair.show(ctx, &mut self.world, self.figure)
+        {
+            self.settles = SETTLES;
         }
         let room = self.room(self.area);
         match self.pages.iter_mut().find(|(page, _)| *page == self.page) {
