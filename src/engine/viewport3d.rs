@@ -3401,6 +3401,9 @@ impl EngineWorkspaceView {
                 }
             }
             self.select(added);
+            if matches!(kind, Some(path3d::PATH | super::ways::ROAD)) {
+                self.viewport.tool = Tool::Rect;
+            }
         }
     }
 
@@ -4973,6 +4976,23 @@ mod tests {
         assert!(view.create_blocks("Block: Cut"));
         assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
         assert!(view.said().last().is_some_and(|line| line.contains("Drag it onto a block")));
+    }
+
+    #[test]
+    fn adding_a_path_or_road_selects_its_point_tool() {
+        for kind in [path3d::PATH, super::super::ways::ROAD] {
+            let mut view = view();
+            view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+            view.viewport.tool = Tool::Move;
+            view.create_3d(None, Some(kind), None, Some(Vec3::ZERO));
+            assert!(view.chosen_path().is_some(), "{kind}: {:?}", view.selected());
+
+            if kind == path3d::PATH {
+                view.viewport.tool = Tool::Move;
+                view.add_component(super::super::ways::ROAD);
+                assert!(view.chosen_path().is_some());
+            }
+        }
     }
 
     #[test]
