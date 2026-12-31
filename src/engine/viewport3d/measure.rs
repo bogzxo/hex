@@ -62,7 +62,7 @@ pub(in crate::engine) struct Hit {
     pub on: Option<usize>,
 }
 
-/// No ground of a landscape is higher or lower than this, in metres. Its mountains stay below 1000 m.
+/// No ground of a landscape is higher or lower than this, in metres. All that shapes its mountains adds up to about 1300 m.
 const HIGHEST: f32 = 2000.0;
 /// A ray of up to 40 km over a landscape is walked in steps of 2 m, a longer one in longer steps.
 const MOST_STEPS: f32 = 20_000.0;
