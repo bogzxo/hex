@@ -1166,6 +1166,19 @@ mod tests {
     }
 
     #[test]
+    fn a_ruin_command_stages_recipe_fields_and_rejects_managed_paths() {
+        let step = json!({ "do": "ruin", "entity": "Ground", "fields": { "amount": 0.65, "missing": 0.55, "lean": 0.3, "seed": 12, "kinds": ["Moss", "Grass"] } });
+        let (edited, scene, folder) = after(YARD, json!([step.clone()]));
+        assert_eq!(edited.ruin, [("Ground".to_owned(), "Moss, Grass".to_owned())]);
+        assert!(scene.text().contains("Ruin3D ruin"), "{}", scene.text());
+        assert!(scene.text().contains("amount: 0.65"), "{}", scene.text());
+        assert!(scene.text().contains("seed: 12"), "{}", scene.text());
+        assert!(!folder.path().join("ruins").exists());
+        let why = refused(json!([step, { "do": "ruin", "entity": "Ground", "fields": { "baked": "ruins/ground.glb" } }]));
+        assert!(why.contains("ruin tool sets model and baked"), "{why}");
+    }
+
+    #[test]
     fn one_step_makes_a_row_a_ring_or_a_mirrored_copy() {
         let crate_at = |x: f32| json!({ "do": "add", "name": "Crate", "position": [x, 0, 0], "component": "PrototypeBlock3D" });
         let (edited, scene, _folder) = after(
