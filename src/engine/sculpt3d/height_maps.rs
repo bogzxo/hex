@@ -654,6 +654,8 @@ mod tests {
         viewport.brush.canvas.land = Lies::of(&viewport.scene.world, id, terrain, place);
         *view.view3d.get_mut() = Some(Box::new(viewport));
         view.select(Some(0));
+        // A terrain is only painted with the tool for it.
+        view.viewport.tool = crate::engine::gizmos::Tool::Rect;
 
         let mut ui = Ui::new();
         let widget = ui.add(view);
