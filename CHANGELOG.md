@@ -8,6 +8,14 @@ Changes in Hex, by version.
 
 - **3D projects made with 5.1:** the hair file of the character has a new version. Until it is replaced, the character shows its simple hair, and Problems names the file. Copy `models/figure.groom` from a new 3D project over the one in your project. Hex doesn't replace it by itself.
 - **Convert All in Project** rewrites the old fields of `Material3D` in all scenes, prefabs and scripts. It is offered when a game can't start because of them, in Problems and as a command, and it lists the files before it changes them. One Undo takes it back.
+- **Full screen:** the project settings have a switch that starts a game in full screen.
+- **Soft motion** of animated characters can be turned off in the project settings.
+
+### Installation and updates
+
+- **macOS and Linux** have the installer that Windows has. It installs the modules you select and later updates, and it replaces a Hex 5.1 that was installed from the archive on Linux.
+- **New modules:** Clothes, Characters and Bistro Sample. An update doesn't add them. Select them in the installer. Bistro Sample is always downloaded and isn't part of the offline installer.
+- **Forest Sample** is available on macOS and Linux too.
 
 ### Materials
 
@@ -22,17 +30,31 @@ Changes in Hex, by version.
 - **Along Path** lays several models on the same path. Repeat places instances, Bend bends the model around turns, and control point models can place poles.
 - **Cables, ropes and pipes** follow a path with editable radius, sag, spacing and material.
 
-### Clothes
+### Terrain
+
+- **Edit layers** hold height changes on top of the terrain. Show, hide, lock, duplicate or remove a layer, or change its strength.
+- **Height maps** can be imported as a layer from EXR, PNG or RAW files, with a preview of the area. Terrain can be exported as EXR in meters.
+- **Erosion:** thermal erosion moves loose rock down steep slopes. Apply to Whole Terrain works in the background and can be canceled.
+- **Streamed landscapes** can be painted in the viewport, across the borders of their cells.
+
+### Growth
+
+- **Growth** paints moss, lichen and ivy on models. The strokes are stored in a file, and the model isn't changed.
+
+### Characters and clothes
 
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
 - **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, detect which parts of the body they cover, and apply the outfit to the selected entity.
 - **Clothes module:** the Outfit page also shows the garments of the installed module. Wearing one copies it into the project with its credits.
-
+- **Characters module:** Add offers the template Woman beside Player. It copies a clothed and animated character into the project.
+- **Layers** set which garment is worn over another one. The Outfit page warns when two garments of one layer cover the same part of the body. **Save as Outfit** stores a combination in a file.
 - **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
 
 ### Buildings
 
 - **Cut Region** removes a sphere, box or stroke from a model or block. Choose whether the pieces vanish or become settled rubble. Each apply writes a new model in `ruins/` and takes one Undo to reverse. Agents use `cut_region` in `scene_edit`.
+- **Follow Bricks** in the same panel makes the edge of a cut and its rubble follow the courses of a brick wall.
+- **Ruin** in the context menu damages a building with the presets Worn, Damaged, Ruin and Remains, and can add moss and plants. The preview changes nothing in the scene.
 - **Floor Plan** draws a closed outline and interior walls. Add doors and windows to selected walls, choose a roof and see room areas in the Inspector.
 - **Edit Shape** converts a block or floor plan to polygons with Move, Extrude, Inset, Bevel, Cut and Delete. Changes write reusable shape files and can be undone from the scene.
 - **Replace with Art** fits a model or prefab to a block. **Restore Blocks** brings back the original geometry.
@@ -41,7 +63,7 @@ Changes in Hex, by version.
 ### 3D scene editing
 
 - **Arrange** can replace selected entities with a model or prefab while preserving their transforms. **Drop** settles selected objects together and records their final positions in one Undo step. **Isolate** keeps the lighting and terrain while hiding objects outside the selection.
-- **Ruler** measures one segment or a chain in metres. The camera menu saves up to nine views per scene. **Selection Sets** recall groups of entities, and `uses:asset` searches the scene tree for authored references.
+- **Ruler** measures one segment or a chain in meters. The camera menu saves up to nine views per scene. **Selection Sets** recall groups of entities, and `uses:asset` searches the scene tree for authored references.
 - The viewport shows editable light and spatial sound ranges and can preview the navigation mesh or test a route. **Audio Area 3D** plays a sound within a box or ellipsoid with a configurable fade and reverb.
 
 ### Databases
