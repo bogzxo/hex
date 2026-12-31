@@ -79,6 +79,9 @@ impl Inventory {
         let mut files = Vec::new();
         let mut todo = vec![root.to_path_buf()];
         while let Some(dir) = todo.pop() {
+            if horizon::scene3d::streaming::edits::Edits::recover_directory(&dir)? {
+                horizon::core::log_info!("Restored the last complete landscape save in {}.", dir.display());
+            }
             let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
             entries.sort_by_key(|entry| entry.file_name());
             for entry in entries {
@@ -382,15 +385,20 @@ impl<'a> Index<'a> {
         found
     }
 
-    /// The files directly in a folder that a text names, such as the `edits` of a landscape.
+    /// The committed cell files directly in the folder named by a landscape's `edits`.
     fn folder(&self, owner: &str, text: &str) -> Vec<&'a File> {
         let name = text.trim_end_matches('/');
         if name.is_empty() || name.len() > 512 {
             return Vec::new();
         }
         let places: Vec<_> = script_files::places(owner, name).iter().map(|place| place.to_ascii_lowercase()).collect();
-        let is_in = |path: &str| path.rsplit_once('/').is_some_and(|(folder, _)| places.iter().any(|place| place == folder));
-        self.by_path.iter().filter(|(path, _)| is_in(path)).map(|(_, file)| *file).collect()
+        self.by_path.iter().filter_map(|(path, file)| {
+            let (folder, name) = path.rsplit_once('/')?;
+            if !places.iter().any(|place| place == folder) {
+                return None;
+            }
+            (!name.starts_with('.') && name.ends_with(".tile")).then_some(*file)
+        }).collect()
     }
 
     /// The file that a model names. The engine looks for it from the folder of the model and nowhere else.
@@ -953,6 +961,35 @@ mod tests {
     }
 
     #[test]
+    fn the_inventory_recovers_an_interrupted_landscape_save_before_publishing() {
+        use horizon::content::{ContentStore, DiskSource};
+        use horizon::scene3d::streaming::edits::{Edits, Paint, Record, Stroke};
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir().unwrap();
+        let tiles = root.path().join("landscape/Valley");
+        let store = ContentStore::new(Arc::new(DiskSource::with_root(root.path())));
+        let edits = Edits::open(&store, "landscape/Valley").unwrap();
+        edits.apply(Stroke(vec![Record::Paint { vertex: [0, 0], value: Paint { grass: Some(50), ..Paint::default() } }])).unwrap();
+        edits.save().unwrap();
+        let before = fs::read(tiles.join("0_0.tile")).unwrap();
+        fs::write(tiles.join(".landscape-saving"), b"[[[0,0],true],[[1,0],false]]").unwrap();
+        fs::write(tiles.join(".0_0.tile-before-save"), &before).unwrap();
+        fs::write(tiles.join("0_0.tile"), b"some of the next stroke").unwrap();
+        fs::write(tiles.join("1_0.tile"), b"a new tile from the next stroke").unwrap();
+        Inventory::scan(root.path(), &[]).unwrap();
+        assert!(!tiles.join(".landscape-saving").exists());
+        assert!(!tiles.join("1_0.tile").exists());
+        assert_eq!(fs::read(tiles.join("0_0.tile")).unwrap(), before);
+
+        fs::write(tiles.join(".landscape-saving"), b"[[[0,0],true]]").unwrap();
+        fs::write(tiles.join(".0_0.tile-before-save"), b"an unreadable tile").unwrap();
+        let error = Inventory::scan(root.path(), &[]).err().expect("an unreadable backup stops publishing").to_string();
+        assert!(error.contains(".0_0.tile-before-save") && error.contains("Restore the last saved tile or delete"), "{error}");
+        assert_eq!(fs::read(tiles.join("0_0.tile")).unwrap(), before);
+    }
+
+    #[test]
     fn a_landscape_ships_with_what_was_changed_by_hand() {
         let kept = kept("landscape", &[
             ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
@@ -966,14 +1003,19 @@ mod tests {
             ("models/fern.glb", ""),
             ("landscape/Valley/-3_12.plants", ""),
             ("landscape/Valley/-3_12.paint", ""),
-            ("landscape/Hills/0_0.paint", ""),
-            ("landscape/Valley2/0_0.paint", ""),
-            ("landscape/Old/0_0.paint", ""),
+            ("landscape/Valley/-3_12.tile", ""),
+            ("landscape/Hills/0_0.tile", ""),
+            ("landscape/Hills/.landscape.lock", ""),
+            ("landscape/Hills/.landscape-saving", "[]"),
+            ("landscape/Hills/.0_0.tile-before-save", ""),
+            ("landscape/Valley/.0_0.tile-before-save", ""),
+            ("landscape/Valley2/0_0.tile", ""),
+            ("landscape/Old/0_0.tile", ""),
         ]);
-        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/0_0.paint", "models/fern.glb"] {
+        for path in ["landscape/Valley/-3_12.tile", "landscape/Hills/0_0.tile", "models/fern.glb"] {
             assert!(kept.contains(path), "{path} is missing in {kept:?}");
         }
-        for path in ["landscape/Valley2/0_0.paint", "landscape/Old/0_0.paint"] {
+        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/.landscape.lock", "landscape/Hills/.landscape-saving", "landscape/Hills/.0_0.tile-before-save", "landscape/Valley/.0_0.tile-before-save", "landscape/Valley2/0_0.tile", "landscape/Old/0_0.tile"] {
             assert!(!kept.contains(path), "nothing names {path}");
         }
     }

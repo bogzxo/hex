@@ -87,6 +87,12 @@ fn dotted(path: &str) -> Option<String> {
     name.split('/').all(is_word).then(|| name.replace('/', "."))
 }
 
+/// Whether a name without a dot stands for a scene or prefab between these parts of its line, as in `entity A: Crate {` and
+/// `change_scene(Cave)`. A name that is declared there or has a value of its own doesn't.
+fn names_a_file(before: &str, behind: &str) -> bool {
+    before.trim_end().ends_with([':', '(', ',', '=', '[']) && !behind.trim_start().starts_with(':')
+}
+
 fn is_word(letter: char) -> bool {
     letter.is_alphanumeric() || letter == '_'
 }
@@ -164,7 +170,9 @@ impl Names {
                 let name = &rest[..rest.find(|letter| !is_word(letter) && letter != '.').unwrap_or(rest.len())];
                 // The longest that is one, because its values and functions stand behind it.
                 let ends = name.match_indices('.').map(|(end, _)| end).chain([name.len()]);
-                let known = ends.filter_map(|end| Some((end, self.dotted.get(&name[..end])?))).last();
+                let known = ends.filter_map(|end| Some((end, self.dotted.get(&name[..end])?)));
+                // A file beside project.hor has a name without a dot, which an entity or a type may have as well.
+                let known = known.filter(|(end, _)| name[..*end].contains('.') || names_a_file(&line[..at], &rest[name.len()..])).last();
                 if let Some((end, new)) = known {
                     edits.push((at..at + end, new.clone()));
                 }
@@ -270,12 +278,15 @@ mod tests {
             ("assets/crate.glb", "assets/yard/box.glb"),
             ("prefabs/crate.prefab.hor", "prefabs/yard/box.prefab.hor"),
             ("scenes/cave.scene.hor", "scenes/hall.scene.hor"),
+            ("Country.scene.hor", "Land.scene.hor"),
         ]);
         let new = |text: &str| names.apply(text);
         let text = "entity A: prefabs.crate {\n    Model3D model { mesh: \"assets/crate.glb#Lid (2)\" },\n}\n";
         let want = "entity A: prefabs.yard.box {\n    Model3D model { mesh: \"assets/yard/box.glb#Lid (2)\" },\n}\n";
         assert_eq!(new(text), Some((want.to_owned(), 2)));
         assert_eq!(new("change_scene(scenes.cave, fade: 0s);").unwrap().0, "change_scene(scenes.hall, fade: 0s);");
+        assert_eq!(new("change_scene(Country, fade: 0s);").unwrap().0, "change_scene(Land, fade: 0s);");
+        assert_eq!(new("entity Country: Country {").unwrap().0, "entity Country: Land {");
         assert_eq!(new("let x = prefabs.crate.spawn();").unwrap().0, "let x = prefabs.yard.box.spawn();");
         assert_eq!(new("entry_scene: \"scenes/cave.scene.hor\",\r\n").unwrap().0, "entry_scene: \"scenes/hall.scene.hor\",\r\n");
         for other in [
@@ -283,6 +294,9 @@ mod tests {
             "\"see assets/crate.glb\", \"assets/crate.glb.bak\", assets/crate.glb",
             "\"a \\\" assets/crate.glb\"",
             "\"open",
+            "entity Country {",
+            "entity Country: prefabs.land {",
+            "paint(red, Country: 2);",
             "",
         ] {
             assert_eq!(new(other), None, "{other}");

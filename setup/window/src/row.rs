@@ -72,7 +72,7 @@ impl Kind {
     const fn indent(self) -> f32 {
         match self {
             Self::Choice => 44.0,
-            Self::Module => 40.0,
+            Self::Module => 50.0,
             Self::Step => 30.0,
             Self::Setting => 0.0,
         }
@@ -152,7 +152,7 @@ impl Row {
         match self.kind {
             Kind::Choice if self.right.is_empty() => 0.0,
             Kind::Choice => 130.0,
-            Kind::Module => (COLUMN + BETWEEN) * 2.0,
+            Kind::Module => (COLUMN + BETWEEN) * self.right.len() as f32,
             Kind::Step => self.state(),
             Kind::Setting if matches!(self.mark, Mark::Switch(_)) => 50.0,
             Kind::Setting => self.beside,
@@ -299,7 +299,7 @@ impl Widget for Row {
         let mut line = Rect::new(x, area.center().y - (NAME + notes.len() as f32 * NOTE) * 0.5, (end - x).max(0.0), NAME);
         self.paint_right(ctx, line.y);
         if let Some(color) = self.share_color {
-            ctx.canvas.rounded_rect(Rect::new(x - 8.0, line.center().y - 3.0, 6.0, 6.0), 1.0, color);
+            ctx.canvas.rounded_rect(Rect::new(x - 14.0, line.center().y - 3.0, 6.0, 6.0), 1.0, color);
         }
         let waits = self.kind == Kind::Step && self.mark == Mark::Nothing;
         let ink = if waits { t.quiet() } else { t.ink() };

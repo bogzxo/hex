@@ -1858,10 +1858,14 @@ mod tests {
         let kept = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
         assert_eq!(package::add_licenses(&to, &from, &kept(&["models/chair.glb", "project.hor"])).unwrap(), 0);
         assert!(!to.exists(), "no empty folder");
+        fs::write(from.join("models/figure.credits.json"), r#"{"works":[]}"#).unwrap();
+        fs::write(from.join("models/tree.credits.json"), r#"{"works":[]}"#).unwrap();
         let has = kept(&["models/figure.clips.hor", "models/figure.glb", "models/figure.png"]);
-        assert_eq!(package::add_licenses(&to, &from, &has).unwrap(), 1);
+        assert_eq!(package::add_licenses(&to, &from, &has).unwrap(), 2);
         assert_eq!(fs::read_to_string(to.join("licenses/models/figure.license.txt")).unwrap(), "MIT");
+        assert_eq!(fs::read_to_string(to.join("licenses/models/figure.credits.json")).unwrap(), r#"{"works":[]}"#);
         assert!(!to.join("licenses/models/tree.license.txt").exists(), "the game has no tree");
+        assert!(!to.join("licenses/models/tree.credits.json").exists(), "the game has no tree");
         fs::remove_dir_all(&folder).unwrap();
     }
 

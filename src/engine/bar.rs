@@ -495,6 +495,7 @@ impl EngineWorkspaceView {
         }
         if !save {
             self.discard_shape_change(path);
+            self.discard_landscape_for(path);
         }
         // The one beside it takes its place.
         let next = is_shown.then(|| {

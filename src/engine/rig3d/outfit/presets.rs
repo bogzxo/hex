@@ -195,14 +195,14 @@ impl Outfit {
 
     fn put_on_outfit(&mut self, at: usize) {
         let Some((path, outfit)) = self.outfits.iter().nth(at) else { return };
-        let mut slots = Vec::new();
+        let mut garments: Vec<&GarmentFile> = Vec::new();
         let wears = outfit.clone().and_then(|outfit| {
             for own in &outfit.garments {
                 let file = self.now.files.get(&own.garment).ok_or_else(|| format!("Missing garment {}", own.garment.as_str()))?;
-                if slots.iter().any(|&slot| file.slot.replaces(slot)) {
-                    return Err(format!("Two garments use the {} slot", file.slot.name()));
+                if garments.iter().any(|other| file.replaces(other)) {
+                    return Err(format!("A garment conflicts with the {} slot on layer {}", file.slot.name(), file.layer()));
                 }
-                slots.push(file.slot);
+                garments.push(file);
             }
             Ok(outfit.garments)
         });

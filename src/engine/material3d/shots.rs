@@ -12,7 +12,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use horizon::assets3d::AssetPath;
 use horizon::assets3d::thumbnails::{ThumbnailScene, ThumbnailStore};
 use horizon::components3d::{GarmentFile, GarmentSlot, Material3D, Materials3D, Support3D};
-use horizon::render3d::nanite::mesh3d::rig::BodyZones;
 use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::Image;
 
@@ -59,7 +58,7 @@ pub(in super::super) struct Shown {
 /// A garment with nothing in it that a thumbnail doesn't show, so that a change of its slot makes no other one.
 fn as_seen(model: AssetPath, fabric: AssetPath) -> GarmentFile {
     GarmentFile {
-        slot: GarmentSlot::Top, model, fabric, bone: String::new(), covers: BodyZones::NONE,
+        slot: GarmentSlot::Top, layer: None, model, fabric, bone: String::new(), covers: None,
         covers_garments: Default::default(), support: Support3D::default(),
     }
 }

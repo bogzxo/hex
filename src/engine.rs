@@ -29,6 +29,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod landscape_brush;
 mod growth_paint;
 mod hair3d;
 mod grounds3d;
@@ -63,7 +64,8 @@ mod plates;
 mod play;
 pub(crate) use person::PersonAt;
 pub(crate) use play::movement_override;
-pub(crate) use saves::{CHANGED_MEANWHILE, SaveNews};
+pub(crate) use saves::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING, SaveAnswer, SaveNews};
+pub(crate) use growth_paint::GrowthConflict;
 mod prefabs;
 mod presets3d;
 mod project_names;
@@ -500,7 +502,7 @@ struct Regions {
 #[derive(Clone)]
 enum Edit {
     ToolNumber(u8),
-    CutName,
+    CutName(usize),
     /// Which values the Inspector or the tab Environment shows.
     Values,
     Component,
@@ -535,6 +537,7 @@ enum Popup {
     /// What becomes of the changes of a file that is to be closed.
     Closing(PathBuf),
     Create,
+    Characters,
     Components,
     Options(Property, Vec<(String, String)>),
     Prefabs,
@@ -615,7 +618,7 @@ impl Popup {
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
             Self::Kinds => Some(Hit::PlaceMarks),
             Self::Scatter(offers, _) => Some(EngineWorkspaceView::opener(*offers)),
-            Self::Prefabs => None,
+            Self::Prefabs | Self::Characters => None,
         }
     }
 }
@@ -728,6 +731,9 @@ pub(crate) struct EngineWorkspaceView {
     space: bool,
     eject: bool,
     pub(crate) running: bool,
+    install_characters: bool,
+    woman_module: Option<PathBuf>,
+    woman_installed_for_menu: Cell<Option<bool>>,
     pub(crate) paused: bool,
     pub(crate) frame_ms: f32,
     /// What is wrong with the scripts that the running game was sent last, with a few words on what it runs now.
@@ -859,6 +865,9 @@ impl EngineWorkspaceView {
             space: false,
             eject: false,
             running: false,
+            install_characters: false,
+            woman_module: character::woman::folder(),
+            woman_installed_for_menu: Cell::new(None),
             paused: false,
             frame_ms: 0.0,
             refused: None,
@@ -1103,7 +1112,9 @@ impl EngineWorkspaceView {
         }
         let docs = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in docs.chain(self.open_documents.values_mut()) {
-            document.growth.files_changed(files);
+            if document.growth.files_changed(files, &document.source) {
+                self.saves.ask_growth_change(document, None, false);
+            }
         }
     }
 
@@ -1117,7 +1128,7 @@ impl EngineWorkspaceView {
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in shown.chain(self.open_documents.values_mut()) {
             if let Some(new) = names.of(&root, &document.path) {
-                document.path = new;
+                document.rename_scene(new);
             }
             for (old, new) in names.paths() {
                 document.rename_kept(old, new, &root);
@@ -1777,6 +1788,15 @@ impl EngineWorkspaceView {
         if self.editors.history(redo) {
             return;
         }
+        self.refresh_growth_history();
+        if let Some(document) = self.document.as_ref() {
+            if let Some(path) = document.changed_growth_for_step(redo) {
+                if !self.saves.ask_growth_change(document, Some(path), false) {
+                    self.result(Err(format!("Wait for Hex to reload {path} before using Undo or Redo.")));
+                }
+                return;
+            }
+        }
         self.remember_choice();
         // A scene that is saved goes along with the other files of its step, or its file would say something else than they.
         let is_of_several = |doc: &Document| doc.next_file_changes(redo).is_some_and(|all| !together::is_of_a_prefab(&all));
@@ -1785,12 +1805,8 @@ impl EngineWorkspaceView {
             Ok(said) => said,
             Err(why) => return self.result(Err(why)),
         };
-        if let Some(doc) = &mut self.document {
-            if redo {
-                doc.redo();
-            } else {
-                doc.undo();
-            }
+        if let Some(doc) = &mut self.document && let Err(why) = doc.move_history(redo) {
+            return self.result(Err(why));
         }
         self.follow_scatter_history();
         if goes_along {
@@ -1906,6 +1922,11 @@ impl EngineWorkspaceView {
         on.or_else(|| self.on_scene(point))
     }
 
+    fn cut_list_at(&self, point: Vec2) -> bool {
+        use viewport3d::{CUT_ROWS, Chip, tool_panel::Part};
+        matches!(self.hit(point), Some(Hit::View3D(Chip::Tool(Part::List(CUT_ROWS) | Part::Row(CUT_ROWS, _) | Part::RowMenu(CUT_ROWS, _)))))
+    }
+
     /// Whether a point is on the scene itself, with nothing over it.
     fn is_bare(&self, view: Rect, point: Vec2) -> bool {
         view.contains(point) && self.hit(point).is_none() && self.popup.is_none() && self.edit.is_none()
@@ -1982,6 +2003,7 @@ impl EngineWorkspaceView {
                 // The headings say nothing over the few that are left.
                 best_first(self.all_to_add().filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
             }
+            Popup::Characters => Self::character_choices().into(),
             Popup::Components => {
                 let filter = self
                     .edit
@@ -2185,7 +2207,7 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
-            Edit::CutName => {
+            Edit::CutName(_) => {
                 if let Err(why) = self.type_cut_name(editor.text()) {
                     editor.fault = Some(why);
                     self.edit = Some(editor);
@@ -2227,6 +2249,9 @@ impl EngineWorkspaceView {
 
     /// The plus button and entity menu add beside the selection in 2D. In 3D, utility entities stand alone and a layer goes to the ground it paints.
     fn create_beside(&mut self, kind: Option<&str>) {
+        if kind.is_some_and(|entry| self.create_character(entry)) {
+            return;
+        }
         if !self.is_3d() {
             let parent = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent);
             self.create(parent, kind, Vec2::ZERO, None);
@@ -2341,6 +2366,7 @@ impl EngineWorkspaceView {
         if matches!(self.popup, Some(Popup::Create)) {
             (self.popup, self.edit) = (None, None);
         } else {
+            self.woman_installed_for_menu.set(None);
             self.popup = Some(Popup::Create);
             self.begin_edit(Edit::New, String::new());
         }
@@ -2927,6 +2953,10 @@ impl Widget for EngineWorkspaceView {
         if self.editors.is_in_front() {
             return vec![];
         }
+        use viewport3d::{CUT_ROWS, Chip, tool_panel::Part};
+        if let Some(Hit::View3D(Chip::Tool(Part::Row(CUT_ROWS, row) | Part::RowMenu(CUT_ROWS, row)))) = self.hit(point) {
+            return self.cut_row_menu(row);
+        }
         if let Some(Hit::Property(property)) = self.hit(point) {
             let mut entries = Vec::new();
             if self
@@ -2982,6 +3012,11 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if self.act_on_cut_row(id) {
+            ctx.focus();
+            ctx.redraw();
+            return true;
+        }
         if matches!(id, "property-script-line" | "property-scene-line") {
             let property = self.context_property.borrow_mut().take();
             let line = property.and_then(|property| self.line_of(&property, id == "property-script-line"));
@@ -3014,6 +3049,11 @@ impl Widget for EngineWorkspaceView {
         // A press beside the card with the colors keeps the one that was chosen, before anything else is changed.
         if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {
             self.end_pick(true);
+        }
+        match &event.event {
+            InputEvent::Pointer(p) if p.phase == Phase::Down => self.focus_cut_list(self.cut_list_at(p.position)),
+            InputEvent::Focus(false) => self.focus_cut_list(false),
+            _ => {}
         }
         if self.point_at_text(ctx, event) || self.array_before(ctx, event) || self.scatter_before(ctx, event) {
             return;

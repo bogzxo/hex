@@ -47,8 +47,6 @@ pub struct ProjectFile {
 impl ProjectFile {
     /// Takes what the file says now. Returns whether that is news.
     pub fn show(&mut self, text: Option<String>, scenes: Vec<String>) -> bool {
-        // What was changed here is in the text by now.
-        self.changes.clear();
         let is_same = self.text == text && self.scenes == scenes;
         if !is_same {
             self.refused = None;
@@ -77,6 +75,10 @@ impl ProjectFile {
 
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
     }
 
     pub fn refused(&self) -> Option<&str> {

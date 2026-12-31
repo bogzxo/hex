@@ -849,6 +849,8 @@ mod tests {
 
     #[test]
     fn a_region_is_baked_with_one_undo_and_redo_per_change() {
+        use horizon_input::{InputEvent, Key};
+
         let (folder, mut shown) = shown(WALL);
         let before = shown.source();
         shown.view_mut().begin_region();
@@ -868,12 +870,20 @@ mod tests {
         assert_eq!(document.source, cut);
         shown.frame();
 
-        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
-        shown.view_mut().press_break(Part::Press(region::REMOVE));
+        press(&mut shown, Part::Row(region::SAVED_FIRST, 0));
+        shown.send(InputEvent::key(Key::Delete, true));
+        shown.send(InputEvent::key(Key::Delete, false));
         until(&mut shown, "region removed", |open| !region::is_pending(open));
         assert_eq!(shown.source(), before);
+        shown.send(InputEvent::key(Key::Delete, true));
+        shown.send(InputEvent::key(Key::Delete, false));
+        assert_eq!(shown.source(), before, "Delete with no cut selected leaves the wall alone");
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), cut);
+        shown.frame();
+        press(&mut shown, Part::Fold);
+        shown.send(InputEvent::key(Key::Delete, true));
+        assert!(!shown.source().contains("entity Wall"), "Delete returns to the scene selection outside the list");
     }
 
     #[test]
@@ -908,24 +918,33 @@ mod tests {
     #[test]
     #[ignore = "wall pointer timing on the reference PC with HEX_CUT_TIMING_WALL"]
     fn a_large_wall_stroke_keeps_each_pointer_move_under_sixteen_milliseconds() {
+        use horizon::assets3d::CookState;
+
         const LIMIT: Duration = Duration::from_millis(16);
+        const LOADING: Duration = Duration::from_secs(25);
         let wall = std::env::var_os("HEX_CUT_TIMING_WALL").expect("the 93,600-triangle wall OBJ");
         let folder = tempfile::tempdir().unwrap();
         std::fs::copy(wall, folder.path().join("wall.obj")).unwrap();
         let mut shown = Shown::new("scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.obj\" } }\n");
         shown.view_mut().project = Some(folder.path().to_path_buf());
         let loaded = Instant::now();
+        shown.look();
         loop {
-            shown.look();
-            let mesh = shown.view().view3d.borrow().as_ref()
-                .and_then(|view| view.library.models.borrow().mesh("wall.obj"));
-            if let Some(mesh) = mesh {
-                assert_eq!(mesh.indices.len(), 93_600);
-                break;
+            let state = shown.view().view3d.borrow().as_ref()
+                .and_then(|view| view.library.models.borrow().cook_state("wall.obj"))
+                .expect("drawing the imported wall must request its model");
+            match state {
+                CookState::Ready(cooked) => {
+                    assert_eq!(cooked.collision.indices.len(), 93_600);
+                    break;
+                }
+                CookState::Failed(why) => panic!("the imported wall could not be cooked: {why}"),
+                CookState::Waiting | CookState::Cooking { .. } => {}
             }
-            assert!(loaded.elapsed() < Duration::from_secs(45), "the wall has not loaded");
+            assert!(loaded.elapsed() < LOADING, "the imported wall was requested but did not finish cooking within {LOADING:?}");
             std::thread::sleep(Duration::from_millis(4));
         }
+        shown.look();
         shown.view_mut().choose(vec![0]);
         shown.view_mut().begin_region();
         shown.frame();
@@ -986,8 +1005,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), model);
 
         shown.frame();
-        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
-        shown.view_mut().press_break(Part::Press(region::REMOVE));
+        let menu = shown.view().cut_row_menu(0);
+        assert!(shown.view_mut().act_on_cut_row(&menu[2].id));
         shown.view_mut().finish_saves().unwrap();
         assert!(shown.source().contains("asset: \"crate.obj\""));
         assert!(!shown.source().contains("Cut3D "));
@@ -1084,7 +1103,7 @@ mod tests {
         shown.view_mut().press_break(Part::Press(region::ADD));
         shown.view_mut().finish_saves().unwrap();
         until(&mut shown, "cut is up to date", |open| region::bake_state(open) == Some(BakeState::UpToDate));
-        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
+        shown.view_mut().press_break(Part::Row(region::SAVED_FIRST, 0));
         let original = region::selected_seed(open(&mut shown));
         let changed = original.wrapping_add(7);
         let write_seed = |shown: &mut Shown| {

@@ -3,6 +3,7 @@
 
 use horizon_ui::ContextMenuEntry;
 
+use super::character::woman;
 use super::viewport3d::Arrange;
 use super::{EngineWorkspaceView, Hit, heading};
 
@@ -68,8 +69,12 @@ impl EngineWorkspaceView {
 
     /// The same as a menu with a menu for each group, those of the components together in one.
     fn create_menu(&self) -> ContextMenuEntry {
+        self.woman_installed_for_menu.set(None);
         let entry = |(name, hit): (String, Hit)| match hit {
             Hit::Create(None) => ContextMenuEntry::new("empty", name),
+            Hit::Create(Some(kind)) if kind == woman::ENTRY && !self.woman_is_installed_for_menu() => {
+                ContextMenuEntry::new(format!("{CREATE}{kind}"), name).with_end("Module not installed")
+            }
             Hit::Create(Some(kind)) => ContextMenuEntry::new(format!("{CREATE}{kind}"), name),
             _ => ContextMenuEntry::new("", name).with_enabled(false),
         };
@@ -269,6 +274,109 @@ mod tests {
     }
 
     #[test]
+    fn player_is_the_default_and_missing_woman_requests_modules() {
+        let mut shown = Shown::new("scene 3d\nentity Existing {}\n");
+        let temp = tempfile::tempdir().unwrap();
+        let view = shown.view_mut();
+        view.choose_character();
+        let choices = view.options(&Popup::Characters);
+        assert_eq!(choices.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Player", "Woman"]);
+        assert_eq!(view.menu_at.get(), Some(0));
+        assert!(horizon_ui::Widget::wants_drawing(view), "the list comes with the next frame");
+        view.woman_module = Some(temp.path().join("missing"));
+        let Hit::Create(Some(variant)) = &choices[1].1 else { panic!("Woman entry"); };
+        view.create_beside(Some(variant));
+        assert!(view.take_character_install_request());
+        assert!(!view.take_character_install_request());
+        assert_eq!(shown.source(), "scene 3d\nentity Existing {}\n");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn installed_woman_adds_a_clothed_player_and_project_local_assets() {
+        use horizon::assets3d::clips::ClipList;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let module = temp.path().join("module");
+        woman::write_test_module(&module);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("project.hor"), "project { name: \"Character Test\", namespace: CharacterTest }\n").unwrap();
+        let scene = root.join("Test.scene.hor");
+        std::fs::write(&scene, "scene 3d\nentity Existing {}\n").unwrap();
+
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), Some(scene));
+        view.woman_module = Some(module);
+        view.choose_character();
+        let choices = view.options(&Popup::Characters);
+        let Hit::Create(Some(variant)) = &choices[1].1 else { panic!("Woman entry"); };
+        view.create_beside(Some(variant));
+        assert!(!view.take_character_install_request());
+        let selected = view.selected().expect("select the new player");
+        let document = view.document.as_ref().unwrap();
+        assert_ne!(document.entities[selected].name, "Existing");
+        assert!(document.source.contains(": prefabs.player {"), "{}", document.source);
+
+        let prefab = std::fs::read_to_string(root.join("prefabs/player.prefab.hor")).unwrap();
+        for entry in ["entity Woman", "PlayerController", "Hair3D hair", "Garment3D one_piece", "Material3D skin"] {
+            assert!(prefab.contains(entry), "{entry} in {prefab}");
+        }
+        let copied = root.join("characters/woman");
+        let clips = ClipList::read(&std::fs::read_to_string(copied.join("models/body.clips.hor")).unwrap()).unwrap();
+        for name in ["idle", "walk", "run", "jump", "up_from_back"] {
+            assert!(clips.clips.iter().any(|clip| clip.name == name && root.join(&clip.file).is_file()), "{name}");
+        }
+        let outfit = std::fs::read_to_string(copied.join("clothes/one_piece.garment.hor")).unwrap();
+        assert!(outfit.contains("characters/woman/models/one_piece.glb"));
+        assert!(outfit.contains("characters/woman/materials/one_piece.material.hor"));
+        for path in ["models/body.glb", "models/bob.groom", "models/one_piece.glb", "textures/one_piece_knit.png",
+            "models/body.credits.json", "models/body.license.txt", "licenses/Sources.md", "licenses/Rocketbox-MIT.txt"]
+        {
+            assert!(copied.join(path).is_file(), "{path}");
+        }
+        assert!(root.join("scripts/PlayerController.hor").is_file());
+    }
+
+    #[test]
+    fn the_character_picker_works_without_a_3d_scene() {
+        for had_scene in [false, true] {
+            for (choice, installed) in [(0, false), (1, false), (1, true)] {
+                let temp = tempfile::tempdir().unwrap();
+                let module = temp.path().join("module");
+                if installed {
+                    woman::write_test_module(&module);
+                }
+                let root = temp.path().join("project");
+                std::fs::create_dir(&root).unwrap();
+                std::fs::write(root.join("project.hor"), "project { name: \"Choice Test\", namespace: ChoiceTest }\n").unwrap();
+                let scene = root.join("Old.scene.hor");
+                if had_scene {
+                    std::fs::write(&scene, "scene 2d\nentity Existing {}\n").unwrap();
+                }
+
+                let mut view = EngineWorkspaceView::new();
+                view.set_workspace_data(Some(root.clone()), had_scene.then_some(scene));
+                view.woman_module = Some(module);
+                let before = view.document.as_ref().map(|doc| doc.source.clone());
+                view.choose_character();
+                let choices = view.options(&Popup::Characters);
+                let Hit::Create(Some(entry)) = &choices[choice].1 else { panic!("character entry"); };
+                view.create_beside(Some(entry));
+
+                let missing = choice == 1 && !installed;
+                assert_eq!(view.take_character_install_request(), missing);
+                if missing {
+                    assert_eq!(view.document.as_ref().map(|doc| &doc.source), before.as_ref());
+                    assert!(!root.join("prefabs").exists());
+                } else {
+                    assert!(view.is_3d());
+                    assert!(view.document.as_ref().unwrap().source.contains(": prefabs.player {"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn successive_2d_creations_are_siblings() {
         let mut shown = Shown::new("scene 2d\n");
         for kind in ["Camera2D", "Sprite2D", "Camera2D"] {
@@ -305,7 +413,7 @@ mod tests {
             let first = Shown::new(source);
             let entries: Vec<_> = first.view().all_to_add().filter_map(|(label, hit)| match hit {
                 Hit::Create(None) => Some((label, "empty".to_owned())),
-                Hit::Create(Some(kind)) if kind != super::super::viewport3d::KIT_ENTRY => Some((label, format!("{CREATE}{kind}"))),
+                Hit::Create(Some(kind)) if kind != woman::ENTRY && kind != super::super::viewport3d::KIT_ENTRY => Some((label, format!("{CREATE}{kind}"))),
                 _ => None,
             }).collect();
             for (label, id) in entries {

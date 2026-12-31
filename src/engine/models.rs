@@ -139,6 +139,13 @@ impl Models {
         Some(cooked.collision.clone())
     }
 
+    /// The newest result of the viewport's own request, including a failed cook.
+    #[cfg(test)]
+    pub(super) fn cook_state(&self, asset: &str) -> Option<CookState> {
+        let model = self.models.get(asset)?;
+        self.library.lock().unwrap_or_else(PoisonError::into_inner).update(model.ticket)
+    }
+
     /// Triangles of a model as its file has them, all of its parts together.
     pub fn triangles(&self, asset: &str) -> Option<u64> {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);

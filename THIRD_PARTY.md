@@ -13,6 +13,7 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 | `assets/grounds` | The textures of a new terrain, changed: grass and rock from [ambientCG](https://ambientcg.com), the path from [Poly Haven](https://polyhaven.com). The forest floor is our own. `SOURCES.md` there has each page | ambientCG, Rob Tuytel and Rico Cilliers of Poly Haven | CC0 1.0 |
 | `samples` | The sprites of the three sample games, which are a download of their own and not in the program | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
 | `samples/bistro` | [Amazon Lumberyard Bistro, Open Research Content Archive](https://developer.nvidia.com/orca/amazon-lumberyard-bistro), July 2017. See the module's `SOURCES.md` for changes and its `credits.json` for each work. | Amazon Lumberyard | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| `characters/woman` | The additional character, a module and not in the program. Body, head and skeleton are fitted from the assets of [MPFB 2.0.18](https://github.com/makehumancommunity/mpfb2) and MakeHuman. The lip detail is changed from [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox). Hair, clothes and materials are our own. See `credits.json` of the module for each work. | MakeHuman Team, Microsoft | CC0 1.0 for MakeHuman, MIT for Rocketbox, Copyright (c) 2020 Microsoft, the text is in `woman/licenses/Rocketbox-MIT.txt` of the module |
 
 `src/engine/character/SOURCES.md` says what else the player character is made of.
 

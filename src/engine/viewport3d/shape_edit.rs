@@ -222,6 +222,7 @@ impl EngineWorkspaceView {
             Ok(SceneFiles::default())
         }) && let Some(view) = self.view3d.get_mut().as_mut() {
             view.shape_writing = true;
+            view.shape_cancel_open = false;
         }
     }
 
@@ -683,7 +684,7 @@ impl Viewport3D {
             edit.mesh = draft;
             edit.selection = edit.selection.filter(|part| edit.mesh.selection(*part).is_ok());
         }
-        if result.is_ok() && let Some(of) = open {
+        if !self.shape_cancel_open && result.is_ok() && let Some(of) = open {
             self.shape_target = Some(ShapeTarget::new(of));
         }
         if let Some(edit) = &mut self.shape_edit {
@@ -709,7 +710,7 @@ impl Viewport3D {
             }
             return Some(lines);
         }
-        if self.shape_writing {
+        if self.shape_writing && !self.shape_cancel_open {
             return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape…".into())]);
         }
         let target = self.shape_target.as_ref()?;
@@ -722,6 +723,7 @@ impl Viewport3D {
     }
 
     pub(super) fn clear_shape_tools(&mut self) {
+        self.shape_cancel_open = true;
         self.shape_target = None;
         self.shape_draft = None;
         if self.shape_edit.take().is_some_and(|edit| edit.drag.is_some()) {

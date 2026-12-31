@@ -1,10 +1,11 @@
 //! The viewport brush for model growth. It picks the original triangles and paints along their surface in model space.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, Growths3D, LookFiles3D, Mesh3D, MeshShapes3D, painted_parts};
+use horizon::assets3d::CookState;
+use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, GrowthStatus, Growths3D, Mesh3D, MeshShapes3D, painted_parts};
 use horizon::physics3d::{MeshRay, Physics3D, ShapeKey};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::surface::{Brush, Mode, Paint, Patch};
@@ -16,7 +17,9 @@ use horizon_ui::overlay::{Form, Shape};
 use super::super::document::{self, Document, FileChange, Stroke as Step, next_revision};
 use super::super::file_editor::{ProjectSave, project_file, remove_project_file, save_project_file};
 use super::super::ground3d::{Kept, free_path};
-use super::super::growth_paint::{self, GrownStroke, GrowthPaints, painted_name};
+use super::super::growth_paint::{self, GrownStroke, GrowthPaints, disk_stamp, painted_name};
+use super::super::library3d::Library3D;
+use super::super::listing::Stamp;
 use super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::EngineWorkspaceView;
 use super::tool_panel::{Line, Part, Tracks, grown, share_of};
@@ -33,7 +36,7 @@ const JOINTS: u8 = 107;
 const TOP: u8 = 108;
 const DAMP: u8 = 109;
 const SEED: u8 = 110;
-const CLEAR: u8 = 111;
+pub(super) const CLEAR: u8 = 111;
 const GROW: u8 = 112;
 const RESEED: u8 = 113;
 const RADIUS: (f32, f32) = (0.05, 4.0);
@@ -88,6 +91,17 @@ struct Coat {
     look: Growth3D,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SurfaceState {
+    NeedsCoat,
+    LoadingModel,
+    PreparingCollision,
+    PreparingCover,
+    PreparingBoth,
+    Ready,
+    Error(String),
+}
+
 pub(super) struct Growing {
     of: Vec<String>,
     selected: String,
@@ -100,15 +114,23 @@ pub(super) struct Growing {
     place: Affine3A,
     stroke: Option<Stroke>,
     pub(super) tracks: Tracks,
-    ready: bool,
+    state: SurfaceState,
 }
 
 impl Growing {
     fn new(of: Vec<String>) -> Self {
         Self {
             of, selected: KINDS[0].into(), coats: vec![], known: None, recipe: Recipe::preset(0), saved_recipe: None,
-            brush: Brush::default(), mesh: None, place: Affine3A::IDENTITY, stroke: None, tracks: vec![], ready: false,
+            brush: Brush::default(), mesh: None, place: Affine3A::IDENTITY, stroke: None, tracks: vec![], state: SurfaceState::NeedsCoat,
         }
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self.state, SurfaceState::Ready)
+    }
+
+    pub(super) fn awaits_model(&self) -> bool {
+        matches!(self.state, SurfaceState::LoadingModel)
     }
 
     fn coat(&self) -> Option<&Coat> {
@@ -125,11 +147,12 @@ impl Growing {
         self.recipe = self.saved_recipe.unwrap_or_else(|| Recipe::preset(self.preset().unwrap_or(0)));
     }
 
-    fn follow(&mut self, scene: &super::DocumentWorld3D, document: &Document, index: usize) {
+    fn follow(&mut self, scene: &super::DocumentWorld3D, library: &Library3D, document: &Document, index: usize) {
         let Some(id) = scene.id_of(index) else { return };
         let world = &scene.world;
         self.place = world.world_matrix(id).map_or(Affine3A::IDENTITY, Into::into);
-        let key = world.get::<Mesh3D>(id).and_then(|mesh| world.resources.get::<MeshShapes3D>()?.get(&mesh.asset));
+        let active_mesh = world.entity(id).and_then(|entity| entity.enabled_components::<Mesh3D>().next());
+        let key = active_mesh.and_then(|mesh| world.resources.get::<MeshShapes3D>()?.get(&mesh.asset));
         if self.mesh.as_ref().map(|(known, _)| *known) != key {
             self.mesh = key.and_then(|key| world.resources.get::<Physics3D>()?.shapes().mesh_ray(key).map(|mesh| (key, mesh)));
             if let Some((_, mesh)) = &self.mesh
@@ -159,8 +182,84 @@ impl Growing {
             self.known = Some(seen);
         }
 
-        self.ready = self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.ready())
-            && self.coat().is_some_and(|coat| world.resources.get::<Growths3D>().is_some_and(|growth| growth.cells(coat.id).is_some()));
+        let Some(coat) = self.coat() else {
+            self.state = SurfaceState::NeedsCoat;
+            return;
+        };
+        let Some(mesh) = active_mesh else {
+            let reason = if world.get::<Mesh3D>(id).is_some() {
+                "Can't paint: Mesh3D is disabled."
+            } else {
+                "Can't paint: entity has no Mesh3D."
+            };
+            self.state = SurfaceState::Error(reason.into());
+            return;
+        };
+        if mesh.asset.is_empty() {
+            self.state = SurfaceState::Error("Can't paint: Mesh3D has no asset.".into());
+            return;
+        }
+        let coat_enabled = world.entity(id).is_some_and(|entity| {
+            entity.component_infos().any(|info| info.id == coat.id && info.enabled)
+        });
+        if !coat_enabled {
+            self.state = SurfaceState::Error(format!("Can't paint: Growth3D '{}' is disabled.", coat.name));
+            return;
+        }
+        if let Some(why) = library.models.borrow().fault(mesh.asset.as_str()) {
+            let reason = if why.ends_with('.') { why } else { format!("{why}.") };
+            self.state = SurfaceState::Error(reason);
+            return;
+        }
+        let Some(growths) = world.resources.get::<Growths3D>() else {
+            self.state = SurfaceState::Error("Can't paint: growth system is not active for this scene.".into());
+            return;
+        };
+        let cover_ready = match growths.status(coat.id) {
+            GrowthStatus::Ready => growths.cells(coat.id).is_some(),
+            GrowthStatus::PreparingCover => false,
+            GrowthStatus::WaitingForModel => {
+                self.state = SurfaceState::LoadingModel;
+                return;
+            }
+            GrowthStatus::Disabled => {
+                self.state = SurfaceState::Error(format!("Can't paint: Growth3D '{}' is disabled.", coat.name));
+                return;
+            }
+            GrowthStatus::NoMesh => {
+                self.state = SurfaceState::Error("Can't paint: Mesh3D is disabled or has no asset.".into());
+                return;
+            }
+            GrowthStatus::InvalidScale => {
+                self.state = SurfaceState::Error("Can't paint: model scale is zero or invalid.".into());
+                return;
+            }
+            GrowthStatus::EmptyMesh => {
+                self.state = SurfaceState::Error("Can't paint: model has no triangles.".into());
+                return;
+            }
+            GrowthStatus::NoGrowableSurfaces => {
+                self.state = SurfaceState::Error("Can't paint: all material slots exclude growth.".into());
+                return;
+            }
+        };
+        if key.is_none() {
+            self.state = SurfaceState::LoadingModel;
+            return;
+        }
+        let Some((_, ray)) = &self.mesh else {
+            self.state = SurfaceState::Error("Can't paint: model has no collision mesh.".into());
+            return;
+        };
+        if !ray.ready() {
+            self.state = if cover_ready { SurfaceState::PreparingCollision } else { SurfaceState::PreparingBoth };
+            return;
+        }
+        if !ray.has_triangles() {
+            self.state = SurfaceState::Error("Can't paint: model has no usable triangles.".into());
+            return;
+        }
+        self.state = if cover_ready { SurfaceState::Ready } else { SurfaceState::PreparingCover };
     }
 
     pub(super) fn lines(&self) -> Vec<Line> {
@@ -188,7 +287,7 @@ impl Growing {
     }
 
     pub(super) fn ring(&self, ray: (Vec3, Vec3), theme: &Theme) -> Option<Shape> {
-        if !self.ready {
+        if !self.is_ready() {
             return None;
         }
         let (point, facing) = self.touch(ray)?;
@@ -202,10 +301,16 @@ impl Growing {
         Some(Shape::new(Form::Line { places, is_closed: true }).lined(1.5, theme.accent))
     }
 
-    pub(super) fn hint(&self) -> &'static str {
-        if self.ready { "Drag to paint. Ctrl erases, Shift smooths. [ and ] change the size." }
-        else if self.coat().is_some() { "Waiting for the model surface." }
-        else { "Choose a kind and press Grow to prepare it for painting." }
+    pub(super) fn hint(&self) -> &str {
+        match &self.state {
+            SurfaceState::Ready => "Drag to paint. Ctrl erases, Shift smooths. [ and ] change the size.",
+            SurfaceState::NeedsCoat => "Choose a kind and press Grow to prepare it for painting.",
+            SurfaceState::LoadingModel => "Preparing model mesh...",
+            SurfaceState::PreparingCollision => "Preparing collision mesh...",
+            SurfaceState::PreparingCover => "Preparing growth cover grid...",
+            SurfaceState::PreparingBoth => "Preparing collision mesh and growth cover grid...",
+            SurfaceState::Error(reason) => reason,
+        }
     }
 
     fn touch(&self, (from, along): (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
@@ -232,6 +337,7 @@ struct Stroke {
     original: String,
     name: String,
     file: PathBuf,
+    from: Option<Stamp>,
     base: Arc<GrowthFile3D>,
     paint: Arc<Paint>,
     patch: Patch,
@@ -255,30 +361,50 @@ impl Drop for NewMaterial {
     }
 }
 
-fn source_paint(root: &Path, document: &Document, world: &World, name: &str, size: f32) -> Result<(PathBuf, Arc<GrowthFile3D>), String> {
-    let file = growth_paint::paint_file(root, name)?;
-    if let Some(paint) = document.growth.get(name) {
-        return Ok((file, paint.clone()));
+fn source_paint(
+    library: &Library3D, document: &Document, saves: &mut super::super::saves::Saves, name: &str, size: f32,
+) -> Result<Option<(PathBuf, Arc<GrowthFile3D>, Option<Stamp>)>, String> {
+    let file = growth_paint::paint_file(&library.root, name)?;
+    let from = disk_stamp(&file);
+    if saves.ask_growth_stroke(document, name, from) {
+        return Ok(None);
+    }
+    if let Some(paint) = document.growth.edit_base(name, from)? {
+        return Ok(Some((file, paint.clone(), from)));
     }
     let path = AssetPath::new(name);
-    let paint = world.resources.get::<LookFiles3D>().and_then(|files| files.growth(&path)).cloned();
-    if paint.is_none() && file.exists() {
-        return Err(format!("Can't paint until {name} is read."));
-    }
-    Ok((file, paint.unwrap_or_else(|| growth_paint::empty(size))))
+    let mut cooks = library.cooks().lock().unwrap_or_else(PoisonError::into_inner);
+    let paint = match cooks.growth_update(&path) {
+        Some(CookState::Ready(paint)) if from.is_some() && cooks.growth_stamp(&path) == from => paint,
+        Some(CookState::Ready(_)) if from.is_some() => {
+            cooks.changed(&path);
+            return Err(format!("Wait for Hex to read the changed file {name}."));
+        }
+        Some(CookState::Waiting | CookState::Cooking { .. }) => return Err(format!("Wait for Hex to read {name}.")),
+        Some(CookState::Failed(error)) if from.is_some() => return Err(format!("Can't read {name}: {error}.")),
+        _ if from.is_none() => growth_paint::empty(size),
+        _ => return Err(format!("Wait for Hex to read {name}.")),
+    };
+    Ok(Some((file, paint, from)))
 }
 
 impl Viewport3D {
+    pub(super) fn prune_growth(&mut self, document: &Document, chosen: &[usize]) {
+        let Some(open) = &self.growing else { return };
+        let keep = document.at_path(&open.of).is_some_and(|index| chosen == [index])
+            && open.stroke.as_ref().is_none_or(|stroke| stroke.revision == document.revision());
+        if !keep {
+            self.discard_growth();
+        }
+    }
+
     pub(super) fn update_growth(&mut self, document: &Document, chosen: &[usize], frame: &mut horizon::Frame) {
+        self.prune_growth(document, chosen);
         let Some(open) = &mut self.growing else { return };
-        let index = document.at_path(&open.of).filter(|index| chosen == [*index]);
-        if let Some(index) = index.filter(|_| open.stroke.as_ref().is_none_or(|stroke| stroke.revision == document.revision())) {
-            open.follow(&self.scene, document, index);
-            if open.mesh.as_ref().is_some_and(|(_, ray)| !ray.ready()) {
-                wake(frame, LOADING);
-            }
-        } else if let Some(open) = self.growing.take() && let Some(stroke) = open.stroke {
-            stroke.release(&mut self.scene.world);
+        let Some(index) = document.at_path(&open.of).filter(|index| chosen == [*index]) else { return };
+        open.follow(&self.scene, &self.library, document, index);
+        if matches!(open.state, SurfaceState::PreparingCollision | SurfaceState::PreparingBoth) {
+            wake(frame, LOADING);
         }
     }
 
@@ -320,7 +446,6 @@ impl EngineWorkspaceView {
         }
         let Some((document, index)) = self.document.as_ref().zip(self.selected) else { return };
         view.keep_scene_tool(SceneTool::Growth);
-        view.leave_chunks();
         view.growing = Some(Growing::new(super::super::pipeline::path(document, index)));
         view.ruler.active = false;
         view.navigation.tests_path = false;
@@ -384,7 +509,12 @@ impl EngineWorkspaceView {
 
     pub(super) fn press_growth(&mut self, part: Part) {
         let result = match part {
-            Part::Press(GROW) => self.grow_model(),
+            Part::Press(GROW) => {
+                if let Err(error) = self.grow_model() {
+                    self.result(Err(error));
+                }
+                return;
+            }
             Part::Press(CLEAR) => self.clear_growth(),
             part => {
                 let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.growing.as_mut()) else { return };
@@ -429,6 +559,7 @@ impl EngineWorkspaceView {
                 }
             }
             document.finish_edit(before);
+            self.result(Ok(()));
             return Ok(());
         }
 
@@ -448,7 +579,7 @@ impl EngineWorkspaceView {
             fields.push("climbs: true".into());
         }
         let growth = format!("Growth3D {name} {{ {} }}", fields.join(", "));
-        if !self.start_scene_change(SceneChange::Growth, move |root, draft, cancel| {
+        self.start_scene_change(SceneChange::Growth, move |root, draft, cancel| {
             draft.add_parts(index, &[growth])?;
             let relative = Path::new(&file);
             let path = project_file(root, relative)?;
@@ -471,31 +602,33 @@ impl EngineWorkspaceView {
                 }
                 ProjectSave::Changed(_) => Err("The growth preset changed while it was being created. Try again.".into()),
             }
-        }) {
-            return Err("Another scene edit is still being saved.".into());
-        }
+        });
         Ok(())
     }
 
     fn clear_growth(&mut self) -> Result<(), String> {
+        self.refresh_growth_history();
         let (document, view) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()).ok_or("Select a model.")?;
         let Some(coat) = view.growing.as_ref().and_then(Growing::coat).filter(|coat| !coat.look.painted.is_empty()) else { return Ok(()) };
         let (path, kind) = painted_parts(&coat.look.painted);
-        let (file, mut base) = source_paint(&view.library.root, document, &view.scene.world, path, 0.08)?;
+        let Some((file, mut base, from)) = source_paint(&view.library, document, &mut self.saves, path, 0.08)? else {
+            return Ok(());
+        };
         let Some(paint) = Arc::make_mut(&mut base).kinds.get_mut(kind) else { return Ok(()) };
         let mut patch = Patch::default();
         if Arc::make_mut(paint).clear(&mut patch) {
-            document.growth.change(path, file, base, next_revision());
-            let step = GrownStroke { path: path.into(), kind: kind.into(), patch };
+            let epoch = document.growth.change(path, file, base, next_revision(), from);
+            let step = GrownStroke { path: path.into(), kind: kind.into(), patch, epoch };
             document.finish_stroke(document.source.clone(), Step::Grown(step.into()));
         }
         Ok(())
     }
 
     pub(super) fn begin_growth(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
+        self.refresh_growth_history();
         let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(open) = &mut view.growing else { return false };
-        if !open.ready || open.stroke.is_some() {
+        if !open.is_ready() || open.stroke.is_some() {
             return false;
         }
         let Some((at, face)) = open.touch(view.stage.ray(point, area)) else { return false };
@@ -515,8 +648,9 @@ impl EngineWorkspaceView {
             let (path, kind) = painted_parts(given);
             (path.to_owned(), kind.to_owned())
         };
-        let (file, mut base) = match source_paint(&view.library.root, document, world, &path, cells.size()) {
-            Ok(paint) => paint,
+        let (file, mut base, from) = match source_paint(&view.library, document, &mut self.saves, &path, cells.size()) {
+            Ok(Some(paint)) => paint,
+            Ok(None) => return false,
             Err(error) => {
                 self.result(Err(error));
                 return false;
@@ -543,7 +677,7 @@ impl EngineWorkspaceView {
         let original = given.clone();
         world.component_mut::<Growth3D>(id).expect("the selected growth is still in the scene").painted.clone_from(&name);
         world.resources.get_or_default::<Growths3D>().paint(&name, size, paint.clone(), Some(&patch));
-        open.stroke = Some(Stroke { index, component, id, revision: document.revision(), original, name, file, base, paint, patch, brush, last: point });
+        open.stroke = Some(Stroke { index, component, id, revision: document.revision(), original, name, file, from, base, paint, patch, brush, last: point });
         true
     }
 
@@ -582,16 +716,20 @@ impl EngineWorkspaceView {
         let Some(stroke) = view.growing.as_mut().and_then(|open| open.stroke.take()) else { return false };
         stroke.release(&mut view.scene.world);
         if keep && let Some(document) = self.document.as_mut().filter(|doc| doc.revision() == stroke.revision) {
+            let (path, kind) = painted_parts(&stroke.name);
+            if !document.growth.can_finish(path, &stroke.file, stroke.from) {
+                self.result(Err(format!("{path} changed outside Hex. Wait for it to reload and paint again.")));
+                return true;
+            }
             let before = document.source.clone();
             let place = if stroke.original == stroke.name { Ok(()) } else {
                 document.preview_field(stroke.index, Some(stroke.component), "painted", document::quoted(&stroke.name))
             };
             if place.is_ok() {
-                let (path, kind) = painted_parts(&stroke.name);
                 let mut base = stroke.base;
                 Arc::make_mut(&mut base).kinds.insert(kind.into(), stroke.paint);
-                document.growth.change(path, stroke.file, base, next_revision());
-                let step = GrownStroke { path: path.into(), kind: kind.into(), patch: stroke.patch };
+                let epoch = document.growth.change(path, stroke.file, base, next_revision(), stroke.from);
+                let step = GrownStroke { path: path.into(), kind: kind.into(), patch: stroke.patch, epoch };
                 document.finish_stroke(before, Step::Grown(step.into()));
             }
             self.result(place);
@@ -633,5 +771,93 @@ mod tests {
         view.history(true);
         assert!(material.is_file());
         assert!(view.document.as_ref().unwrap().source.contains("Growth3D moss"));
+
+        let before = view.document.as_ref().unwrap().source.clone();
+        let original_material = std::fs::read(&material).unwrap();
+        // The tool stays open through Undo and Redo.
+        view.draw_3d(None, &mut horizon::Frame::default());
+        view.type_tool_number(AMOUNT, "65").unwrap();
+        view.press_growth(Part::Press(GROW));
+        let changed = &view.document.as_ref().unwrap().source;
+        assert_eq!(changed.matches("Growth3D moss").count(), 1);
+        assert!(changed.contains("amount: 0.6500"), "{changed}");
+        view.history(false);
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+        assert_eq!(std::fs::read(material).unwrap(), original_material);
+    }
+
+    #[test]
+    fn growth_hint_names_preparation_steps_and_error_reasons() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let scene = root.join("House.scene.hor");
+        let setup = |source: &str| {
+            std::fs::write(&scene, source).unwrap();
+            let mut view = EngineWorkspaceView::new();
+            view.document = Some(Document::parse(scene.clone(), source.into()).unwrap());
+            view.project = Some(root.to_owned());
+            let library = view.library_3d(root);
+            *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, &scene)));
+            view.view_area.set(Rect::new(0.0, 0.0, 640.0, 360.0));
+            view.select(Some(0));
+            view.open_growth();
+            view
+        };
+
+        let points = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)];
+        let mesh_bytes: Vec<_> = points.iter().flat_map(|p| p.to_array()).flat_map(f32::to_le_bytes).collect();
+        std::fs::write(root.join("wall.bin"), &mesh_bytes).unwrap();
+        std::fs::write(
+            root.join("wall.gltf"),
+            r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":36,"uri":"wall.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,0,0],"max":[1,2,0]}]}"#,
+        ).unwrap();
+
+        // Missing model file: initially preparing, then reports the cook error reason.
+        let view = setup("scene 3d\nentity Wall { Mesh3D mesh { asset: \"missing.gltf\" }, Growth3D moss { amount: 0.5 } }\n");
+        let mut frame = horizon::Frame::default();
+        view.draw_3d(None, &mut frame);
+        let first_hint = view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint().to_owned();
+        assert!(
+            first_hint == "Preparing model mesh..." || first_hint.starts_with("Can't read missing.gltf:"),
+            "{first_hint}"
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let final_hint = loop {
+            let mut frame = horizon::Frame::default();
+            view.draw_3d(None, &mut frame);
+            let hint = view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint().to_owned();
+            if hint.starts_with("Can't read missing.gltf:") {
+                break hint;
+            }
+            assert!(std::time::Instant::now() < until, "expected cook error hint, stayed at: {hint}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(final_hint.contains("missing.gltf"), "{final_hint}");
+
+        // Zero scale reports why painting is unavailable.
+        let view = setup("scene 3d\nentity Wall { scale: (0, 0, 0), Mesh3D mesh { asset: \"wall.gltf\" }, Growth3D moss { amount: 0.5 } }\n");
+        let wall_mesh = horizon::render3d::nanite::CollisionMesh {
+            positions: Arc::from([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]),
+            indices: Arc::from([[0, 1, 2]]),
+            ..Default::default()
+        };
+        horizon::components3d::provide_collision(&mut view.view3d.borrow_mut().as_mut().unwrap().scene.world, &AssetPath::new("wall.gltf"), &wall_mesh);
+        view.draw_3d(None, &mut horizon::Frame::default());
+        assert_eq!(
+            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
+            "Can't paint: model scale is zero or invalid."
+        );
+
+        // Disabled Growth3D reports that the component is disabled.
+        let view = setup("scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.gltf\" }, Growth3D moss { enabled: false, amount: 0.5 } }\n");
+        horizon::components3d::provide_collision(&mut view.view3d.borrow_mut().as_mut().unwrap().scene.world, &AssetPath::new("wall.gltf"), &wall_mesh);
+        view.draw_3d(None, &mut horizon::Frame::default());
+        assert_eq!(
+            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
+            "Can't paint: Growth3D 'moss' is disabled."
+        );
     }
 }

@@ -208,6 +208,7 @@ pub(super) fn convert_with(
                         "Inner" => plan.inner_material.as_str(),
                         "Floor" => plan.floor_material.as_str(),
                         "Roof" => plan.roof_material.as_str(),
+                        "Trim" => plan.roof_trim().as_str(),
                         _ => "",
                     }
                     .to_owned()

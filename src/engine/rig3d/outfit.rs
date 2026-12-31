@@ -6,6 +6,7 @@ mod presets;
 mod shelf;
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -164,28 +165,13 @@ pub(super) fn spoken(garment: &AssetPath) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// How far inside something in a slot is worn, the outermost first.
-const fn depth(slot: GarmentSlot) -> u8 {
-    match slot {
-        GarmentSlot::Outer => 0,
-        GarmentSlot::Full => 1,
-        GarmentSlot::Top => 2,
-        GarmentSlot::Legs => 3,
-        GarmentSlot::Waist => 4,
-        GarmentSlot::Hat => 5,
-        GarmentSlot::Neck => 6,
-        GarmentSlot::Hands => 7,
-        GarmentSlot::Shoes => 8,
-        GarmentSlot::Skin => 9,
-        GarmentSlot::Under => 10,
-    }
-}
-
 /// The entries of the menu of a garment.
 const MENU_WEAR: u32 = 0;
 const MENU_HIDE: u32 = 1;
 const MENU_COVERS: u32 = 2;
 const MENU_RESET: u32 = 3;
+
+type WornFile<'a> = (&'a AssetPath, &'a GarmentFile);
 
 impl Outfit {
     pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
@@ -194,25 +180,46 @@ impl Outfit {
         Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
     }
 
+    fn worn_files(&self) -> impl Iterator<Item = WornFile<'_>> {
+        self.now.worn.iter().filter_map(move |worn| {
+            self.now.files.get(&worn.garment).map(|file| (&worn.garment, &**file))
+        })
+    }
+
+    fn same_layer_pairs(&self) -> impl Iterator<Item = (WornFile<'_>, WornFile<'_>)> {
+        self.worn_files().enumerate().flat_map(move |(at, first)| {
+            self.worn_files().skip(at + 1).filter(move |(_, other)| other.layer() == first.1.layer())
+                .map(move |second| (first, second))
+        })
+    }
+
+    fn layer_warning(&self) -> Option<(&AssetPath, &AssetPath)> {
+        self.same_layer_pairs().find_map(|((first, file), (second, other))| {
+            let (first_zones, second_zones) = file.covers.zip(other.covers)?;
+            // Detect Covers records only whole zones with clearance from the hem. Touching seams alone share no such zone.
+            (first_zones.0 & second_zones.0 != 0).then_some((first, second))
+        })
+    }
+
     fn cover_models(&self, focus: Option<&AssetPath>) -> Vec<CoverModels> {
-        let worn: Vec<_> = self.now.worn.iter().filter_map(|worn| {
-            self.now.files.get(&worn.garment).map(|file| (&worn.garment, file))
-        }).collect();
+        let worn: Vec<_> = self.worn_files().collect();
         let extra = focus.filter(|focus| worn.iter().all(|(path, _)| *path != *focus))
-            .and_then(|path| self.now.files.get(path).map(|file| (path, file)));
+            .and_then(|path| self.now.files.get(path).map(|file| (path, &**file)));
         worn.iter().copied().chain(extra).map(|(path, file)| CoverModels {
             path: path.clone(),
             garment: file.model.clone(),
-            under: worn.iter().filter(|(_, under)| under.slot.is_under(file.slot)).map(|(_, under)| under.model.clone()).collect(),
+            under: worn.iter().filter(|(_, under)| under.is_under(file)).map(|(_, under)| under.model.clone()).collect(),
             opaque_fabric: self.fabric(file).is_none_or(|fabric| fabric.can_hide_underlayers()),
         }).collect()
     }
 
     fn unmeasured_pairs(&self) -> usize {
-        self.cover_models(None).into_iter().map(|models| {
+        let same_layer = self.same_layer_pairs().filter(|((_, first), (_, second))| first.covers.is_none() || second.covers.is_none()).count();
+        let lower = self.cover_models(None).into_iter().map(|models| {
             let file = &self.now.files[&models.path];
             models.under.iter().filter(|under| !file.covers_garments.contains_key(*under)).count()
-        }).sum()
+        }).sum::<usize>();
+        same_layer + lower
     }
 
     /// Starts to find out what a garment covers. [`poll`](PageModel::poll) takes the answer.
@@ -345,7 +352,7 @@ impl Outfit {
     /// What is worn, from the outside to the inside.
     fn layers(&self) -> Vec<&AssetPath> {
         let mut worn: Vec<_> = self.now.worn.iter().map(|own| &own.garment).collect();
-        worn.sort_by_key(|path| (self.now.files.get(*path).map(|file| depth(file.slot)), path.as_str().to_owned()));
+        worn.sort_by(|a, b| (Reverse(self.now.files.get(*a).map(|file| file.layer())), *a).cmp(&(Reverse(self.now.files.get(*b).map(|file| file.layer())), *b)));
         worn
     }
 
@@ -433,13 +440,13 @@ impl Outfit {
 
     /// Puts a garment on in place of those that can't be worn with it, or takes it off.
     fn toggle(&mut self, garment: &AssetPath) {
-        let Some(slot) = self.now.files.get(garment).map(|file| file.slot) else { return };
+        let Some(file) = self.now.files.get(garment).cloned() else { return };
         self.step(None);
         let was_worn = self.is_worn(garment);
         let files = &self.now.files;
         let stays = |own: &Garment3D| {
-            let other = files.get(&own.garment).map(|file| file.slot);
-            own.garment != *garment && (was_worn || !other.is_some_and(|other| slot.replaces(other)))
+            let other = files.get(&own.garment);
+            own.garment != *garment && (was_worn || !other.is_some_and(|other| file.replaces(other)))
         };
         self.now.worn.retain(stays);
         self.hidden.remove(garment);
@@ -452,6 +459,10 @@ impl Outfit {
         let Some(mut file) = self.now.files.get(garment).cloned() else { return };
         change(Rc::make_mut(&mut file));
         self.step(Some((garment.clone(), row.to_owned())));
+        if matches!(row, details::SLOT | details::LAYER) && self.is_worn(garment) {
+            let files = &self.now.files;
+            self.now.worn.retain(|own| own.garment == *garment || files.get(&own.garment).is_none_or(|other| !file.replaces(other)));
+        }
         self.now.files.insert(garment.clone(), file);
     }
 
@@ -478,6 +489,10 @@ impl Outfit {
         let chosen = self.chosen.as_ref().and_then(|chosen| self.layers().iter().position(|path| *path == chosen));
         let lines: Rc<dyn LineSource> = Rc::new(self.lines());
         parts.list(LIST, Rows::new(lines).chosen(chosen).empty("Nothing worn. Double-click a garment or drag it onto the figure."));
+        if let Some((first, second)) = self.layer_warning() {
+            let message = format!("{} and {} are on the same layer, so one can show through the other. Change Layer in one of them.", spoken(first), spoken(second));
+            parts.words("same layer", message, Tone::Warning);
+        }
         let empty = self.empty_slots();
         if !empty.is_empty() && !self.now.worn.is_empty() {
             parts.words(HELP, format!("Empty slots: {empty}"), Tone::Neutral);
@@ -790,8 +805,7 @@ impl PageModel for Outfit {
         let does = if self.is_worn(garment) {
             vec!["Already worn".to_owned()]
         } else {
-            let slot_of = |own: &Garment3D| self.now.files.get(&own.garment).map(|file| file.slot);
-            let replaced = self.now.worn.iter().filter(|own| slot_of(own).is_some_and(|other| file.slot.replaces(other)));
+            let replaced = self.now.worn.iter().filter(|own| self.now.files.get(&own.garment).is_some_and(|other| file.replaces(other)));
             let replaced = replaced.map(|own| spoken(&own.garment)).collect::<Vec<_>>().join(" and ");
             let wears = format!("Drop to wear as {}", file.slot.name());
             if replaced.is_empty() { vec![wears] } else { vec![wears, format!("Replaces {replaced}")] }
@@ -997,7 +1011,7 @@ impl PageModel for Outfit {
                 && let Some(file) = files.get(garment)
                 && !worn.iter().any(|own| own.garment == *garment)
             {
-                worn.retain(|own| files.get(&own.garment).is_none_or(|other| !file.slot.replaces(other.slot)));
+                worn.retain(|own| files.get(&own.garment).is_none_or(|other| !file.replaces(other)));
                 worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
             }
             if let Some((garment, _)) = editing
@@ -1270,6 +1284,29 @@ mod tests {
 
     fn path(name: &str) -> AssetPath {
         AssetPath::new(&format!("clothes/{name}.garment.hor"))
+    }
+
+    #[test]
+    fn same_layer_warnings_use_measured_skin_coverage() {
+        let mut own = outfit(&[("trousers", "legs"), ("flats", "shoes"), ("boots", "shoes")]);
+        let (trousers, flats, boots) = (path("trousers"), path("flats"), path("boots"));
+        let calf = BodyZones::named("calves.left.4").unwrap();
+        own.change(&trousers, "covers", |file| file.set_covers(calf));
+        own.toggle(&trousers);
+        own.toggle(&flats);
+        assert_eq!((own.layer_warning(), own.unmeasured_pairs()), (None, 1));
+
+        own.change(&flats, "covers", |file| file.set_covers(BodyZones::NONE));
+        assert_eq!((own.layer_warning(), own.unmeasured_pairs()), (None, 0));
+
+        own.toggle(&boots);
+        assert_eq!((own.layer_warning(), own.unmeasured_pairs()), (None, 1));
+        own.change(&boots, "covers", |file| file.set_covers(calf | BodyZones::named("feet").unwrap()));
+        assert_eq!(own.layer_warning(), Some((&trousers, &boots)));
+        assert_eq!(own.unmeasured_pairs(), 0);
+
+        own.change(&boots, details::LAYER, |file| file.layer = Some(6));
+        assert!(own.layer_warning().is_none());
     }
 
     #[test]
@@ -1697,6 +1734,21 @@ mod tests {
         assert!(own.is_worn(&path("hat")) && own.title() == "hat.garment.hor");
         own.heard(Side::Cards, SLOTS, Said::Pressed(ALL.into()));
         assert_eq!(cards(&own).len(), 4);
+    }
+
+    #[test]
+    fn a_coat_on_another_layer_can_be_worn_over_the_current_coat() {
+        let mut own = outfit(&[("jacket", "outer"), ("coat", "outer")]);
+        let coat = path("coat");
+        own.change(&coat, details::LAYER, |file| file.layer = Some(8));
+        own.toggle(&path("jacket"));
+        let source = own.shelf().place(&coat).unwrap();
+        own.heard(Side::Cards, CARDS, Said::Lifted(source));
+        assert_eq!(own.held().unwrap().does, ["Drop to wear as outer"]);
+        own.dropped(true);
+        assert_eq!(own.layers(), [&coat, &path("jacket")]);
+        let pairs = own.cover_models(None);
+        assert_eq!(pairs[1].under, [own.now.files[&path("jacket")].model.clone()]);
     }
 
     #[test]

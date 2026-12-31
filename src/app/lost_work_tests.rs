@@ -372,8 +372,19 @@ fn the_page_of_a_project_changes_only_the_field_that_was_changed() {
     // Somebody adds a field while the page is open.
     let since = text.replace("    save_folder", "    tags: [player],\n    save_folder");
     fs::write(&file, &since).expect("written");
-    enter(&mut open, "strict");
-    assert_eq!(fs::read_to_string(&file).expect("the project"), since.replace("typing: checked", "typing: strict"));
+    {
+        let app = app(&mut open.window);
+        let page = app.settings_window().expect("the settings").page_mut();
+        assert!(page.enter("project.typing", horizon_hidl::Value::String("strict".into())));
+        assert!(page.enter("project.version", horizon_hidl::Value::String("0.2.0".into())));
+        // The file check was due before the panel handed over either setting.
+        app.project_page_look_is_due();
+        app.project_page_tick();
+    }
+    open.window.frame();
+    open.window.frame();
+    let wanted = since.replace("typing: checked", "typing: strict").replace("version: 0.1.0", "version: 0.2.0");
+    assert_eq!(fs::read_to_string(&file).expect("the project"), wanted);
     fs::write(&file, "project {").expect("written");
     enter(&mut open, "loose");
     assert_eq!(fs::read_to_string(&file).expect("the project"), "project {");

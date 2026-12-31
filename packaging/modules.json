@@ -83,7 +83,7 @@
       "id": "bistro",
       "download_only": true,
       "name": "Bistro Sample",
-      "about": "Breakable Paris street and restaurant. Amazon Lumberyard, CC BY 4.0.",
+      "about": "Breakable Paris street and restaurant, by Amazon Lumberyard (CC BY 4.0)",
       "needs": ["engine"],
       "credits": "samples/bistro/credits.json",
       "files": [
@@ -91,6 +91,22 @@
         { "from": "packaging/credits/bistro.json", "to": "samples/bistro/credits.json" },
         { "from": "LICENSE", "to": "samples/bistro/LICENSE" }
       ]
+    },
+    {
+      "id": "clothes",
+      "name": "Clothes",
+      "about": "Clothes and accessories for the wardrobe and sample projects",
+      "needs": ["engine"],
+      "credits": "clothes/credits.json",
+      "files": [{ "from": "clothes" }]
+    },
+    {
+      "id": "characters",
+      "name": "Characters",
+      "about": "One additional female character with rig, hair and textures",
+      "needs": ["engine"],
+      "credits": "characters/credits.json",
+      "files": [{ "from": "characters" }]
     }
   ]
 }

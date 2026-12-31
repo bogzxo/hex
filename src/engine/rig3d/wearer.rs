@@ -1,5 +1,7 @@
 //! The entity that is selected in the scene behind the Character Editor, and what a page writes into it, such as what it wears.
 
+use std::collections::BTreeSet;
+
 use horizon::assets3d::AssetPath;
 use horizon::components3d::Garment3D;
 
@@ -73,17 +75,17 @@ impl Wearer {
     pub fn dress<'a>(&self, worn: impl IntoIterator<Item = (&'a Garment3D, &'a str)>) -> Swap {
         let mut worn: Vec<_> = worn.into_iter().collect();
         let mut gone = vec![];
-        let mut taken: Vec<&str> = vec![];
+        let mut taken = BTreeSet::new();
         for (at, part) in self.parts.iter().enumerate() {
             match part.garment() {
                 Some(own) => match worn.iter().position(|(other, _)| **other == own) {
                     Some(stays) => {
                         worn.remove(stays);
-                        taken.push(&part.name);
+                        taken.insert(part.name.clone());
                     }
                     None => gone.push(at),
                 },
-                None => taken.push(&part.name),
+                None => { taken.insert(part.name.clone()); }
             }
         }
         let mut parts = vec![];
@@ -102,9 +104,10 @@ impl Wearer {
             if own.wear != usual.wear {
                 fields.push(("wear", own.wear.to_string()));
             }
-            let is_free = |name: &str| !taken.contains(&name);
+            let is_free = |name: &str| !taken.contains(name);
             let name = (2..).map(|count| format!("{name}_{count}")).find(|other| is_free(other)).filter(|_| !is_free(name)).unwrap_or_else(|| name.to_owned());
             parts.push(block_text(&format!("{GARMENT} {name}"), &entries_of(fields, false)));
+            taken.insert(name);
         }
         Swap { gone, parts }
     }

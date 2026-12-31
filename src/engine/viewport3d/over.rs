@@ -379,7 +379,7 @@ impl EngineWorkspaceView {
             self.lay_brush(over, theme, view, sight, rows, pointer);
         }
         if let (Some(document), Some(index)) = (&self.document, self.selected()) {
-            for shape in view.plan_shapes(document, index, theme) { over.shapes.push(shape); }
+            view.draw_plan(over, document, index, theme);
             for shape in view.shape_outlines(document.world3(index).into(), theme) { over.shapes.push(shape); }
             if let Some(distance) = view.shape_handles(over, document, index, sight, theme).or_else(|| view.plan_distance()) {
                 over.plates.push(Plate::new(PlateCorner::BottomLeft).line(distance));
@@ -441,13 +441,14 @@ impl EngineWorkspaceView {
             over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(theme.accent));
         }
         let path = match &view.plan {
-            Some(panel) if panel.handles() => super::super::path3d::Path::of(document, index),
-            Some(_) => None,
+            Some(panel) => panel.corner_height().and_then(|height| {
+                super::super::path3d::Path::of(document, index).map(|path| path.on_plan_edge(height))
+            }),
             None => self.chosen_path().map(|(_, path)| path),
         };
         if let Some(path) = path {
-            for shape in path.shapes(theme) {
-                over.shapes.push(shape);
+            if view.plan.is_none() {
+                for shape in path.shapes(theme) { over.shapes.push(shape); }
             }
             path.handles(sight, theme, &mut over.handles, Grasp::Path);
             if view.wayside.is_some() {
@@ -468,6 +469,11 @@ impl EngineWorkspaceView {
     /// The ring of the brush, and what there is to say about painting.
     fn lay_brush(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight, rows: &[Vec<Tab>], pointer: Option<Vec2>) {
         let paints = view.brush.active(rows);
+        if matches!(paints, Some(Paints::Streamed(_)))
+            && self.document.as_ref().is_some_and(|document| view.landscape_owner(document).is_some())
+        {
+            return;
+        }
         let mut say = |says: String| over.plates.push(Plate::new(PlateCorner::BottomLeft).line(says));
         if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| sight.area().contains(point)) {
             say("Select a biome to paint the terrain".into());
@@ -627,6 +633,27 @@ mod tests {
         assert!(shown.view().popup.is_some());
         click(&mut shown, Chip::Cameras);
         assert!(shown.view().popup.is_none() && light(&shown) == Light::Evening);
+    }
+
+    #[test]
+    fn the_quality_plate_accepts_a_click_while_the_scene_is_loading() {
+        let mut shown = shown();
+        let quality = shown.area(|hit| *hit == Hit::View3D(Chip::Qualities));
+        // There is no GPU in Shown, so another draw still has no rendered scene.
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        settings(&shown);
+        {
+            let mut held = shown.view().view3d.borrow_mut();
+            let view = held.as_deref_mut().unwrap();
+            assert!(view.stage.shows_loading(&view.path), "the loading screen is up");
+        }
+        shown.frame();
+        shown.send(InputEvent::moved(quality.center()));
+        shown.click(quality.center());
+        assert!(matches!(shown.view().popup, Some(Popup::Qualities)));
+        let mut held = shown.view().view3d.borrow_mut();
+        let view = held.as_deref_mut().unwrap();
+        assert!(view.stage.shows_loading(&view.path), "the menu opened during loading");
     }
 
     #[test]
