@@ -8,6 +8,7 @@ Changes in Hex, by version.
 
 - **3D projects made with 5.1:** the hair file of the character has a new version. Until it is replaced, the character shows its simple hair, and Problems names the file. Copy `models/figure.groom` from a new 3D project over the one in your project. Hex doesn't replace it by itself.
 - **Convert All in Project** rewrites the old fields of `Material3D` in all scenes, prefabs and scripts. It is offered when a game can't start because of them, in Problems and as a command, and it lists the files before it changes them. One Undo takes it back.
+- **Painted edits of generated landscapes** made with 5.1 have an older format and aren't loaded. Hex names the files and doesn't change them. Paint these places again.
 - **Full screen:** the project settings have a switch that starts a game in full screen.
 - **Soft motion** of animated characters can be turned off in the project settings.
 
