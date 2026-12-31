@@ -9,17 +9,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use horizon::components3d::{GrowthFile3D, Growths3D, painted_parts};
 use horizon::scene::World;
 use horizon::surface::Patch;
+use sha2::{Digest, Sha256};
 
 use super::beside::{Beside, Written, write_whole};
 use super::file_editor::project_file;
 use super::listing::{Stamp, stamp};
 use super::same_file;
 
-/// Metadata stamp plus content hash so same-length writes within one timestamp tick are detected.
+/// Metadata stamp plus SHA-256 content hash so same-length writes within one timestamp tick are detected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GrowthStamp {
     pub meta: Stamp,
-    hash: [u64; 2],
+    hash: [u8; 32],
 }
 
 #[derive(Clone)]
@@ -69,12 +70,13 @@ impl Beside for GrowthPaint {
     }
 
     fn write(file: &Path, write: &Self::What) -> io::Result<()> {
+        let bytes = write.paint.bytes();
         let before = *write.written.lock().unwrap_or_else(PoisonError::into_inner);
-        let written = crate::editor::write_atomic_if(file, &write.paint.bytes(), |path| Ok(disk_stamp(path) == before))?;
+        let written = crate::editor::write_atomic_if(file, &bytes, |path| Ok(disk_stamp(path) == before))?;
         if !written {
             return Err(io::Error::other("the growth file changed outside Hex. Reload it or use Save As to keep these strokes"));
         }
-        *write.written.lock().unwrap_or_else(PoisonError::into_inner) = disk_stamp(file);
+        *write.written.lock().unwrap_or_else(PoisonError::into_inner) = stamp_of_bytes(file, &bytes);
         Ok(())
     }
 
@@ -287,20 +289,15 @@ pub(super) fn is_growth_file(file: &Path) -> bool {
     file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("growth"))
 }
 
-fn content_hash(bytes: &[u8]) -> [u64; 2] {
-    let mut a = 0xcbf2_9ce4_8422_2325_u64;
-    let mut b = 0x8422_2325_cbf2_9ce4_u64;
-    for &byte in bytes {
-        a = (a ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-        b = (b.rotate_left(7) ^ u64::from(byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-    [a, b]
+fn stamp_of_bytes(file: &Path, bytes: &[u8]) -> Option<GrowthStamp> {
+    let meta = stamp(&fs::metadata(file).ok()?);
+    Some(GrowthStamp { meta, hash: Sha256::digest(bytes).into() })
 }
 
 pub(super) fn disk_stamp(file: &Path) -> Option<GrowthStamp> {
     let meta = stamp(&fs::metadata(file).ok()?);
     let bytes = fs::read(file).ok()?;
-    Some(GrowthStamp { meta, hash: content_hash(&bytes) })
+    Some(GrowthStamp { meta, hash: Sha256::digest(&bytes).into() })
 }
 
 /// Resolves a growth sidecar and rejects aliases to models or other project files.

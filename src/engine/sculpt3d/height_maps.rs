@@ -902,12 +902,14 @@ mod tests {
             });
         }
         // Let one-time scene startup (tree/dock placement and background cell planning) settle before checking rest.
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut last_askers = Vec::new();
         let mut settled = false;
-        for _ in 0..40 {
+        while Instant::now() < deadline {
             ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
             let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
-            if !ui.needs_redraw() {
+            let planned = ui.get::<EngineWorkspaceView>(widget).unwrap().cells_planned();
+            if planned && !ui.needs_redraw() {
                 settled = true;
                 break;
             }

@@ -3669,7 +3669,7 @@ impl EngineWorkspaceView {
                 true
             }
             InputEvent::Scroll(scroll)
-                if matches!(self.hit(event.mouse), Some(Hit::View3D(Chip::Panel | Chip::Tool(_)))) =>
+                if matches!(self.hit(event.mouse), Some(Hit::View3D(Chip::Panel | Chip::Tool(_) | Chip::HeightImport(_)))) =>
             {
                 let delta = if scroll.unit == horizon_input::ScrollUnit::Lines {
                     scroll.delta.y * 36.0
@@ -6242,5 +6242,58 @@ entity Wall {
         let scrolled_controls = paint_in(low, &mut import);
         assert!(scrolled_controls.iter().any(|r| r.hit == Hit::View3D(Chip::HeightImport(height_maps::Press::Edit(height_maps::Field::Z)))));
         check_layout(low, &scrolled_controls);
+    }
+
+    #[test]
+    fn wheel_over_height_import_button_scrolls_panel_without_zooming_camera() {
+        let mut view = view();
+        view.view3d.get_mut().as_mut().unwrap().brush.height_import = Some(height_maps::test_preview_with_custom_coverage());
+        let low_bounds = Rect::new(0.0, 0.0, 1000.0, 460.0);
+        let area = view.layout(low_bounds).view;
+        view.view_area.set(area);
+        let mut canvas = horizon_graphics::Canvas::new();
+        let font = horizon_graphics::Font::ui();
+        let theme = horizon_ui::Theme::dark();
+        let mut ctx = Paint {
+            canvas: &mut canvas,
+            font: &font,
+            theme: &theme,
+            bounds: low_bounds,
+            viewport: low_bounds,
+            scale: 1.0,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        };
+        let mut hits = Vec::new();
+        {
+            let import = view.view3d.get_mut().as_mut().unwrap().brush.height_import.as_mut().unwrap();
+            paint_height_import(&mut ctx, area, import, &mut hits);
+        }
+        let button = hits
+            .iter()
+            .find(|region| matches!(region.hit, Hit::View3D(Chip::HeightImport(_))))
+            .expect("a height import button")
+            .area
+            .center();
+        *view.hits.borrow_mut() = hits;
+
+        let before_camera = view.view3d.get_mut().as_ref().unwrap().stage.camera.clone();
+        let event = Event {
+            time: 0.0,
+            event: InputEvent::Scroll(horizon_input::Scroll::lines(Vec2::new(0.0, -2.0))),
+            modifiers: Modifiers::default(),
+            mouse: button,
+        };
+        let mut event_ctx = EventCtx::new(low_bounds, low_bounds, true, true, false, true, Font::default());
+        Widget::event(&mut view, &mut event_ctx, &event);
+        for _ in 0..30 {
+            view.tick_3d(&mut event_ctx, 1.0 / 60.0);
+        }
+        let held = view.view3d.get_mut().as_ref().unwrap();
+        assert!(held.brush.height_import.as_ref().unwrap().scroll > 0.0, "wheel over a height import button must scroll the panel");
+        assert_eq!(held.stage.camera.distance, before_camera.distance, "wheel over a height import button must not zoom the camera");
+        assert_eq!(held.stage.camera.position, before_camera.position);
     }
 }

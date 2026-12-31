@@ -978,6 +978,11 @@ impl EngineWorkspaceView {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::engine) fn cells_planned(&self) -> bool {
+        self.cells.planned().is_some()
+    }
+
     fn refresh_files(&mut self) {
         let _slow = SlowRender::scope("the files of a project", "list");
         let listing = self.root.as_deref().map(Listing::of).unwrap_or_default();
