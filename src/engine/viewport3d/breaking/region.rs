@@ -786,7 +786,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    pub(super) fn press_region(&mut self, part: Part) -> bool {
+    pub(in super::super) fn press_region(&mut self, part: Part) -> bool {
         if !self.cut_saving() && self.press_unused_cut_files(part) {
             return true;
         }
@@ -1087,6 +1087,13 @@ pub(super) fn test_cut(open: &mut Breaking) {
         jaggedness: 0.0,
         ..Default::default()
     };
+    open.region.placed = true;
+}
+
+/// A box of 0.6 m that is ready to be added.
+#[cfg(test)]
+pub(in super::super) fn test_box(open: &mut Breaking, center: Vec3) {
+    open.region.draft = Cut3D { shape: RegionShape::Box, center, size: Vec3::splat(0.6), jaggedness: 0.0, ..Default::default() };
     open.region.placed = true;
 }
 

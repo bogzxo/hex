@@ -96,7 +96,9 @@ mod tests {
         let mut scene = Scene::read(folder, &path, WALL)?;
         let steps: Vec<Step> = serde_json::from_value(steps).map_err(|why| why.to_string())?;
         let edited = scene.change(&steps)?;
-        Measuring::default().break_things(folder, &path, scene.text().to_owned(), edited.broken, &Cancel::default())
+        Measuring::default()
+            .break_things(folder, &path, scene.text().to_owned(), edited.broken, &Cancel::default())
+            .map(|(text, said, _)| (text, said))
     }
 
     #[test]

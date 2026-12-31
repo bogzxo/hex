@@ -82,6 +82,7 @@ pub(crate) enum Measured {
     World(String, Option<Box<Map>>),
     /// The scene after the operation, and what came of it.
     Changed { text: String, said: Vec<String> },
+    Broken { text: String, said: Vec<String>, files: Vec<PathBuf> },
     Cut { text: String, said: Vec<String>, files: Vec<Applied> },
     Ruin { text: String, said: Vec<String>, files: Vec<AppliedRuin> },
 }
@@ -157,10 +158,10 @@ impl Measuring {
         }
     }
 
-    /// Cuts what breaks, simulates it and writes its files. Answers with the scene afterwards and what came of each.
-    pub(crate) fn break_things(&self, folder: &Path, path: &Path, text: String, things: Vec<(String, Order3D)>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
+    /// Cuts what breaks, simulates it and writes its files. Answers with the scene afterwards, what came of each and any written files.
+    pub(crate) fn break_things(&self, folder: &Path, path: &Path, text: String, things: Vec<(String, Order3D)>, cancel: &Cancel) -> Result<(String, Vec<String>, Vec<PathBuf>), String> {
         match self.order(folder, path, text, Work::Break(things), cancel)? {
-            Measured::Changed { text, said } => Ok((text, said)),
+            Measured::Broken { text, said, files } => Ok((text, said, files)),
             _ => Err("Nothing was cut.".to_owned()),
         }
     }
@@ -384,17 +385,19 @@ impl Known {
 
     fn break_things(mut self, things: &[(String, Order3D)], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {
         let mut said = Vec::with_capacity(things.len());
+        let mut files = Vec::new();
         for (name, order) in things {
             let index = self.scene.at(name)?;
             let done = self.measurer.break_up(&mut self.scene.document, index, order, goes_on);
-            let done = done.map_err(|why| {
+            let (done, written) = done.map_err(|why| {
                 let why = why.trim_end_matches('.');
                 let hint = if why.contains("open edges") { " Give \"repair\": true in fields to close the model." } else { "" };
                 format!("{name}: {why}.{hint}")
             })?;
             said.push(format!("{name}: {done}"));
+            files.extend(written);
         }
-        Ok(Measured::Changed { text: self.scene.text().to_owned(), said })
+        Ok(Measured::Broken { text: self.scene.text().to_owned(), said, files })
     }
 
     fn drop_things(mut self, things: &[String], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {

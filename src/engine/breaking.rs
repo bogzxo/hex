@@ -1,7 +1,7 @@
 //! Things that break, for the panel of the 3D viewport and for agents: what they become in a scene, their files, and what there is to
 //! say about them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
@@ -166,7 +166,7 @@ pub(crate) struct Order {
 }
 
 /// Cuts a thing, simulates it and writes its files, all of it or nothing. The scene has to be read. Answers with what came of it.
-pub(super) fn carry_out(library: &Library3D, scene: &mut DocumentWorld3D, document: &mut Document, index: usize, order: &Order, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+pub(super) fn carry_out(library: &Library3D, scene: &mut DocumentWorld3D, document: &mut Document, index: usize, order: &Order, goes_on: &dyn Fn() -> bool) -> Result<(String, Vec<PathBuf>), String> {
     let (root, name) = (library.root.as_path(), document.entities[index].name.clone());
     let id = scene.id_of(index).ok_or("it can't be read")?;
     let pieces = cut_pieces_of(&scene.world, id).ok_or("it has no block or model that can break")?;
@@ -198,18 +198,21 @@ pub(super) fn carry_out(library: &Library3D, scene: &mut DocumentWorld3D, docume
     }
     // Nothing is written before all of it is there.
     let known = scene.world.get::<Breakable3D>(id).cloned().unwrap_or_default();
+    let mut written = Vec::new();
     if order.chunks {
         let file = chunks_file(root, &pieces, &name, &known.baked);
         write(root, &file, &baked.bytes)?;
+        written.push(root.join(&file));
         set_fields(document, index, &[("baked", quoted(&file))])?;
         said.push(format!("chunks in {file}"));
     }
     if let Some((file, made)) = rubble {
         write(root, &file, &made.bytes)?;
+        written.push(root.join(&file));
         let added = add_rubble(document, index, &file, &known.interior)?;
         said.push(format!("rubble in {file}, added as {added}"));
     }
-    Ok(said.join("; "))
+    Ok((said.join("; "), written))
 }
 
 /// Newton seconds of a blow, metres of a fall, and the impulse of an explosion and how far it reaches, where nobody says anything else.

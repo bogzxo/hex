@@ -1,6 +1,6 @@
 //! Changes that an agent makes to a scene or a prefab, as a list of steps by the names of entities.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use glam::{Affine3A, Vec2, Vec3};
 use hidl_compiler::gameplay::schema;
@@ -152,6 +152,8 @@ pub(crate) struct Edited {
     pub ruin: Vec<(String, String)>,
     /// One group per step, so that the things in each group fall together.
     pub dropped: Vec<Vec<String>>,
+    /// Sidecar asset files written to disk by the steps (such as `.block.json` shapes).
+    pub written: Vec<PathBuf>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -216,9 +218,12 @@ impl Scene {
         }
         let shapes = std::mem::take(&mut self.shapes);
         for (reference, (file, _)) in shapes {
-            if self.document.source.contains(&quoted(&reference)) && let Err(error) = file.write() {
-                self.document = before;
-                return Err(format!("The edited shape could not be saved. {error}"));
+            if self.document.source.contains(&quoted(&reference)) {
+                if let Err(error) = file.write() {
+                    self.document = before;
+                    return Err(format!("The edited shape could not be saved. {error}"));
+                }
+                edited.written.push(file.path());
             }
         }
         Ok(edited)
@@ -1017,7 +1022,7 @@ impl Scene {
         let files = horizon_agent::files::below(&self.root);
         let shown = |path: &Path| path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
         let wanted = material.replace('\\', "/").to_lowercase();
-        let is_it = |path: &&std::path::PathBuf| {
+        let is_it = |path: &&PathBuf| {
             let name = shown(path).to_lowercase();
             name == wanted || name.ends_with(&format!("/{wanted}")) || name.rsplit('/').next().is_some_and(|file| file.starts_with(&wanted))
         };

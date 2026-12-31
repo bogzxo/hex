@@ -366,11 +366,16 @@ impl Path {
 impl EngineWorkspaceView {
     /// The path that is chosen, while its handles are out.
     pub(super) fn chosen_path(&self) -> Option<(usize, Path)> {
-        if self.viewport.tool != Tool::Rect {
+        let (document, index) = (self.document.as_ref()?, self.selected()?);
+        let node = document.entities.get(index)?;
+        if node.locked(&document.source) {
             return None;
         }
-        let (document, index) = (self.document.as_ref()?, self.selected()?);
-        if document.entities[index].locked(&document.source) {
+        let is_way = node.component("River3D").is_none()
+            && node.component("FloorPlan3D").is_none()
+            && self.chosen().len() == 1
+            && !self.running;
+        if self.viewport.tool != Tool::Rect && !(is_way && self.viewport.tool == Tool::Move) {
             return None;
         }
         Some((index, Path::of(document, index)?))

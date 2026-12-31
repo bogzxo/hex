@@ -27,6 +27,10 @@ pub(crate) struct Applied {
 }
 
 impl Applied {
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     pub(crate) fn keep(mut self) {
         self.path = None;
     }

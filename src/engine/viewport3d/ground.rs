@@ -75,7 +75,12 @@ pub(super) fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f3
 }
 
 /// How far along a ray it comes into a box. 0 from inside of it.
-pub(super) fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
+pub(super) fn enters(from: Vec3, along: Vec3, span: Span) -> Option<f32> {
+    crosses(from, along, span).map(|(near, _)| near)
+}
+
+/// Where along a ray it comes into a box and where it leaves it.
+pub(super) fn crosses(from: Vec3, along: Vec3, (low, high): Span) -> Option<(f32, f32)> {
     let (mut near, mut far) = (0.0_f32, f32::MAX);
     for axis in 0..3 {
         if along[axis].abs() < 1e-9 {
@@ -87,7 +92,7 @@ pub(super) fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> 
         let (one, other) = ((low[axis] - 1e-3 - from[axis]) / along[axis], (high[axis] + 1e-3 - from[axis]) / along[axis]);
         (near, far) = (near.max(one.min(other)), far.min(one.max(other)));
     }
-    (near <= far).then_some(near)
+    (near <= far).then_some((near, far))
 }
 
 pub(super) fn normal_of([a, b, c]: &[Vec3; 3]) -> Vec3 {

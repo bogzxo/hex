@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use glam::{Affine3A, Vec3};
-use horizon::components3d::{AssetPath, BlockCsg3D, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D, TerrainHole3D};
+use glam::{Affine3A, Vec2, Vec3};
+use horizon::components3d::{AssetPath, BlockCsg3D, GroundMasks3D, KNEE, Landscape3D, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D, TerrainHole3D};
 use horizon::scatter::Cut;
 use horizon::scene::{EntityId, World};
 use horizon::scene_view::join;
@@ -24,7 +24,7 @@ use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
 use super::super::snap3d;
 use super::Viewport3D;
-use super::ground::{LEVEL, enters, meets, normal_of};
+use super::ground::{LEVEL, crosses, enters, meets, normal_of};
 use super::scatter::{Strewn, Things};
 
 pub(in crate::engine) use survey::{Field, Growth, Land, Placed, Thing, Water, Way};
@@ -62,11 +62,74 @@ pub(in crate::engine) struct Hit {
     pub on: Option<usize>,
 }
 
+/// No ground of a landscape is higher or lower than this, in metres. All that shapes its mountains adds up to about 1300 m.
+const HIGHEST: f32 = 2000.0;
+/// A ray of up to 40 km over a landscape is walked in steps of 2 m, a longer one in longer steps.
+const MOST_STEPS: f32 = 20_000.0;
+
+/// Procedural ground of a `Landscape3D`, sampled directly without waiting for biome models.
+struct StreamedGround {
+    id: EntityId,
+    on: Option<usize>,
+    half: f32,
+    world: horizon::scene3d::streaming::World,
+}
+
+impl StreamedGround {
+    fn contains(&self, p: Vec2) -> bool {
+        p.x.abs() <= self.half && p.y.abs() <= self.half
+    }
+
+    fn height(&self, p: Vec2) -> Option<f32> {
+        self.contains(p).then(|| self.world.height(p))
+    }
+
+    fn touch(&self, from: Vec3, along: Vec3, most: f32) -> Option<Hit> {
+        if most <= 0.0 || along.length_squared() < 1e-10 {
+            return None;
+        }
+        // Only the part of the ray that crosses the landscape is walked, in a number of steps that has an end.
+        let reach = Vec3::new(self.half, HIGHEST, self.half);
+        let (near, far) = crosses(from, along, (-reach, reach))?;
+        let far = far.min(most);
+        if near > far {
+            return None;
+        }
+        let (start, length) = (from + along * near, far - near);
+        let steps = (length / (length / 16.0).clamp(0.25, 2.0)).ceil().clamp(1.0, MOST_STEPS);
+        let above = |way: f32| {
+            let at = start + along * way;
+            at.y > self.world.height(Vec2::new(at.x, at.z))
+        };
+        let mut was_above = above(0.0);
+        for step in 1..=steps as u32 {
+            let way = |step: u32| length * (step as f32 / steps);
+            let is_above = above(way(step));
+            if was_above && !is_above {
+                let (mut lo, mut hi) = (way(step - 1), way(step));
+                for _ in 0..16 {
+                    let middle = 0.5 * (lo + hi);
+                    if above(middle) { lo = middle } else { hi = middle }
+                }
+                let at = start + along * hi;
+                let eps = 0.25;
+                let hx = self.world.height(Vec2::new(at.x + eps, at.z)) - self.world.height(Vec2::new(at.x - eps, at.z));
+                let hz = self.world.height(Vec2::new(at.x, at.z + eps)) - self.world.height(Vec2::new(at.x, at.z - eps));
+                let normal = Vec3::new(-hx / (2.0 * eps), 1.0, -hz / (2.0 * eps)).normalize();
+                return Some(Hit { at, normal, away: near + hi, on: self.on });
+            }
+            was_above = is_above;
+        }
+        None
+    }
+}
+
 /// A scene with everything that places are measured by.
 pub(in crate::engine) struct Measurer {
     view: Viewport3D,
     solids: Vec<Solid>,
     lands: Vec<(Option<usize>, Lies)>,
+    landscape: Option<StreamedGround>,
     /// The files of its models with when they were written, so that it is known when one is another.
     files: Vec<(PathBuf, Option<SystemTime>)>,
     /// What isn't there and so isn't counted.
@@ -145,10 +208,19 @@ impl Measurer {
         } else {
             vec![]
         };
+        let landscape = world
+            .query::<Landscape3D>()
+            .find(|(id, _)| world.hierarchy_enabled(*id))
+            .map(|(id, land)| StreamedGround {
+                id,
+                on: view.scene.index_of(id),
+                half: land.cells() as f32 * 64.0,
+                world: horizon::scene3d::streaming::World::new(land.cells(), land.seed),
+            });
         let mut boxes = HashMap::new();
         let ids = view.solids();
         let solids = ids.into_iter().filter_map(|id| Some(Solid { id, span: view.quick_box(id, &mut boxes)?, carries: view.carries(id), triangles: OnceCell::new() })).collect();
-        Self { view, solids, lands, files, missing }
+        Self { view, solids, lands, landscape, files, missing }
     }
 
     /// Lets the world check report failed cooks even for sections that have no collider.
@@ -221,7 +293,7 @@ impl Measurer {
     }
 
     /// Cuts something that breaks, simulates it and writes its files, see [`carry_out`](breaking::carry_out).
-    pub fn break_up(&mut self, document: &mut Document, index: usize, order: &breaking::Order, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    pub fn break_up(&mut self, document: &mut Document, index: usize, order: &breaking::Order, goes_on: &dyn Fn() -> bool) -> Result<(String, Vec<PathBuf>), String> {
         self.view.read_now(document);
         let library = Rc::clone(&self.view.library);
         breaking::carry_out(&library, &mut self.view.scene, document, index, order, goes_on)
@@ -271,6 +343,12 @@ impl Measurer {
         let world = &self.view.scene.world;
         let lands = self.lands.iter().filter_map(|(on, land)| Some(Level { height: land.at(world, at)?.y, on: *on }));
         let mut levels: Vec<Level> = lands.collect();
+        if let Some(land) = &self.landscape
+            && !without.contains(&land.id)
+            && let Some(height) = land.height(Vec2::new(at.x, at.z))
+        {
+            levels.push(Level { height, on: land.on });
+        }
         for solid in self.solids.iter().filter(|solid| solid.carries && !without.contains(&solid.id)) {
             let (low, high) = solid.span;
             if at.x < low.x || at.x > high.x || at.z < low.z || at.z > high.z {
@@ -294,7 +372,8 @@ impl Measurer {
             let at = land.touch(world, (from, along), most)?;
             Some(Hit { at, normal: Vec3::Y, away: at.distance(from), on: *on })
         });
-        let mut first = lands.min_by(|a, b| a.away.total_cmp(&b.away));
+        let landscape = self.landscape.as_ref().and_then(|land| land.touch(from, along, most));
+        let mut first = lands.chain(landscape).min_by(|a, b| a.away.total_cmp(&b.away));
         let mut solids: Vec<_> = self.solids.iter().filter_map(|solid| Some((enters(from, along, solid.span)?, solid))).collect();
         solids.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (begins, solid) in solids {
@@ -471,7 +550,7 @@ impl Viewport3D {
 
     /// The same by the box of the model, which is a little larger for one that is turned. Models that are there a thousand times
     /// are gone through once.
-    fn quick_box(&self, id: EntityId, known: &mut HashMap<String, Option<Span>>) -> Option<Span> {
+    pub(super) fn quick_box(&self, id: EntityId, known: &mut HashMap<String, Option<Span>>) -> Option<Span> {
         let world = &self.scene.world;
         let Some(super::SolidKind::Model(model)) = self.solid_kind(id) else { return self.box_of(id); };
         let asset = model.asset.as_str();
@@ -676,5 +755,34 @@ entity Block {
         assert_eq!(lifts(&[(2, vec![1]), (1, vec![])]), [-3.0, -4.0], "the upper one stands on the lower one, which has come down first");
         assert_eq!(lifts(&[(2, vec![1])]), [-1.0]);
         assert!(measurer.set_down(&document, &[(1, vec![])], &[0, 1, 2]).unwrap_err().contains("Name what it stands on"));
+    }
+
+    #[test]
+    fn landscape_ground_answers_levels_and_rays_for_scene_measure() {
+        const VALLEY: &str = "scene 3d\nentity Valley {\n    Landscape3D land { size: 1024, seed: 7 },\n}\n";
+        let document = Document::parse("Valley.scene.hor".into(), VALLEY.into()).expect("a scene");
+        let measurer = Measurer::new(Library3D::new(Path::new(".")), &document, &|| true);
+        let expected = horizon::scene3d::streaming::World::new(8, 7).height(Vec2::new(40.0, -25.0));
+
+        let levels = measurer.levels(Vec3::new(40.0, 0.0, -25.0), None);
+        assert_eq!(levels.len(), 1);
+        assert_eq!(levels[0].on, Some(0));
+        assert!((levels[0].height - expected).abs() < 1e-4, "expected {expected}, got {:?}", levels[0]);
+        assert!(measurer.levels(Vec3::new(1000.0, 0.0, 0.0), None).is_empty(), "outside the 1024 m landscape");
+
+        let hit = measurer.ray(Vec3::new(40.0, expected + 30.0, -25.0), Vec3::new(40.0, expected - 10.0, -25.0)).expect("landscape ray hit");
+        assert_eq!(hit.on, Some(0));
+        assert!((hit.at.y - expected).abs() < 0.01, "{hit:?}");
+        assert!(hit.normal.y > 0.0);
+
+        // An agent may give any coordinates. Such a ray ends as well, and one from outside still meets the ground.
+        let began = Instant::now();
+        assert!(measurer.ray(Vec3::new(2000.0, 5.0, 0.0), Vec3::new(1e9, 5.0, 0.0)).is_none());
+        let deep = measurer.ray(Vec3::new(40.0, 1e9, -25.0), Vec3::new(40.0, -1e9, -25.0)).expect("ground below a place far up");
+        assert!((deep.at.y - expected).abs() < 0.1, "{deep:?}");
+        let edge = horizon::scene3d::streaming::World::new(8, 7).height(Vec2::new(500.0, 0.0));
+        let enters = measurer.ray(Vec3::new(1500.0, edge + 3000.0, 0.0), Vec3::new(499.0, edge - 3.0, 0.0)).expect("ground of the landscape");
+        assert!(enters.at.x <= 512.0 && enters.away > 900.0, "{enters:?}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
     }
 }

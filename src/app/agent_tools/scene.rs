@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::desk::Desk;
 use crate::engine::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING};
+use crate::engine::ruining::AppliedRuin;
 use crate::engine::asked::{Ask, Assets, Lent, Scene, Shaping, Step, Wanted, find_assets, import_asset, scenes, shape, show_asset};
 
 /// The most steps of one call that are repeated in its answer.
@@ -300,11 +301,13 @@ impl Desk {
             edited.done.extend(said);
             ruin_files = files;
         }
+        let mut broken_files = vec![];
         if !edited.broken.is_empty() {
             let broken = self.host.measuring.break_things(&game, &path, scene.text().to_owned(), edited.broken, cancel);
-            let (text, said) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
+            let (text, said, files) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
             scene = Scene::read(&game, &path, &text)?;
             edited.done.extend(said);
+            broken_files = files;
         }
         for things in edited.dropped {
             let dropped = self.host.measuring.drop_things(&game, &path, scene.text().to_owned(), things, cancel);
@@ -321,8 +324,25 @@ impl Desk {
         if scene.text() == before {
             return Ok(format!("{said}\nIt was like that already."));
         }
+        let mut baked: Vec<PathBuf> = cut_files.iter().filter_map(|file| file.path().map(Path::to_path_buf)).collect();
+        baked.extend(ruin_files.iter().flat_map(AppliedRuin::paths));
+        let mut created = edited.written;
+        created.extend(baked.iter().cloned());
+        created.extend(broken_files);
+        if !created.is_empty() {
+            let _ = self.host.in_window(move |hex| hex.agent_files_created(created));
+        }
         let code = self.host.code_of(self.chat).ok_or("Hex was closed.")?;
-        let answer = code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel)?;
+        let answer = match code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel) {
+            Ok(answer) => answer,
+            Err(why) => {
+                drop((cut_files, ruin_files));
+                if !baked.is_empty() {
+                    let _ = self.host.in_window(move |hex| hex.agent_files_deleted(baked));
+                }
+                return Err(why);
+            }
+        };
         for file in cut_files {
             file.keep();
         }

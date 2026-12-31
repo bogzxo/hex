@@ -66,6 +66,12 @@ impl AppliedRuin {
         &self.applied.note
     }
 
+    /// The files that are removed again unless the edit is kept.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        let materials = self.materials.iter().map(|material| material.root.join(&material.relative));
+        self.applied.path().map(Path::to_path_buf).into_iter().chain(materials).collect()
+    }
+
     pub(crate) fn keep(mut self) {
         self.applied.keep();
         for material in &mut self.materials {

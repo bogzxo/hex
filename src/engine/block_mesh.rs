@@ -1,9 +1,9 @@
 //! Reads, writes and edits the polygon file of a BlockMesh3D.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use glam::Vec3;
-use horizon::build3d::{EditError, PolygonMesh, Selection};
+use horizon::build3d::{PolygonMesh, Selection};
 use sha2::{Digest, Sha256};
 
 use super::document::{self, Document, Write};
@@ -66,7 +66,7 @@ pub(super) fn read(root: &Path, file: &str) -> Result<PolygonMesh, String> {
 
 /// A shape has a content-addressed name. Older versions still belong to Undo and to other entities.
 pub(super) struct ShapeFile {
-    root: std::path::PathBuf,
+    root: PathBuf,
     relative: String,
     data: Vec<u8>,
 }
@@ -109,6 +109,10 @@ impl ShapeFile {
         &self.relative
     }
 
+    pub fn path(&self) -> PathBuf {
+        self.root.join(&self.relative)
+    }
+
     pub fn write(&self) -> Result<(), String> {
         let relative = Path::new(&self.relative);
         let target = project_file(&self.root, relative)?;
@@ -131,6 +135,12 @@ fn store(root: &Path, scene: &Path, mesh: &PolygonMesh) -> Result<String, String
     let file = ShapeFile::prepare(root, scene, mesh)?;
     file.write()?;
     Ok(file.relative)
+}
+
+pub(super) fn is_block_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".block.json"))
 }
 
 pub(super) fn file(document: &Document, index: usize) -> Option<String> {

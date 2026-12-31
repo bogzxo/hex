@@ -3769,6 +3769,12 @@ impl EngineWorkspaceView {
                 true
             }
             InputEvent::Key { key, down: true, .. } if self.mark_key(*key, event.modifiers.primary(), open) => true,
+            InputEvent::Key { key: Key::Enter | Key::KeypadEnter, down: true, .. }
+                if !open && self.view3d.get_mut().as_ref().is_some_and(|view| !view.drags()) && self.finish_plan_outline() =>
+            {
+                ctx.redraw();
+                true
+            }
             InputEvent::Key { key, down, .. } => {
                 let Some(view) = self.view3d.get_mut() else { return false };
                 // V only means something while a thing is chosen, and letting go of it always counts.

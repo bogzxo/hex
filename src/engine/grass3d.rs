@@ -422,8 +422,25 @@ pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -
         let mut models: Vec<_> = stream.source.plant_groups().iter().flat_map(|group| group.members.iter().map(|member| member.template)).collect();
         models.sort_unstable();
         models.dedup();
-        for models in models.chunks(2) {
-            rows.push(models.iter().filter_map(|&model| Some(kind(Target::Trees(model), stream.names.get(model)?))).collect());
+        let named: Vec<(usize, String, String)> = models
+            .into_iter()
+            .filter_map(|model| {
+                let raw = stream.names.get(model)?;
+                let clean = raw.strip_prefix("landscape:").unwrap_or(raw);
+                Some((model, landscape_tree_name(raw), clean.to_owned()))
+            })
+            .collect();
+        for chunk in named.chunks(2) {
+            rows.push(
+                chunk
+                    .iter()
+                    .map(|(model, label, full)| Tab {
+                        paints: Paints::Streamed(Target::Trees(*model)),
+                        name: label.clone(),
+                        says: full.clone(),
+                    })
+                    .collect(),
+            );
         }
         use GroundPart3D::{Base, Blue, Green, Red};
         rows.push(vec![kind(Target::Layer(Base), "Base"), kind(Target::Layer(Red), "Red Layer")]);
@@ -481,6 +498,10 @@ fn name_of(asset: &str) -> String {
     let name = asset.rsplit(['/', '#']).next().unwrap_or_default();
     let name = name.split_once('.').filter(|_| !asset.contains('#')).map_or(name, |(name, _)| name);
     if name.is_empty() { "No Model".into() } else { name.into() }
+}
+
+fn landscape_tree_name(raw: &str) -> String {
+    name_of(raw.strip_prefix("landscape:").unwrap_or(raw))
 }
 
 /// Brings the ground up to date when something in the scene has changed, and lets the plants on it grow by a frame.
@@ -1365,5 +1386,13 @@ mod tests {
         assert!((canvas.touch(down(12.0)).expect("the other one").y - 7.0).abs() < 1e-3);
         canvas.take(&scene, None, provide);
         assert!(canvas.is.is_none() && canvas.touch(down(12.0)).is_none());
+    }
+
+    #[test]
+    fn landscape_tree_names_strip_prefix_folder_and_extension() {
+        assert_eq!(landscape_tree_name("landscape:models/spruce_a.glb"), "spruce_a");
+        assert_eq!(landscape_tree_name("landscape:birch.gltf"), "birch");
+        assert_eq!(landscape_tree_name("landscape:models/forest.glb#Oak"), "Oak");
+        assert_eq!(landscape_tree_name("models/pine_tall.obj"), "pine_tall");
     }
 }
