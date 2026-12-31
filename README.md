@@ -7,8 +7,8 @@ Hex is a native code editor for Windows, macOS and Linux, written in Rust. It ha
 ## Install
 
 - **Windows (x64):** Download and run [HexRS-Setup.exe](https://github.com/bogzxo/hex/releases/latest/download/HexRS-Setup.exe). The installer isn't signed yet, so Windows may show a warning.
-- **macOS 13 or later (Apple silicon):** Open [HexRS-5.1.1-macos-arm64.dmg](https://github.com/bogzxo/hex/releases/download/v5.1.1/HexRS-5.1.1-macos-arm64.dmg) and drag HexRS into Applications. The app isn't checked by Apple, so macOS blocks the first start: open it once, then choose **Open Anyway** in **System Settings > Privacy & Security**. To update, replace the app with the new one.
-- **Linux (x64):** Unpack [HexRS-5.1.1-linux-x64.tar.gz](https://github.com/bogzxo/hex/releases/download/v5.1.1/HexRS-5.1.1-linux-x64.tar.gz) and run `install.sh`. To update, repeat this with the new archive.
+- **macOS 13 or later (Apple silicon):** Open [HexRS-5.2.0-macos-arm64.dmg](https://github.com/bogzxo/hex/releases/download/v5.2.0/HexRS-5.2.0-macos-arm64.dmg) and run the installer. The installer and the app aren't checked by Apple, so macOS blocks their first start: open them once, then choose **Open Anyway** in **System Settings > Privacy & Security**.
+- **Linux (x64):** Unpack [HexRS-5.2.0-linux-x64.tar.gz](https://github.com/bogzxo/hex/releases/download/v5.2.0/HexRS-5.2.0-linux-x64.tar.gz) and run `HexRS-Setup`.
 
 ## First Steps
 
