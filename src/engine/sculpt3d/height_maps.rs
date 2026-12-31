@@ -563,14 +563,13 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 pub(in crate::engine) fn test_preview_with_custom_coverage() -> Import {
     use glam::IVec2;
-    use horizon::scene::EntityId;
 
     let mut grid = Heights::new(1.0);
     grid.write(Area::new(IVec2::ZERO, IVec2::new(8, 4)), &[10.0; 32]);
     let (bytes, _) = grid.to_elevation_exr(Area::new(IVec2::ZERO, IVec2::new(8, 4))).unwrap();
     let map = ElevationMap::read("hills.exr", &bytes).unwrap();
     let lies = Lies {
-        id: EntityId::default(),
+        id: horizon::scene::World::new().spawn("Land"),
         path: AssetPath::new("terrain/Base"),
         edit_layer: None,
         cell: 1.0,
@@ -829,7 +828,7 @@ mod tests {
             Vec3::new(10.0, 0.0, -5.0),
         );
         let lies = Lies {
-            id: horizon::scene::EntityId::default(),
+            id: horizon::scene::World::new().spawn("Land"),
             path: AssetPath::new("terrain/Base"),
             edit_layer: None,
             cell: 1.0,
