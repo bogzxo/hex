@@ -1127,6 +1127,39 @@ fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
 }
 
 #[test]
+fn the_figure_has_the_same_hair_on_every_page() {
+    use horizon::components3d::Hair3D;
+    use super::super::character::BESIDE;
+
+    let folder = Folder::new("hair-on-every-page");
+    let (_, groom) = BESIDE.iter().find(|(name, _)| *name == "models/figure.groom").unwrap();
+    std::fs::write(folder.0.join("models/giant.groom"), groom).unwrap();
+    let (mut tab, _) = tab(&folder);
+    let hair_on = |tab: &mut RigTab| {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            go_on(tab);
+            let hair = tab.world.entity(tab.figure).unwrap().enabled_components::<Hair3D>().next().cloned();
+            if let Some(hair) = hair {
+                return hair;
+            }
+            assert!(Instant::now() < until, "the figure has no strands on the page {:?}", tab.page);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // The hair was never opened before the first two of them.
+    let shown = hair_on(&mut tab);
+    assert_eq!(shown.groom.as_str(), "models/giant.groom");
+    for page in [Page::Outfit, Page::Hair, Page::Outfit, Page::Rig] {
+        tab.turn_to(&mut event_ctx(), page);
+        go_on(&mut tab);
+        let now = tab.world.entity(tab.figure).unwrap().enabled_components::<Hair3D>().next().cloned();
+        assert_eq!(now.as_ref(), Some(&shown), "{page:?}");
+    }
+    assert!(!tab.is_unsaved());
+}
+
+#[test]
 fn the_first_outfit_frame_presents_the_controls_before_recording_a_new_viewport() {
     let folder = Folder::new("first-outfit-frame");
     let (mut tab, _) = tab(&folder);

@@ -206,6 +206,10 @@ pub(super) trait PageModel {
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }
+    /// Whether somebody wants the modules of the installer, said once.
+    fn take_modules_request(&mut self) -> bool {
+        false
+    }
     fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, super::outfit::WardrobeDialog)> {
         None
     }

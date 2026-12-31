@@ -185,19 +185,20 @@ impl Scene {
             }
         };
         no_fields(fields)?;
+        let index = block_mesh::converted_child(&self.document, index).unwrap_or(index);
         let file = block_mesh::file(&self.document, index).filter(|file| !file.is_empty());
-        let file = match file {
-            Some(file) => file,
+        let (index, file) = match file {
+            Some(file) => (index, file),
             None => {
                 let scene = self.building_world();
                 let id = scene.id_of(index).ok_or("The entity has no shape.")?;
                 let (root, path, drafts) =
                     (&self.root, self.document.path.clone(), &mut self.shapes);
-                block_mesh::convert_with(&mut self.document, index, &scene.world, id, |mesh| {
+                let index = block_mesh::convert_with(&mut self.document, index, &scene.world, id, |mesh| {
                     stage_shape(root, &path, drafts, mesh)
                 })?;
-                block_mesh::file(&self.document, index)
-                    .ok_or("The block could not be converted.")?
+                let file = block_mesh::file(&self.document, index).ok_or("The block could not be converted.")?;
+                (index, file)
             }
         };
         let mut mesh = match self.shapes.get(&file) {

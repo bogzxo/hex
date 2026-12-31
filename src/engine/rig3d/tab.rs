@@ -1326,6 +1326,10 @@ impl FileEditor for RigTab {
         self.paged()?.page.borrow_mut().take_source_request()
     }
 
+    fn take_modules_request(&mut self) -> bool {
+        self.paged().is_some_and(|paged| paged.page.borrow_mut().take_modules_request())
+    }
+
     fn take_file_dialog(&mut self) -> Option<super::super::file_editor::EditorFileDialog> {
         let page = &self.paged()?.page;
         let (request, dialog) = page.borrow_mut().take_wardrobe_dialog()?;
@@ -1428,6 +1432,11 @@ impl FileEditor for RigTab {
                     .map(|(_, _, file)| file.clone()).collect();
                 hair.page.borrow_mut().hair_clothing(clothing);
             }
+        } else if let Some((_, hair)) = self.pages.iter_mut().find(|(page, _)| *page == Page::Hair)
+            // The figure keeps its hair on every page. Without this it would show the hair cards of its model.
+            && hair.show(ctx, &mut self.world, self.figure)
+        {
+            self.settles = SETTLES;
         }
         let room = self.room(self.area);
         match self.pages.iter_mut().find(|(page, _)| *page == self.page) {

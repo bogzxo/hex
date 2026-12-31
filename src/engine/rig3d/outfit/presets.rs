@@ -66,6 +66,7 @@ mod tests {
 pub(super) enum WardrobeWritten {
     Outfit { path: PathBuf, outfit: OutfitFile },
     Garment { path: PathBuf, added: Vec<PathBuf>, file: GarmentFile, text: String, warnings: Vec<String> },
+    Copied(super::installed::Copied),
 }
 
 pub(super) struct ImportDraft {
@@ -308,6 +309,7 @@ impl Outfit {
                 self.chosen = Some(name);
                 added.into_iter().chain([path]).map(|path| Ok(self.root.join(path))).collect()
             }
+            Ok(WardrobeWritten::Copied(copied)) => self.take_copy(copied),
             Err(why) => {
                 self.said = Some((why.clone(), true));
                 vec![Err(why)]

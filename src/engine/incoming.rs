@@ -295,6 +295,30 @@ pub(super) fn create_file(root: &Path, file: &Path, bytes: &[u8]) -> Result<(), 
     }
 }
 
+/// Writes new files into the project, all of them or none.
+pub(super) fn create_files(root: &Path, files: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<PathBuf>, String> {
+    let mut written = Vec::new();
+    for (path, bytes) in files {
+        if let Err(why) = create_file(root, &path, &bytes) {
+            return Err(take_back(root, written, why));
+        }
+        written.push((path, fingerprint(&bytes)));
+    }
+    Ok(written.into_iter().map(|(path, _)| path).collect())
+}
+
+/// Removes what a failed import wrote. Gives the reason, and with it what had to stay.
+fn take_back(root: &Path, written: Vec<(PathBuf, u64)>, mut why: String) -> String {
+    for (path, saved) in written.into_iter().rev() {
+        match remove_project_file(root, &path, |disk| disk.map(fingerprint) == Some(saved)) {
+            Ok(ProjectSave::Written) => {}
+            Ok(ProjectSave::Changed(_)) => why.push_str(&format!(" {} has since changed.", path.display())),
+            Err(cleanup) => why.push_str(&format!(" {cleanup}")),
+        }
+    }
+    why
+}
+
 fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hash = DefaultHasher::new();
     bytes.hash(&mut hash);
@@ -342,16 +366,7 @@ pub(super) fn take_in_with<T>(
             }
             finish(&to, written.iter().map(|(path, _)| path.clone()).collect())
         })();
-        return copied.map_err(|mut why| {
-            for (path, saved) in written.into_iter().rev() {
-                match remove_project_file(root, &path, |disk| disk.map(fingerprint) == Some(saved)) {
-                    Ok(ProjectSave::Written) => {}
-                    Ok(ProjectSave::Changed(_)) => why.push_str(&format!(" {} has since changed.", path.display())),
-                    Err(cleanup) => why.push_str(&format!(" {cleanup}")),
-                }
-            }
-            why
-        });
+        return copied.map_err(|why| take_back(root, written, why));
     }
     unreachable!("there is always another number")
 }
