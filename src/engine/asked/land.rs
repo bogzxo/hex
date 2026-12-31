@@ -167,6 +167,12 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     if asked.layer.is_some() && !matches!(asked.what, What::Raise | What::Lower | What::Flatten | What::Slope | What::Smooth | What::Terrace | What::Erode | What::Stamp | What::HeightMap) {
         return Err("The layer field applies to sculpting and height maps.".into());
     }
+    if asked.talus.is_some() && asked.what != What::Erode {
+        return Err("The talus field applies only to erode.".into());
+    }
+    if (asked.map_mode.is_some() || asked.height_range.is_some() || asked.map_size.is_some() || asked.map_position.is_some()) && asked.what != What::HeightMap {
+        return Err("The map_mode, height_range, map_size, and map_position fields apply only to height_map.".into());
+    }
     if asked.what == What::AddModels {
         return nature_set::add(folder);
     }
@@ -201,7 +207,7 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     // A height map is of the whole terrain.
     let is_whole = matches!(asked.what, What::HeightMap | What::Export);
     if asked.points.is_empty() && !is_whole || asked.points.len() > MOST_POINTS {
-        return Err(format!("Where? Give 1 to {MOST_POINTS} points, one centre or a line."));
+        return Err(format!("Where? Give 1 to {MOST_POINTS} points, one center or a line."));
     }
     if let Some(wrong) = [asked.radius, asked.amount].into_iter().flatten().find(|number| !number.is_finite() || *number <= 0.0) {
         return Err(format!("{wrong} is too little. radius and amount are more than 0."));
@@ -1096,5 +1102,23 @@ entity Span { Path3D path {} }
             lent.document.unsaved_lands().next().unwrap().0
         ).unwrap().heights.height_at(Vec2::ZERO);
         assert!((peak_undone - peak_before).abs() < 1e-4, "undo restores peak: {peak_undone} vs {peak_before}");
+    }
+
+    #[test]
+    fn terrain_refuses_erosion_and_height_map_fields_on_unrelated_actions() {
+        let (folder, mut lent) = yard();
+        let original = lent.text().to_owned();
+        let cases = [
+            (json!({"do": "smooth", "points": [[0, 0]], "talus": 30}), "talus"),
+            (json!({"do": "raise", "points": [[0, 0]], "map_mode": "add"}), "map_mode"),
+            (json!({"do": "raise", "points": [[0, 0]], "height_range": [0, 10]}), "height_range"),
+            (json!({"do": "raise", "points": [[0, 0]], "map_size": [10, 10]}), "map_size"),
+            (json!({"do": "raise", "points": [[0, 0]], "map_position": [2, 2]}), "map_position"),
+        ];
+        for (request, field) in cases {
+            let why = doing(folder.path(), &mut lent, request).expect_err("mismatched field must be refused");
+            assert!(why.contains(field), "error for {field} should name it: {why}");
+            assert_eq!(lent.text(), original);
+        }
     }
 }

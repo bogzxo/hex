@@ -546,65 +546,95 @@ fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_
     }
 }
 
-fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &height_maps::Import, hits: &mut Vec<Region>) {
+fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &mut height_maps::Import, hits: &mut Vec<Region>) {
     use height_maps::{Field, Press};
     use horizon::terrain::HeightImport;
     const RATIO_WARNING: &str = "The map will stretch to fit this coverage because the aspect ratios differ.";
     let available = (below.width - 2.0 * plates::AWAY).max(0.0);
     let width = available.min(340.0);
     if width < 40.0 || below.height < 40.0 {
+        job.set_scroll_bounds(None, 0.0);
         return;
     }
     let x = below.x + plates::AWAY;
     let (left, inner) = (x + 10.0, (width - 20.0).max(0.0));
-    let split = ((inner - 4.0) * 0.5).max(0.0);
-    let right = left + split + 4.0;
-    let preview = job.preview();
-    let custom = preview.is_some_and(|preview| !preview.whole);
-    let warns = preview.is_some_and(height_maps::Preview::ratio_warning);
-    let warn_height = if warns {
-        parts::wrap(ctx.font, RATIO_WARNING, text::SMALL, inner).len() as f32 * 16.0
-    } else {
-        0.0
-    };
-    let controls = 190.0 + if custom { 58.0 } else { 0.0 } + if warns { warn_height + 6.0 } else { 0.0 };
-    let picture_h = (below.height - controls - 8.0).clamp(0.0, 122.0);
-    let high = if preview.is_some() { (controls + picture_h).min(below.height) } else { 106.0_f32.min(below.height) };
-    let panel = Rect::new(x, below.y, width, high);
-    paint_panel(ctx, panel, hits);
-    tool_rows::title(ctx, Rect::new(left, panel.y + 8.0, inner, height::BADGE), "Import Height Map as Layer");
-    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &'static str| {
-        paint_choice(ctx, rect, name, active);
-        hits.push(Region::new(rect, Hit::View3D(Chip::HeightImport(action)), hint));
-    };
-    let apply_w = 74.0_f32.min(split);
-    let cancel_w = 70.0_f32.min(split);
-    let apply_rect = Rect::new(panel.right() - 10.0 - apply_w, panel.bottom() - 34.0, apply_w, 24.0);
-    let cancel = Rect::new(apply_rect.x - 4.0 - cancel_w, apply_rect.y, cancel_w, 24.0);
-    button(ctx, hits, cancel, "Cancel", Press::Cancel, false, "Close without adding a layer");
-    let Some(preview) = preview else {
+    let header_h = 53.0;
+    let footer_h = 40.0;
+    let Some(preview) = job.preview() else {
+        let high = 106.0_f32.min(below.height);
+        let panel = Rect::new(x, below.y, width, high);
+        job.set_scroll_bounds(Some(panel), 0.0);
+        paint_panel(ctx, panel, hits);
+        tool_rows::title(ctx, Rect::new(left, panel.y + 8.0, inner, height::BADGE), "Import Height Map as Layer");
+        let split = ((inner - 4.0) * 0.5).max(0.0);
+        let cancel_w = 70.0_f32.min(split);
+        let cancel = Rect::new(panel.right() - 10.0 - cancel_w, panel.bottom() - 34.0, cancel_w, 24.0);
+        paint_choice(ctx, cancel, "Cancel", false);
+        hits.push(Region::new(cancel, Hit::View3D(Chip::HeightImport(Press::Cancel)), "Close without adding a layer"));
         tool_rows::quiet_line(ctx, Rect::new(left, panel.y + 38.0, inner, height::BADGE), &job.status());
         return;
     };
+    let custom = !preview.whole;
+    let warns = preview.ratio_warning();
+    let base_warn_h = if warns { tool_rows::warning_height(ctx.font, inner, RATIO_WARNING) } else { 0.0 };
+    let base_rows = 87.0 + if custom { 58.0 } else { 0.0 } + if warns { base_warn_h + 6.0 } else { 0.0 };
+    let picture_h = (below.height - header_h - footer_h - base_rows - 14.0).clamp(0.0, 122.0);
+    let picture_part = if picture_h >= 12.0 { picture_h + 7.0 } else { 0.0 };
+    let preliminary_body = picture_part + base_rows;
+    let max_body_h = (below.height - header_h - footer_h).max(0.0);
+    let scrolls = preliminary_body > max_body_h;
+    let content_w = if scrolls { (inner - space::INNER).max(0.0) } else { inner };
+    let warn_height = if warns { tool_rows::warning_height(ctx.font, content_w, RATIO_WARNING) } else { 0.0 };
+    let total_body = picture_part + 87.0 + if custom { 58.0 } else { 0.0 } + if warns { warn_height + 6.0 } else { 0.0 };
+    let body_h = total_body.min(max_body_h);
+    let panel = Rect::new(x, below.y, width, (header_h + body_h + footer_h).min(below.height));
+    job.set_scroll_bounds(Some(panel), total_body - body_h);
+    let scroll = job.scroll;
+    let Some(preview) = job.preview() else { return };
+
+    paint_panel(ctx, panel, hits);
+    tool_rows::title(ctx, Rect::new(left, panel.y + 8.0, inner, height::BADGE), "Import Height Map as Layer");
     let [wide, deep] = preview.pixels();
     tool_rows::quiet_line(ctx, Rect::new(left, panel.y + 31.0, inner, height::BADGE), &format!("{} · {wide} × {deep} pixels", job.name));
-    let picture = Rect::new(left, panel.y + 53.0, inner, picture_h);
-    if picture_h >= 12.0 && let Some(image) = &preview.picture {
-        tool_rows::preview(ctx, picture, image);
-    }
+
+    let split = ((content_w - 4.0) * 0.5).max(0.0);
+    let right = left + split + 4.0;
+    let footer_split = ((inner - 4.0) * 0.5).max(0.0);
+    let apply_w = 74.0_f32.min(footer_split);
+    let cancel_w = 70.0_f32.min(footer_split);
+    let apply_rect = Rect::new(panel.right() - 10.0 - apply_w, panel.bottom() - 34.0, apply_w, 24.0);
+    let cancel_rect = Rect::new(apply_rect.x - 4.0 - cancel_w, apply_rect.y, cancel_w, 24.0);
+    let body = Rect::new(left, panel.y + header_h, inner, (apply_rect.y - 6.0 - (panel.y + header_h)).max(0.0));
+
+    let clipped_button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &'static str| {
+        let Some(visible) = rect.intersect(body) else { return };
+        if visible.height <= 0.0 || visible.width <= 0.0 {
+            return;
+        }
+        tool_rows::clip_row(ctx, visible, |ctx| paint_choice(ctx, rect, name, active));
+        hits.push(Region::new(visible, Hit::View3D(Chip::HeightImport(action)), hint));
+    };
     let field = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, field: Field| {
         let name = format!("{}  {:.2} m", field.label(), preview.value(field));
-        button(ctx, hits, Rect::new(x, y, split, 24.0), &name, Press::Edit(field), false, "Edit meters");
+        clipped_button(ctx, hits, Rect::new(x, y, split, 24.0), &name, Press::Edit(field), false, "Edit meters");
     };
-    let mut y = picture.bottom() + 7.0;
+
+    let mut y = body.y - scroll;
+    if picture_h >= 12.0 {
+        let picture = Rect::new(left, y, content_w, picture_h);
+        if let Some(visible) = picture.intersect(body) && visible.height > 0.0 && let Some(image) = &preview.picture {
+            tool_rows::clip_row(ctx, visible, |ctx| tool_rows::preview(ctx, picture, image));
+        }
+        y += picture_h + 7.0;
+    }
     field(ctx, hits, left, y, Field::Low);
     field(ctx, hits, right, y, Field::High);
     y += 29.0;
-    button(ctx, hits, Rect::new(left, y, split, 24.0), "Add to Terrain", Press::Add, preview.blend == HeightImport::Add, "Add the map heights to the terrain");
-    button(ctx, hits, Rect::new(right, y, split, 24.0), "Replace Terrain", Press::Replace, preview.blend == HeightImport::Replace, "Make the terrain match the map within the selected coverage");
+    clipped_button(ctx, hits, Rect::new(left, y, split, 24.0), "Add to Terrain", Press::Add, preview.blend == HeightImport::Add, "Add the map heights to the terrain");
+    clipped_button(ctx, hits, Rect::new(right, y, split, 24.0), "Replace Terrain", Press::Replace, preview.blend == HeightImport::Replace, "Make the terrain match the map within the selected coverage");
     y += 29.0;
-    button(ctx, hits, Rect::new(left, y, split, 24.0), "Whole Terrain", Press::Whole, preview.whole, "Fit the map over the whole terrain");
-    button(ctx, hits, Rect::new(right, y, split, 24.0), "Size and Position", Press::Sized, !preview.whole, "Set the map's coverage along the terrain axes");
+    clipped_button(ctx, hits, Rect::new(left, y, split, 24.0), "Whole Terrain", Press::Whole, preview.whole, "Fit the map over the whole terrain");
+    clipped_button(ctx, hits, Rect::new(right, y, split, 24.0), "Size and Position", Press::Sized, !preview.whole, "Set the map's coverage along the terrain axes");
     y += 29.0;
     if custom {
         field(ctx, hits, left, y, Field::Width);
@@ -614,9 +644,18 @@ fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &height_maps::Impo
         y += 58.0;
     }
     if warns {
-        tool_rows::warning_lines(ctx, Rect::new(left, y, inner, warn_height), RATIO_WARNING);
+        let warn_rect = Rect::new(left, y, content_w, warn_height);
+        if let Some(visible) = warn_rect.intersect(body) && visible.height > 0.0 {
+            tool_rows::clip_row(ctx, visible, |ctx| {
+                tool_rows::warning_lines(ctx, warn_rect, RATIO_WARNING);
+            });
+        }
     }
-    button(ctx, hits, apply_rect, "Add Layer", Press::Apply, true, "Import as a new terrain edit layer");
+    tool_rows::scroll_thumb(ctx, body, total_body, scroll);
+    paint_choice(ctx, cancel_rect, "Cancel", false);
+    hits.push(Region::new(cancel_rect, Hit::View3D(Chip::HeightImport(Press::Cancel)), "Close without adding a layer"));
+    paint_choice(ctx, apply_rect, "Add Layer", true);
+    hits.push(Region::new(apply_rect, Hit::View3D(Chip::HeightImport(Press::Apply)), "Import as a new terrain edit layer"));
 }
 
 /// What there is to press below the tools for the land, row after row.
@@ -2049,7 +2088,7 @@ impl EngineWorkspaceView {
         }
         let first = hits.len();
         let below = view.under_the_plates(area);
-        if let Some(import) = &view.brush.height_import {
+        if let Some(import) = &mut view.brush.height_import {
             paint_height_import(ctx, below, import, hits);
         } else if let Some(lines) = view.tool_lines() {
             let root = self.project.as_deref().unwrap_or(Path::new("."));
@@ -3645,7 +3684,9 @@ impl EngineWorkspaceView {
                 if !open && self.cut_list_at(event.mouse) && self.scroll_cut_list(rows) {
                     ctx.focus();
                 } else if let Some(view) = self.view3d.get_mut() {
-                    view.tool_stands.scroll_at(event.mouse, delta);
+                    if !view.brush.height_import.as_mut().is_some_and(|import| import.scroll_at(event.mouse, delta)) {
+                        view.tool_stands.scroll_at(event.mouse, delta);
+                    }
                 }
                 ctx.consume();
                 ctx.redraw();
@@ -6133,44 +6174,63 @@ entity Wall {
 
     #[test]
     fn paint_height_import_keeps_all_controls_inside_a_narrow_viewport() {
-        let import = height_maps::test_preview_with_custom_coverage();
-        let narrow = Rect::new(16.0, 24.0, 220.0, 420.0);
-        let mut canvas = horizon_graphics::Canvas::new();
-        let font = horizon_graphics::Font::ui();
-        let theme = horizon_ui::Theme::dark();
-        let mut ctx = Paint {
-            canvas: &mut canvas,
-            font: &font,
-            theme: &theme,
-            bounds: narrow,
-            viewport: narrow,
-            scale: 1.0,
-            focused: false,
-            hovered: false,
-            pressed: false,
-            enabled: true,
+        let mut import = height_maps::test_preview_with_custom_coverage();
+        let paint_in = |bounds: Rect, import: &mut height_maps::Import| {
+            let mut canvas = horizon_graphics::Canvas::new();
+            let font = horizon_graphics::Font::ui();
+            let theme = horizon_ui::Theme::dark();
+            let mut ctx = Paint {
+                canvas: &mut canvas,
+                font: &font,
+                theme: &theme,
+                bounds,
+                viewport: bounds,
+                scale: 1.0,
+                focused: false,
+                hovered: false,
+                pressed: false,
+                enabled: true,
+            };
+            let mut hits = Vec::new();
+            paint_height_import(&mut ctx, bounds, import, &mut hits);
+            hits.into_iter().filter(|region| matches!(region.hit, Hit::View3D(Chip::HeightImport(_)))).collect::<Vec<_>>()
         };
-        let mut hits = Vec::new();
-        paint_height_import(&mut ctx, narrow, &import, &mut hits);
-        let controls: Vec<_> = hits.iter().filter(|region| matches!(region.hit, Hit::View3D(Chip::HeightImport(_)))).collect();
-        assert_eq!(controls.len(), 12, "expected Cancel, Add Layer, 6 fields, 2 modes, 2 coverage toggles");
-        for region in &controls {
-            assert!(
-                region.area.x >= narrow.x
-                    && region.area.right() <= narrow.right()
-                    && region.area.y >= narrow.y
-                    && region.area.bottom() <= narrow.bottom(),
-                "control {:?} ({:?}) outside narrow viewport {narrow:?}",
-                region.hit,
-                region.area
-            );
-        }
-        for (i, a) in controls.iter().enumerate() {
-            for b in &controls[i + 1..] {
-                let overlap_x = a.area.x < b.area.right() && b.area.x < a.area.right();
-                let overlap_y = a.area.y < b.area.bottom() && b.area.y < a.area.bottom();
-                assert!(!(overlap_x && overlap_y), "controls {:?} and {:?} overlap", a.hit, b.hit);
+        let check_layout = |bounds: Rect, controls: &[Region]| {
+            for region in controls {
+                assert!(
+                    region.area.x >= bounds.x
+                        && region.area.right() <= bounds.right()
+                        && region.area.y >= bounds.y
+                        && region.area.bottom() <= bounds.bottom(),
+                    "control {:?} ({:?}) outside viewport {bounds:?}",
+                    region.hit,
+                    region.area
+                );
             }
-        }
+            for (i, a) in controls.iter().enumerate() {
+                for b in &controls[i + 1..] {
+                    let overlap_x = a.area.x < b.area.right() && b.area.x < a.area.right();
+                    let overlap_y = a.area.y < b.area.bottom() && b.area.y < a.area.bottom();
+                    assert!(!(overlap_x && overlap_y), "controls {:?} ({:?}) and {:?} ({:?}) overlap in {bounds:?}", a.hit, a.area, b.hit, b.area);
+                }
+            }
+        };
+
+        let narrow = Rect::new(16.0, 24.0, 220.0, 420.0);
+        let controls = paint_in(narrow, &mut import);
+        assert_eq!(controls.len(), 12, "expected Cancel, Add Layer, 6 fields, 2 modes, 2 coverage toggles");
+        check_layout(narrow, &controls);
+
+        // In a low 220x240 viewport the body scrolls and rows never collide with Cancel or Add Layer.
+        let low = Rect::new(16.0, 24.0, 220.0, 240.0);
+        let top_controls = paint_in(low, &mut import);
+        assert!(top_controls.iter().any(|r| r.hit == Hit::View3D(Chip::HeightImport(height_maps::Press::Cancel))));
+        assert!(top_controls.iter().any(|r| r.hit == Hit::View3D(Chip::HeightImport(height_maps::Press::Apply))));
+        check_layout(low, &top_controls);
+
+        assert!(import.scroll_at(low.center(), -200.0), "low viewport should allow scrolling the import rows");
+        let scrolled_controls = paint_in(low, &mut import);
+        assert!(scrolled_controls.iter().any(|r| r.hit == Hit::View3D(Chip::HeightImport(height_maps::Press::Edit(height_maps::Field::Z)))));
+        check_layout(low, &scrolled_controls);
     }
 }

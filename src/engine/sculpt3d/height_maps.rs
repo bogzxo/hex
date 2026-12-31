@@ -117,6 +117,9 @@ pub(in crate::engine) struct Import {
     progress: Arc<AtomicU32>,
     shown: u32,
     cancel: Arc<AtomicBool>,
+    pub(in crate::engine) scroll: f32,
+    most_scroll: f32,
+    panel: Option<horizon_core::Rect>,
     step: Step,
 }
 
@@ -127,6 +130,20 @@ impl Drop for Import {
 }
 
 impl Import {
+    pub(in crate::engine) fn set_scroll_bounds(&mut self, panel: Option<horizon_core::Rect>, most_scroll: f32) {
+        self.panel = panel;
+        self.most_scroll = most_scroll.max(0.0);
+        self.scroll = self.scroll.clamp(0.0, self.most_scroll);
+    }
+
+    pub(in crate::engine) fn scroll_at(&mut self, point: Vec2, amount: f32) -> bool {
+        if self.most_scroll <= 0.0 || self.panel.is_none_or(|panel| !panel.contains(point)) {
+            return false;
+        }
+        self.scroll = (self.scroll - amount).clamp(0.0, self.most_scroll);
+        true
+    }
+
     pub fn preview(&self) -> Option<&Preview> {
         match &self.step {
             Step::Preview(preview) => Some(preview),
@@ -187,8 +204,8 @@ impl Lies {
         let cell = self.metres_per_corner().as_dvec2();
         let half = size.as_dvec2() * 0.5;
         let middle = middle.as_dvec2();
-        let low = ((middle - half) / cell).ceil();
-        let high = ((middle + half) / cell).floor() + 1.0;
+        let low = ((middle - half) / cell - 0.001).ceil();
+        let high = ((middle + half) / cell + 0.001).floor() + 1.0;
         if !low.is_finite()
             || !high.is_finite()
             || (high - low).max_element() > i32::MAX as f64
@@ -285,6 +302,9 @@ impl EngineWorkspaceView {
             progress: Arc::new(AtomicU32::new(0)),
             shown: 0,
             cancel,
+            scroll: 0.0,
+            most_scroll: 0.0,
+            panel: None,
             step: Step::Reading(answer),
         });
         Ok(())
@@ -587,6 +607,9 @@ pub(in crate::engine) fn test_preview_with_custom_coverage() -> Import {
         progress: Arc::new(AtomicU32::new(0)),
         shown: 0,
         cancel: Arc::new(AtomicBool::new(false)),
+        scroll: 0.0,
+        most_scroll: 0.0,
+        panel: None,
         step: Step::Preview(Preview {
             picture: Image::from_rgba(128, 64, image_of(&map), Filter::Linear).ok(),
             levels: [0.0, 20.0],
@@ -823,29 +846,32 @@ mod tests {
 
     #[test]
     fn map_coverage_handles_scaled_and_rotated_terrain_and_outside_maps() {
-        // Terrain scaled (2, 1, 3) and rotated 35 deg around Y, cell = 1 m -> corners are 2 m apart on X, 3 m apart on Z.
-        let place = Affine3::from_scale_rotation_translation(
-            Vec3::new(2.0, 1.0, 3.0),
-            Quat::from_rotation_y(35.0_f32.to_radians()),
-            Vec3::new(10.0, 0.0, -5.0),
-        );
-        let lies = Lies {
-            id: horizon::scene::World::new().spawn("Land"),
-            path: AssetPath::new("terrain/Base"),
-            edit_layer: None,
-            cell: 1.0,
-            area: Area::new(IVec2::splat(-10), IVec2::splat(11)),
-            place,
-        };
+        // Terrain scaled (2, 1, 3), cell = 1 m -> corners are 2 m apart on X, 3 m apart on Z.
         // Width 8 m (half 4 m) around x=2 m -> [-2, 6] m / 2 m/corner -> [-1, 3] inclusive -> Area(-1..4).
         // Depth 12 m (half 6 m) around z=3 m -> [-3, 9] m / 3 m/corner -> [-1, 3] inclusive -> Area(-1..4).
-        let covered = lies.map_coverage(Vec2::new(8.0, 12.0), Vec2::new(2.0, 3.0));
-        assert_eq!(covered, Area::new(IVec2::new(-1, -1), IVec2::new(4, 4)));
-        assert!(!covered.overlap(&lies.area).is_empty());
-
-        // Map far outside the terrain has empty overlap.
-        let outside = lies.map_coverage(Vec2::new(4.0, 4.0), Vec2::new(200.0, 200.0));
-        assert!(outside.overlap(&lies.area).is_empty());
+        let id = horizon::scene::World::new().spawn("Land");
+        for degrees in 0..360 {
+            let place = Affine3::from_scale_rotation_translation(
+                Vec3::new(2.0, 1.0, 3.0),
+                Quat::from_rotation_y((degrees as f32).to_radians()),
+                Vec3::new(10.0, 0.0, -5.0),
+            );
+            let lies = Lies {
+                id,
+                path: AssetPath::new("terrain/Base"),
+                edit_layer: None,
+                cell: 1.0,
+                area: Area::new(IVec2::splat(-10), IVec2::splat(11)),
+                place,
+            };
+            let covered = lies.map_coverage(Vec2::new(8.0, 12.0), Vec2::new(2.0, 3.0));
+            assert_eq!(covered, Area::new(IVec2::new(-1, -1), IVec2::new(4, 4)), "at {degrees} deg");
+            assert!(!covered.overlap(&lies.area).is_empty());
+            if degrees == 35 {
+                let outside = lies.map_coverage(Vec2::new(4.0, 4.0), Vec2::new(200.0, 200.0));
+                assert!(outside.overlap(&lies.area).is_empty());
+            }
+        }
     }
 
     #[test]
@@ -872,6 +898,9 @@ mod tests {
                 progress: progress.clone(),
                 shown: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
+                scroll: 0.0,
+                most_scroll: 0.0,
+                panel: None,
                 step: Step::Applying { path: AssetPath::new("terrain/Layer1"), answer },
             });
         }
