@@ -757,7 +757,8 @@ mod tests {
             let view = ui.get_mut::<EngineWorkspaceView>(widget).unwrap();
             view.document.as_mut().unwrap().undo();
             assert_eq!(view.document.as_ref().unwrap().source, original);
-            assert!(view.document.as_ref().unwrap().lands.get(replace_asset.as_str()).is_none());
+            // Its heights stay for Redo, but a save no longer writes them.
+            assert!(view.document.as_ref().unwrap().unsaved_lands().all(|(path, _)| path != replace_asset.as_str()));
             let doc = view.document.as_ref().unwrap();
             let viewport = view.view3d.get_mut().as_mut().unwrap();
             viewport.read_now(doc);

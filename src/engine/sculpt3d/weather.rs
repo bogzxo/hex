@@ -211,6 +211,7 @@ mod tests {
             let viewport = view.view3d.get_mut().as_mut().unwrap();
             viewport.read_now(document);
             document.lands.show(&mut viewport.scene.world);
+            horizon::components3d::TerrainHeights3D::refresh(&mut viewport.scene.world);
             let id = viewport.scene.id_of(0).unwrap();
             let terrain = viewport.scene.world.get::<Terrain3D>(id).unwrap();
             let place = viewport.scene.world.world_matrix(id).unwrap();
