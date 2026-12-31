@@ -71,8 +71,18 @@ impl EngineWorkspaceView {
         let snapshot = (root.clone(), path.clone(), document.source.clone());
         let cancel = Cancel::default();
         let worker_cancel = cancel.clone();
+        #[cfg(test)]
+        let hold = self.saves.hold_shape_change.take();
         let mut task = ProjectTask::default();
         match task.start_with(snapshot, move |(root, path, source)| {
+            #[cfg(test)]
+            if let Some(gate) = hold {
+                let (lock, ready) = &*gate;
+                let mut held = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                while *held {
+                    held = ready.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
             let mut draft = Document::parse(path, source)?;
             let files = work(&root, &mut draft, &worker_cancel)?;
             Ok((draft.source, files))
@@ -147,6 +157,20 @@ impl EngineWorkspaceView {
             note = files.note;
             Ok(())
         });
+        let floor = if result.is_ok()
+            && shown
+            && let SceneChange::Shape(Some(target)) = &save.change
+            && let Some((name, parent)) = target.split_last()
+            && let (Some(document), Some(selected)) = (&self.document, self.selected())
+            && super::pipeline::path(document, selected).as_slice() == parent
+        {
+            document.children_of(selected).find(|&child| document.entities[child].name == *name)
+        } else {
+            None
+        };
+        if let Some(index) = floor {
+            self.choose(vec![index]);
+        }
         if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == save.path) {
             save.change.finished(view, &result);
         }
@@ -187,5 +211,40 @@ impl EngineWorkspaceView {
                 save.change.discarded(view);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn hold_next_scene_change(&mut self) -> HoldSceneChange {
+        let gate = std::sync::Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+        self.saves.hold_shape_change = Some(gate.clone());
+        HoldSceneChange { gate }
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait_scene_change_ready(&self) {
+        if let Some(save) = &self.saves.shape_save {
+            save.task.wait_ready();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) struct HoldSceneChange {
+    gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+#[cfg(test)]
+impl HoldSceneChange {
+    pub(super) fn release(self) {
+        drop(self);
+    }
+}
+
+#[cfg(test)]
+impl Drop for HoldSceneChange {
+    fn drop(&mut self) {
+        let (lock, ready) = &*self.gate;
+        *lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        ready.notify_all();
     }
 }

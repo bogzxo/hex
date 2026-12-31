@@ -165,10 +165,18 @@ pub(super) fn same_project_text(one: Option<&[u8]>, other: Option<&[u8]>) -> boo
 /// A background operation owned by an editor. Closing waits for any started write to finish.
 pub(super) struct ProjectTask<T> {
     pending: Option<(JoinHandle<()>, Receiver<T>)>,
+    #[cfg(test)]
+    done: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
 }
 
 impl<T> Default for ProjectTask<T> {
-    fn default() -> Self { Self { pending: None } }
+    fn default() -> Self {
+        Self {
+            pending: None,
+            #[cfg(test)]
+            done: None,
+        }
+    }
 }
 
 impl<T> Drop for ProjectTask<T> {
@@ -191,20 +199,45 @@ impl<T: Send + 'static> ProjectTask<T> {
             return Err((state, "A save is already in progress.".into()));
         }
         let (send, receive) = channel();
+        #[cfg(test)]
+        let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        #[cfg(test)]
+        let done_for_thread = done.clone();
         let state = Arc::new(Mutex::new(Some(state)));
         let for_thread = state.clone();
         let thread = std::thread::Builder::new().name("hex-project-save".into()).spawn(move || {
             let state = for_thread.lock().unwrap().take().expect("state for the save");
             let _ = send.send(work(state));
+            #[cfg(test)]
+            {
+                let (lock, ready) = &*done_for_thread;
+                *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                ready.notify_all();
+            }
         });
         match thread {
             Ok(thread) => {
                 self.pending = Some((thread, receive));
+                #[cfg(test)]
+                {
+                    self.done = Some(done);
+                }
                 Ok(())
             }
             Err(why) => {
                 let state = state.lock().unwrap().take().expect("state of the unstarted save");
                 Err((state, format!("Can't start a project save: {why}")))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn wait_ready(&self) {
+        if let Some(done) = &self.done {
+            let (lock, ready) = &**done;
+            let mut finished = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*finished {
+                finished = ready.wait(finished).unwrap_or_else(PoisonError::into_inner);
             }
         }
     }
@@ -513,6 +546,10 @@ pub(super) trait FileEditor {
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }
+    /// Whether somebody wants the modules of the installer, said once.
+    fn take_modules_request(&mut self) -> bool {
+        false
+    }
     fn take_file_dialog(&mut self) -> Option<EditorFileDialog> {
         None
     }
@@ -763,6 +800,10 @@ impl FileEditors {
 }
 
 impl EngineWorkspaceView {
+    pub(crate) fn take_modules_request(&mut self) -> bool {
+        self.editors.front.get_mut().as_mut().is_some_and(|front| front.take_modules_request())
+    }
+
     pub(crate) fn take_editor_file_dialog(&mut self) -> Option<EditorFileDialog> {
         self.editors.front.get_mut().as_mut()?.take_file_dialog()
     }

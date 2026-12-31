@@ -111,6 +111,8 @@ pub(super) struct Saves {
     waits_for_preview: bool,
     pub(super) shape_save: Option<ShapeSave>,
     pub(super) shape_failure: Option<(PathBuf, String)>,
+    #[cfg(test)]
+    pub(super) hold_shape_change: Option<std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>>,
     /// The pictures of grounds and the heights of terrains, which have threads of their own.
     masks: Files<Mask>,
     lands: Files<Land>,

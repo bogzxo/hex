@@ -1,3 +1,5 @@
 # Tests that packaging/tests.sh leaves out, one in each line: Linux or Darwin, project, the name or how names begin, and the reason.
-Linux horizon components3d::paths::tests::dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads measures an edit against 8 ms, which a shared machine doesn't hold
-Darwin horizon components3d::paths::tests::dragging_a_road_updates_the_junctions_in_a_kilometre_of_roads measures an edit against 8 ms, which a shared machine doesn't hold
+Linux horizon components3d::paths::tests::dragging_a_road_takes_under_8_ms_in_a_kilometre_of_roads measures an edit against 8 ms, which a shared machine doesn't hold
+Darwin horizon components3d::paths::tests::dragging_a_road_takes_under_8_ms_in_a_kilometre_of_roads measures an edit against 8 ms, which a shared machine doesn't hold
+Linux hex engine::rig3d::hair::tests::combing_the_hair_of_the_figure_takes_under_16_ms_a_move measures a move against 16 ms, which a shared machine doesn't hold
+Darwin hex engine::rig3d::hair::tests::combing_the_hair_of_the_figure_takes_under_16_ms_a_move measures a move against 16 ms, which a shared machine doesn't hold

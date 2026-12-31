@@ -228,6 +228,13 @@ impl Bench {
         self.read_again(now);
     }
 
+    /// Takes files that were just written into the project.
+    pub fn take_files(&mut self, files: Texts, now: &mut Texts) {
+        let mut saved = self.saved.clone();
+        saved.extend(files);
+        self.learn(saved, now);
+    }
+
     /// The texts are others now, by a step back for example.
     pub fn read_again(&mut self, now: &Texts) {
         (self.read, self.wrong) = read(now);

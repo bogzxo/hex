@@ -2,6 +2,7 @@
 //! What is worn here is only tried on. The files are written with Save.
 
 mod details;
+mod installed;
 mod presets;
 mod shelf;
 
@@ -123,6 +124,7 @@ pub(super) struct Outfit {
     wardrobe_dialog: Option<WardrobeDialog>,
     wardrobe_task: ProjectTask<Result<presets::WardrobeWritten, String>>,
     import: Option<presets::ImportDraft>,
+    installed: installed::Installed,
     /// The entity of the scene, and what it wears there. The last one stays known while another one is selected.
     wearer: Option<(Wearer, Vec<Garment3D>)>,
     is_selected: bool,
@@ -177,7 +179,7 @@ impl Outfit {
     pub fn new(root: PathBuf, cooks: Arc<Mutex<CookService>>, body: AssetPath) -> Self {
         let shots = Rc::new(Shots::new(root.clone(), kept()));
         let bench = Bench::new(root.clone(), shots.clone());
-        Self { root, body: Some((cooks, body)), shots: Some(shots), bench, ..Self::default() }
+        Self { root, body: Some((cooks, body)), shots: Some(shots), bench, installed: installed::Installed::of_this_program(), ..Self::default() }
     }
 
     fn worn_files(&self) -> impl Iterator<Item = WornFile<'_>> {
@@ -438,21 +440,24 @@ impl Outfit {
         self.changed();
     }
 
-    /// Puts a garment on in place of those that can't be worn with it, or takes it off.
+    /// Puts a garment on in place of those that can't be worn with it, or takes it off. Garments that a module brought as a set go together.
     fn toggle(&mut self, garment: &AssetPath) {
-        let Some(file) = self.now.files.get(garment).cloned() else { return };
-        self.step(None);
-        let was_worn = self.is_worn(garment);
-        let files = &self.now.files;
-        let stays = |own: &Garment3D| {
-            let other = files.get(&own.garment);
-            own.garment != *garment && (was_worn || !other.is_some_and(|other| file.replaces(other)))
-        };
-        self.now.worn.retain(stays);
-        self.hidden.remove(garment);
-        if !was_worn {
-            self.now.worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
+        if !self.now.files.contains_key(garment) {
+            return;
         }
+        let set = self.set_with(garment);
+        if self.is_worn(garment) {
+            self.step(None);
+            self.now.worn.retain(|own| !set.contains(&own.garment));
+            self.hidden.retain(|path| !set.contains(path));
+        } else {
+            self.wear_together(&set);
+        }
+    }
+
+    fn put_on(&mut self, garment: &AssetPath) {
+        self.hidden.remove(garment);
+        self.now.worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
     }
 
     fn change(&mut self, garment: &AssetPath, row: &str, change: impl FnOnce(&mut GarmentFile)) {
@@ -517,23 +522,25 @@ impl Outfit {
     fn build_shelf(&self, parts: &mut Parts<'_>) {
         parts.field(SEARCH, Field { is_search: true, hint: "Search by name, slot or fabric", ..Field::new(&self.search) });
         self.build_import(parts);
+        self.build_installed(parts);
         let chip = |id: &str, name: &str, is_chosen: bool| Tool::new(id, name).chosen(is_chosen);
         let mut chips = vec![chip(ALL, ALL, self.slot.is_none())];
         for slot in GarmentSlot::ALL {
-            if self.now.files.values().any(|file| file.slot == slot) || self.slot == Some(slot) {
+            if self.now.files.values().chain(self.installed.offered.values()).any(|file| file.slot == slot) || self.slot == Some(slot) {
                 chips.push(chip(slot.name(), &capital(slot.name()), self.slot == Some(slot)));
             }
         }
         parts.tools(SLOTS, chips);
         let shelf = self.shelf();
-        let chosen = self.chosen.as_ref().and_then(|chosen| shelf.place(chosen));
-        let empty = if self.now.files.is_empty() {
+        let chosen = self.chosen.as_ref().and_then(|chosen| shelf.place(chosen))
+            .or_else(|| self.installed.chosen.as_ref().and_then(|chosen| shelf.place_of_offer(chosen)));
+        let empty = if self.now.files.is_empty() && self.installed.offered.is_empty() {
             "No garments in this project. A garment is a model with a .garment.hor file beside it."
         } else {
             "No garment matches the search."
         };
         parts.cards(CARDS, Cards::new(shelf).chosen(chosen).empty(empty));
-        for (part, (path, why)) in WRONG.into_iter().zip(&self.wrong) {
+        for (part, (path, why)) in WRONG.into_iter().zip(self.wrong.iter().chain(&self.installed.wrong)) {
             parts.words(part, format!("Can't read {}: {why}", path.rsplit('/').next().unwrap_or(path)), Tone::Danger);
         }
     }
@@ -543,7 +550,9 @@ impl Outfit {
         let mut cached = self.shelf_stands.borrow_mut();
         let stands = cached.get_or_insert_with(|| {
             let words: Vec<_> = self.search.split_whitespace().map(str::to_lowercase).collect();
-            let mut stands: Vec<_> = self.now.files.iter().filter_map(|(path, file)| {
+            let own = self.now.files.iter().map(|one| (one, false));
+            let all = own.chain(self.installed.offered.iter().map(|one| (one, true)));
+            let mut stands: Vec<_> = all.filter_map(|((path, file), is_installed)| {
                 if self.slot.is_some_and(|slot| slot != file.slot) {
                     return None;
                 }
@@ -560,17 +569,18 @@ impl Outfit {
                     name,
                     says,
                     file: file.clone(),
-                    is_worn: self.is_worn(path),
-                    is_changed: self.saved.get(path) != Some(file),
+                    is_worn: !is_installed && self.is_worn(path),
+                    is_changed: !is_installed && self.saved.get(path) != Some(file),
+                    is_installed,
                 })
             }).collect();
-            stands.sort_by(|a, b| (a.file.slot, &a.name).cmp(&(b.file.slot, &b.name)));
+            stands.sort_by(|a, b| (a.file.slot, &a.name, a.is_installed).cmp(&(b.file.slot, &b.name, b.is_installed)));
             stands.into()
         });
         Rc::new(Shelf {
             stands: stands.clone(),
-            shots: self.shots.clone(),
-            materials: self.bench.materials(false).clone(),
+            shots: [self.shots.clone(), self.installed.shots.clone()],
+            materials: [self.bench.materials(false).clone(), self.installed.materials.clone()],
         })
     }
 }
@@ -670,6 +680,9 @@ impl PageModel for Outfit {
             Side::Cards => self.build_shelf(parts),
             Side::Right => match self.chosen.as_ref().and_then(|path| Some((path, self.now.files.get(path)?))) {
                 Some((garment, file)) => parts.details(PAGE, self.page(garment, file)),
+                None if self.installed.chosen.is_some() => {
+                    parts.words(HELP, format!("This garment is in the Clothes module. Wear it to copy it into the project, then you can edit it. {}", installed::FITS), Tone::Neutral);
+                }
                 None => parts.words(HELP, "Select a garment to edit its slot, fabric and fit.", Tone::Neutral),
             },
         }
@@ -699,7 +712,7 @@ impl PageModel for Outfit {
             let done = self.bench.heard(&mut self.now.materials, part, said);
             return self.material_done(before, done);
         }
-        if self.wardrobe_heard(part, &said) {
+        if self.wardrobe_heard(part, &said) || self.installed_heard(part, &said) {
             return;
         }
         match said {
@@ -754,11 +767,19 @@ impl PageModel for Outfit {
             let is_changed = self.now.files.get(garment) != self.saved.get(garment);
             menu.add("Discard Changes", MENU_RESET).enabled = is_changed;
         }
+        let offer = self.offer_at(list, line).filter(|_| self.edits.is_none());
+        if offer.is_some() {
+            menu.add("Wear", MENU_WEAR).enabled = !self.wardrobe_task.is_pending();
+        }
+        *self.installed.menu_of.borrow_mut() = offer;
         *self.menu_of.borrow_mut() = garment;
         menu
     }
 
     fn picked(&mut self, entry: u32) {
+        if let Some(garment) = self.installed.menu_of.take() {
+            return self.take_offer(&garment);
+        }
         let Some(garment) = self.menu_of.take() else { return };
         self.chosen = Some(garment.clone());
         self.changed();
@@ -779,7 +800,7 @@ impl PageModel for Outfit {
         if self.edits.is_some() {
             return self.bench.carries(list, line);
         }
-        self.at(list, line).filter(|_| list == CARDS).map(|garment| spoken(&garment))
+        self.at(list, line).filter(|_| list == CARDS).or_else(|| self.offer_at(list, line)).map(|garment| spoken(&garment))
     }
 
     fn lands(&self, list: &'static str, over: Option<(usize, f32)>) -> Option<Landing> {
@@ -800,21 +821,39 @@ impl PageModel for Outfit {
     }
 
     fn held(&self) -> Option<CarriedCard> {
+        let replaces = |gone: &mut dyn Iterator<Item = AssetPath>| {
+            let gone: BTreeSet<_> = gone.collect();
+            let names: Vec<_> = self.now.worn.iter().filter(|own| gone.contains(&own.garment)).map(|own| spoken(&own.garment)).collect();
+            (!names.is_empty()).then(|| format!("Replaces {}", names.join(" and ")))
+        };
+        if let Some(garment) = &self.installed.lifts {
+            let file = self.installed.offered.get(garment)?;
+            let mut does = vec![format!("Drop to copy it into the project and wear it as {}", file.slot.name())];
+            does.extend(replaces(&mut self.installed.set_of(garment).flat_map(|file| self.replaced_by(file, &[]))));
+            let image = self.offer_shot(garment, file).shot.map(|shot| shot.over(f32::MAX).clone());
+            return Some(CarriedCard { name: spoken(garment), says: self.says(file), image, does });
+        }
         let garment = self.lifts.as_ref()?;
         let file = self.now.files.get(garment)?;
         let does = if self.is_worn(garment) {
             vec!["Already worn".to_owned()]
         } else {
-            let replaced = self.now.worn.iter().filter(|own| self.now.files.get(&own.garment).is_some_and(|other| file.replaces(other)));
-            let replaced = replaced.map(|own| spoken(&own.garment)).collect::<Vec<_>>().join(" and ");
-            let wears = format!("Drop to wear as {}", file.slot.name());
-            if replaced.is_empty() { vec![wears] } else { vec![wears, format!("Replaces {replaced}")] }
+            let set = self.set_with(garment);
+            let mut gone = set.iter().flat_map(|own| self.replaced_by(&self.now.files[own], &set));
+            std::iter::once(format!("Drop to wear as {}", file.slot.name())).chain(replaces(&mut gone)).collect()
         };
         let image = self.shot(garment, file).shot.map(|shot| shot.over(f32::MAX).clone());
         Some(CarriedCard { name: spoken(garment), says: self.says(file), image, does })
     }
 
     fn dropped(&mut self, is_in_view: bool) {
+        if let Some(garment) = self.installed.lifts.take() {
+            self.revision += 1;
+            if is_in_view {
+                self.take_offer(&garment);
+            }
+            return;
+        }
         let Some(garment) = self.lifts.take() else { return };
         self.revision += 1;
         if is_in_view && !self.is_worn(&garment) {
@@ -870,6 +909,7 @@ impl PageModel for Outfit {
             (None, true) => {}
             (over, false) => {
                 self.chosen = over;
+                self.installed.chosen = None;
                 self.changed();
             }
         }
@@ -939,6 +979,7 @@ impl PageModel for Outfit {
             }
         }
         self.looks = Some(names.looks.clone());
+        self.installed.compare_with(&self.root, &files);
         self.shelf_stands.get_mut().take();
         self.revision += 1;
         let is_known = self.bench.knows(&materials);
@@ -1054,12 +1095,13 @@ impl PageModel for Outfit {
     }
 
     fn poll(&mut self) -> bool {
-        if self.shots.as_ref().is_some_and(|shots| shots.poll()) {
-            self.revision += 1;
+        for shots in [&self.shots, &self.installed.shots].into_iter().flatten() {
+            self.revision += u64::from(shots.poll());
         }
         let (has_images, finds_images) = self.bench.poll();
         self.revision += u64::from(has_images);
-        let draws = finds_images || self.shots.as_ref().is_some_and(|shots| shots.is_busy()) || self.wardrobe_task.is_pending();
+        let is_busy = [&self.shots, &self.installed.shots].into_iter().flatten().any(|shots| shots.is_busy());
+        let draws = finds_images || is_busy || self.wardrobe_task.is_pending();
         let Some(mut check) = self.finds.take() else { return draws };
         let completed = check.progress.completed();
         if completed != check.reported {
@@ -1141,6 +1183,10 @@ impl PageModel for Outfit {
 
     fn take_source_request(&mut self) -> Option<PathBuf> {
         self.open_source.take()
+    }
+
+    fn take_modules_request(&mut self) -> bool {
+        std::mem::take(&mut self.installed.wants_modules)
     }
 
     fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, WardrobeDialog)> {
