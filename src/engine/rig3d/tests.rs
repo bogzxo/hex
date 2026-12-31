@@ -1101,7 +1101,7 @@ fn the_hair_tab_brush_uses_a_viewport_pick_and_can_undo_it() {
     let strand = StrandLook { at: StrandAt { number: 0, along: 0.5 }, position: Vec3::Y, pose: Affine3A::IDENTITY, root_pose: Affine3A::IDENTITY };
     tab.supply_strand_pick(&mut event_ctx(), view, Some(strand));
     assert!(tab.is_unsaved(), "the viewport did not cut the selected strand");
-    let undo = Event { time: 0.0, event: InputEvent::key(Key::Z, true), modifiers: Modifiers { control: true, ..Modifiers::default() }, mouse: at };
+    let undo = Event { time: 0.0, event: InputEvent::key(Key::Z, true), modifiers: CTRL, mouse: at };
     tab.event(&mut event_ctx(), &undo, WINDOW);
     assert!(!tab.is_unsaved(), "Undo did not restore the groom");
 
