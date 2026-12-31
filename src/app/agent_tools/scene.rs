@@ -292,6 +292,14 @@ impl Desk {
             edited.done.extend(said);
             cut_files = files;
         }
+        let mut ruin_files = vec![];
+        if !edited.ruin.is_empty() {
+            let cooked = self.host.measuring.ruin_entities(&game, &path, scene.text().to_owned(), edited.ruin, cancel);
+            let (text, said, files) = cooked.map_err(|why| format!("{why} The scene wasn't changed."))?;
+            scene = Scene::read(&game, &path, &text)?;
+            edited.done.extend(said);
+            ruin_files = files;
+        }
         if !edited.broken.is_empty() {
             let broken = self.host.measuring.break_things(&game, &path, scene.text().to_owned(), edited.broken, cancel);
             let (text, said) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
@@ -316,6 +324,9 @@ impl Desk {
         let code = self.host.code_of(self.chat).ok_or("Hex was closed.")?;
         let answer = code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel)?;
         for file in cut_files {
+            file.keep();
+        }
+        for file in ruin_files {
             file.keep();
         }
         Ok(answer)

@@ -52,6 +52,7 @@ pub(crate) enum Do {
     Replace,
     Kit,
     CutRegion,
+    Ruin,
 }
 
 /// One change, as a call has it.
@@ -147,6 +148,8 @@ pub(crate) struct Edited {
     pub broken: Vec<(String, super::super::breaking::Order)>,
     /// Entities whose authored regions need to be baked.
     pub cut: Vec<String>,
+    /// Entities whose ruin recipe needs to be baked, with optional growth kinds.
+    pub ruin: Vec<(String, String)>,
     /// One group per step, so that the things in each group fall together.
     pub dropped: Vec<Vec<String>>,
 }
@@ -186,6 +189,7 @@ impl Scene {
             let result = match step.what {
                 Do::Break => self.break_all(step, &mut edited),
                 Do::CutRegion => self.cut_region(step, &mut edited),
+                Do::Ruin => self.ruin_entity(step, &mut edited),
                 _ => self.step(step),
             };
             match result {
@@ -239,6 +243,44 @@ impl Scene {
             edited.cut.push(path.clone());
         }
         Ok((format!("Cut a region of {path}."), vec![]))
+    }
+
+    fn ruin_entity(&mut self, step: &Step, edited: &mut Edited) -> Result<(String, Vec<String>), String> {
+        if !self.is_3d() {
+            return Err("Ruins need a 3D scene.".to_owned());
+        }
+        let index = self.at(step.entity.as_deref().ok_or("Give the entity to ruin.")?)?;
+        let path = self.path_of(index);
+        let mut raw = step.fields.clone();
+        let kinds = match raw.remove("kinds") {
+            Some(Value::String(text)) => {
+                super::super::ruining::parse_kinds(&text)?;
+                text
+            }
+            Some(Value::Array(items)) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(name) = item.as_str() else {
+                        return Err("kinds list items must be growth kind names (None, Moss, Ivy, Lichen, Grass).".to_owned());
+                    };
+                    names.push(name.to_owned());
+                }
+                let joined = names.join(", ");
+                super::super::ruining::parse_kinds(&joined)?;
+                joined
+            }
+            Some(_) => return Err("kinds must be a string or a list of growth names (None, Moss, Ivy, Lichen, Grass).".to_owned()),
+            None => "Moss, Grass".to_owned(),
+        };
+        let fields = self.fields_of(super::super::cutting::RUIN, &raw)?;
+        if fields.iter().any(|(field, _)| matches!(field.as_str(), "model" | "baked" | "enabled")) {
+            return Err("The ruin tool sets model and baked and applies an enabled ruin.".to_owned());
+        }
+        let pairs: Vec<_> = fields.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        super::super::ruining::set(&mut self.document, index, &pairs)?;
+        edited.ruin.retain(|(known, _)| known != &path);
+        edited.ruin.push((path.clone(), kinds));
+        Ok((format!("Turned {path} into a ruin."), vec![]))
     }
 
     /// Moves entities up or down, each by some metres.
@@ -424,6 +466,7 @@ impl Scene {
             }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
             Do::CutRegion => return Err("A cut is a step of its own.".to_owned()),
+            Do::Ruin => return Err("A ruin is a step of its own.".to_owned()),
             Do::Drop => {
                 if !self.is_3d() {
                     return Err("Only things in 3D scenes can be dropped.".to_owned());
@@ -1130,6 +1173,23 @@ mod tests {
         assert!(!folder.path().join("ruins").exists());
         let why = refused(json!([step, { "do": "cut_region", "entity": "Ground", "fields": { "center": [0, 0, 1], "baked": "models/ground.glb" } }]));
         assert!(why.contains("cut tool sets model and baked"), "{why}");
+    }
+
+    #[test]
+    fn a_ruin_command_stages_recipe_fields_and_rejects_managed_paths() {
+        let step = json!({ "do": "ruin", "entity": "Ground", "fields": { "amount": 0.65, "missing": 0.55, "lean": 0.3, "seed": 12, "kinds": ["Moss", "Grass"] } });
+        let (edited, scene, folder) = after(YARD, json!([step.clone()]));
+        assert_eq!(edited.ruin, [("Ground".to_owned(), "Moss, Grass".to_owned())]);
+        assert!(scene.text().contains("Ruin3D ruin"), "{}", scene.text());
+        assert!(scene.text().contains("amount: 0.65"), "{}", scene.text());
+        assert!(scene.text().contains("seed: 12"), "{}", scene.text());
+        assert!(!folder.path().join("ruins").exists());
+        let why = refused(json!([step, { "do": "ruin", "entity": "Ground", "fields": { "baked": "ruins/ground.glb" } }]));
+        assert!(why.contains("ruin tool sets model and baked"), "{why}");
+        let bad_kind = refused(json!([{ "do": "ruin", "entity": "Ground", "fields": { "kinds": "Fern" } }]));
+        assert!(bad_kind.contains("Unknown growth kind") && bad_kind.contains("Moss"), "{bad_kind}");
+        let non_text = refused(json!([{ "do": "ruin", "entity": "Ground", "fields": { "kinds": ["Moss", 42] } }]));
+        assert!(non_text.contains("growth kind names") && non_text.contains("Grass"), "{non_text}");
     }
 
     #[test]
