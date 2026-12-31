@@ -124,7 +124,7 @@ pub(in super::super) struct RigTab {
     area: Rect,
     pub(super) stage: SceneView,
     pub(super) world: World,
-    figure: EntityId,
+    pub(super) figure: EntityId,
     object: EntityId,
     object_shape: BlockKind3D,
     shown_object: Option<(u64, BlockKind3D)>,
