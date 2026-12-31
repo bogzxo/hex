@@ -265,7 +265,7 @@ impl Path {
             if how.other {
                 let now = widths.get(number).copied().unwrap_or(*width).max(*width * NARROWEST).max(1.0e-6);
                 let more = wide.max(STEP) / now;
-                for one in widths.iter_mut().chain([width]) {
+                for one in widths.iter_mut().chain([&mut *width]) {
                     *one = whole(*one * more).max(0.01);
                 }
             } else {
