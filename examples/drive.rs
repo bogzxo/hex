@@ -20,10 +20,11 @@
 //! hold alt                 keys held for the pointer steps after it; without a name none
 //! scroll -3                turn the wheel over the pointer by lines
 //! wait 500                 milliseconds, in which nothing is drawn
-//! draw 5000                milliseconds in which every frame is drawn, which a 3D scene needs until it is there
+//! draw 5000                milliseconds in which every frame is drawn, which a 3D scene needs until it is there. While the renderer
+//!                          of the first one is made, beside the frames as in the window, they don't count
 //! rest [60]                every frame is drawn until Hex has had nothing under way for a second: no search, no scene that loads, no
-//!                          server or game that starts, no list to choose from. After so many seconds it goes on without that.
-//!                          It prints how long each of them took
+//!                          renderer that is made, no server or game that starts, no list to choose from. After so many seconds it
+//!                          goes on without that. It prints how long each of them took
 //! run git status           type a command into the terminal in front once its shell waits for one, and draw until it has ended;
 //!                          `prompt` only waits for the shell. Both go on after a minute without that and say so
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
@@ -80,7 +81,7 @@ use hex_ide::{AppAction, CodeWindow, HexApp, LaunchOptions};
 use horizon::graphics::{Font, GraphicsDevice, RenderTarget, TextWork, wgpu};
 use horizon::pipeline2d::{FrameInput2D, Pipeline2D, Pipeline2DStats};
 use horizon::prelude::*;
-use horizon::scene3d::SceneRenderer3D;
+use horizon::scene3d::Scenes3D;
 use horizon::ui::costs;
 use horizon::{Capture, Typed, measure_thread_allocations};
 use horizon_input::{Modifiers, Phase, Pointer, Scroll, ScrollPhase, ScrollUnit};
@@ -161,8 +162,8 @@ struct Hex {
     engine_size: ([u32; 2], f32),
     /// `None` with `--blind`.
     gpu: Option<GraphicsDevice>,
-    /// Made with the first 3D scene that is on show, like the window does it.
-    scenes: Option<Box<SceneRenderer3D>>,
+    /// Made for the first 3D scene that is on show, like the window does it.
+    scenes: Scenes3D,
     longest: Duration,
     /// What each frame has taken, while they are timed.
     times: Option<Vec<Taken>>,
@@ -200,7 +201,7 @@ impl Window {
         self.engine.resize(pixels, scale);
     }
 
-    fn render(&mut self, gpu: &GraphicsDevice, scenes: &mut Option<Box<SceneRenderer3D>>) -> Pipeline2DStats {
+    fn render(&mut self, gpu: &GraphicsDevice, scenes: &mut Scenes3D) -> Pipeline2DStats {
         let Some(screen) = &mut self.screen else { return Pipeline2DStats::default() };
         let frame = self.engine.frame();
         let mut input = FrameInput2D::new(&frame.canvas)
@@ -209,8 +210,9 @@ impl Window {
         if !frame.ui_canvas.is_empty() {
             input = input.with_ui(&frame.ui_canvas);
         }
-        if let Some(world) = &frame.world3d {
-            let scenes = scenes.get_or_insert_with(|| Box::new(SceneRenderer3D::on(gpu)));
+        if let Some(world) = &frame.world3d
+            && let Some(scenes) = scenes.get(gpu, world)
+        {
             // The window times render steps while the Character Editor is picking hair.
             scenes.render_mut().time_steps(world.views.iter().any(|view| view.pick_strands));
             let mut encoder = gpu.encoder("3D scene");
@@ -260,7 +262,7 @@ impl Hex {
             now: 0,
             engine_size,
             gpu,
-            scenes: None,
+            scenes: Scenes3D::default(),
             longest: Duration::ZERO,
             times: None,
             nothing: 0.0,
@@ -411,7 +413,7 @@ impl Hex {
         let mut at_work: Option<(&str, Instant)> = None;
         while quiet_since.elapsed() < QUIET {
             self.draw();
-            let now = self.code().app().at_work();
+            let now = if self.scenes.is_making() { Some("the 3D renderer") } else { self.code().app().at_work() };
             if now != at_work.map(|(what, _)| what) {
                 if let Some((what, since)) = at_work {
                     println!("  {what} took {:.2} s", since.elapsed().as_secs_f64());
@@ -877,9 +879,12 @@ impl Hex {
             }
             "wait" => self.wait(Duration::from_millis(number(0) as u64)),
             "draw" => {
-                let began = Instant::now();
+                let mut began = Instant::now();
                 while began.elapsed() < Duration::from_millis(number(0) as u64) {
                     self.draw();
+                    if self.scenes.is_making() {
+                        began = Instant::now();
+                    }
                 }
             }
             "rest" => self.rest(Duration::from_secs(words.first().map_or(60, |_| number(0) as u64))),
