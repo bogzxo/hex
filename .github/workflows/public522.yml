@@ -1,0 +1,56 @@
+# The public 5.2.2 takes the place of older versions on fresh machines, over the public address. It publishes nothing.
+name: Update over the public address
+
+on:
+  push:
+    branches: [public-522-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: public-522-trial
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    name: From ${{ matrix.from }} on ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: windows-2025, from: "5.2.0" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what Linux needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          more="libudev1 mesa-vulkan-drivers libvulkan1 xvfb xauth xclip libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core"
+          sudo apt-get install -y -q --no-install-recommends libasound2 $more || sudo apt-get install -y -q --no-install-recommends libasound2t64 $more
+      - name: Take the lists and the installer without a login
+        run: |
+          mkdir "$RUNNER_TEMP/new" && cd "$RUNNER_TEMP/new"
+          case "$RUNNER_OS" in Windows) names=hexrs-windows-x64.json;; Linux) names="hexrs-files-linux-x64.json HexRS-Setup-linux-x64";; *) names="hexrs-files-macos-arm64.json HexRS-Setup-macos-arm64";; esac
+          for name in $names; do curl -fsSLO --retry 5 "https://github.com/bogzxo/hex/releases/latest/download/$name"; done; ls -l
+      - name: Update
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export GALLIUM_DRIVER=llvmpipe; with="xvfb-run -a"; fi
+          python=python3; [ "$RUNNER_OS" != Windows ] || python=python
+          ${with:-} $python -X utf8 .github/update/public522.py ${{ matrix.from }} 5.2.2 "$RUNNER_TEMP/new" 2>&1 | tee result.txt; exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: update-${{ matrix.from }}-${{ matrix.on }}
+          path: |
+            seen
+            result.txt
+          retention-days: 10
