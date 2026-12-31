@@ -551,6 +551,7 @@ pub(super) enum Grasp {
 enum SceneTool {
     Art,
     Cut,
+    Ruin,
     Growth,
     Ruler,
     Route,

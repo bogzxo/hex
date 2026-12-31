@@ -347,7 +347,7 @@ impl EngineWorkspaceView {
         if self.running || !document.is_3d() || document.entities[index].locked(&document.source) || !super::super::breaking::has_solid(document, index) {
             return;
         }
-        view.leave_chunks();
+        view.keep_scene_tool(super::SceneTool::Ruin);
         if !view.scene.is_up_to_date(document) {
             view.scene.read(document);
             view.was_read = true;
@@ -611,9 +611,11 @@ entity Fountain {
         shown.look();
         shown.view_mut().choose(vec![0]);
         shown.frame();
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().ruler.active = true;
         shown.view_mut().begin_ruin();
         shown.frame();
         assert!(shown.view().view3d.borrow().as_ref().unwrap().ruining.is_some());
+        assert!(!shown.view().view3d.borrow().as_ref().unwrap().ruler.active, "the ruler would take the clicks");
 
         shown.view_mut().press_ruin(Part::Pick(PRESET, 2));
         shown.view_mut().type_ruin_number(SEED, "12").unwrap();
