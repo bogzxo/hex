@@ -39,7 +39,7 @@ const THICK: (f32, f32) = (0.005, 1.0);
 /// Newton seconds, metres and newton seconds, in the order of the causes.
 const FORCES: [(f32, f32); 3] = [(10.0, 100_000.0), (0.5, 50.0), (100.0, 100_000.0)];
 /// Nothing is cut while a number is still being changed.
-const REST: Duration = Duration::from_millis(300);
+pub(super) const REST: Duration = Duration::from_millis(300);
 /// How long the chunks wait for geometry before they are drawn without a part of it.
 const PATIENCE: Duration = Duration::from_secs(1);
 /// Seconds that the chunks need to get apart. Whoever sees them go knows where each one belongs.
@@ -443,6 +443,7 @@ impl EngineWorkspaceView {
 
     /// Lets the chosen entity break and opens the panel for it.
     pub(in super::super) fn begin_break(&mut self) {
+        self.end_ruin(true);
         self.end_array(true);
         self.end_scatter(true);
         let (Some(index), Some(document)) = (self.selected(), &mut self.document) else { return };
@@ -467,7 +468,9 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return waits };
         let Some(index) = chosen else {
             view.leave_chunks();
-            view.stage.extractor.set_cut_draft(None);
+            if view.ruining.is_none() {
+                view.set_cut_draft(None);
+            }
             return waits;
         };
         if !view.scene.is_up_to_date(document) {
@@ -477,7 +480,9 @@ impl EngineWorkspaceView {
         let id = view.scene.id_of(index);
         let Some(id) = id else {
             view.leave_chunks();
-            view.stage.extractor.set_cut_draft(None);
+            if view.ruining.is_none() {
+                view.set_cut_draft(None);
+            }
             return waits;
         };
         let (of, revision) = (pipeline::path(document, index), document.revision());
@@ -504,7 +509,9 @@ impl EngineWorkspaceView {
             Pieces3D::look_at(&mut view.scene.world, None);
             return [waits, check, preview, cut_saving.then_some(LOADING)].into_iter().flatten().reduce(f32::min);
         }
-        view.stage.extractor.set_cut_draft(None);
+        if view.ruining.is_none() {
+            view.set_cut_draft(None);
+        }
         open.is_baking = view.baking.is_some();
         let baked = open.breaks.baked.clone();
         if baked.is_empty() {

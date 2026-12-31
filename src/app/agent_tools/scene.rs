@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::desk::Desk;
 use crate::engine::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING};
+use crate::engine::ruining::AppliedRuin;
 use crate::engine::asked::{Ask, Assets, Lent, Scene, Shaping, Step, Wanted, find_assets, import_asset, scenes, shape, show_asset};
 
 /// The most steps of one call that are repeated in its answer.
@@ -292,6 +293,14 @@ impl Desk {
             edited.done.extend(said);
             cut_files = files;
         }
+        let mut ruin_files = vec![];
+        if !edited.ruin.is_empty() {
+            let cooked = self.host.measuring.ruin_entities(&game, &path, scene.text().to_owned(), edited.ruin, cancel);
+            let (text, said, files) = cooked.map_err(|why| format!("{why} The scene wasn't changed."))?;
+            scene = Scene::read(&game, &path, &text)?;
+            edited.done.extend(said);
+            ruin_files = files;
+        }
         let mut broken_files = vec![];
         if !edited.broken.is_empty() {
             let broken = self.host.measuring.break_things(&game, &path, scene.text().to_owned(), edited.broken, cancel);
@@ -315,9 +324,10 @@ impl Desk {
         if scene.text() == before {
             return Ok(format!("{said}\nIt was like that already."));
         }
-        let cut_paths: Vec<PathBuf> = cut_files.iter().filter_map(|file| file.path().map(Path::to_path_buf)).collect();
+        let mut baked: Vec<PathBuf> = cut_files.iter().filter_map(|file| file.path().map(Path::to_path_buf)).collect();
+        baked.extend(ruin_files.iter().flat_map(AppliedRuin::paths));
         let mut created = edited.written;
-        created.extend(cut_paths.iter().cloned());
+        created.extend(baked.iter().cloned());
         created.extend(broken_files);
         if !created.is_empty() {
             let _ = self.host.in_window(move |hex| hex.agent_files_created(created));
@@ -326,14 +336,17 @@ impl Desk {
         let answer = match code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel) {
             Ok(answer) => answer,
             Err(why) => {
-                drop(cut_files);
-                if !cut_paths.is_empty() {
-                    let _ = self.host.in_window(move |hex| hex.agent_files_deleted(cut_paths));
+                drop((cut_files, ruin_files));
+                if !baked.is_empty() {
+                    let _ = self.host.in_window(move |hex| hex.agent_files_deleted(baked));
                 }
                 return Err(why);
             }
         };
         for file in cut_files {
+            file.keep();
+        }
+        for file in ruin_files {
             file.keep();
         }
         Ok(answer)
