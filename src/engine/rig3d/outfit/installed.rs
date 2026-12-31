@@ -33,6 +33,8 @@ pub(super) struct Installed {
     pub wrong: Vec<(String, String)>,
     /// Those that the project doesn't have yet.
     pub offered: BTreeMap<AssetPath, Rc<GarmentFile>>,
+    /// The copies in the project that belong together, such as boots and their shafts.
+    sets: Vec<Vec<AssetPath>>,
     pub chosen: Option<AssetPath>,
     pub lifts: Option<AssetPath>,
     pub menu_of: RefCell<Option<AssetPath>>,
@@ -148,7 +150,23 @@ fn copy_into(root: &Path, program: &Path, garment: &AssetPath, credits: &str) ->
         let added = incoming::create_files(root, missing)?;
         return Ok(Copied { garments, materials, added });
     }
-    Err(format!("The project has no free folder for {}", spoken(garment)))
+    Err(format!("Can't copy {}: the project has no free folder for it", spoken(garment)))
+}
+
+/// The garments for the same slot in one folder that came with the same credits. Only a copy from a module has them, so garments that somebody
+/// made or imported are in no set.
+fn sets_in(root: &Path, files: &BTreeMap<AssetPath, Rc<GarmentFile>>) -> Vec<Vec<AssetPath>> {
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (path, file) in files {
+        let folder = path.as_str().rsplit_once('/').map_or("", |(folder, _)| folder);
+        groups.entry((folder, file.slot)).or_default().push((path, file));
+    }
+    let credits = |file: &GarmentFile| std::fs::read(root.join(credits_beside(&file.model))).ok();
+    groups.into_values().filter(|group| group.len() > 1).filter_map(|group| {
+        let first = credits(group[0].1)?;
+        let is_set = group[1..].iter().all(|(_, file)| credits(file).as_ref() == Some(&first));
+        is_set.then(|| group.into_iter().map(|(path, _)| path.clone()).collect())
+    }).collect()
 }
 
 impl Installed {
@@ -180,7 +198,9 @@ impl Installed {
             }
         }
         let read = |path: &str| std::fs::read_to_string(program.join(path)).map_err(|why| why.to_string());
-        own.materials = Arc::new(Materials3D::load(&materials, read).0);
+        let (read, wrong) = Materials3D::load(&materials, read);
+        own.materials = Arc::new(read);
+        own.wrong.extend(wrong.into_iter().map(|why| (HOME.to_owned(), why)));
         own.offered = own.garments.clone();
         own
     }
@@ -210,12 +230,25 @@ impl Installed {
         Ok(names.iter().filter(|name| name.ends_with(MATERIALS)).map(|name| format!("{HOME}/{folder}/{name}")).collect())
     }
 
+    /// The other garments in the project that belong to a copy.
+    pub fn mates(&self, garment: &AssetPath) -> impl Iterator<Item = AssetPath> {
+        self.sets.iter().filter(|set| set.contains(garment)).flatten().filter(move |mate| *mate != garment).cloned()
+    }
+
+    /// The garments that come with one: those of its folder for the same slot.
+    pub fn set_of(&self, garment: &AssetPath) -> impl Iterator<Item = &GarmentFile> {
+        let slot = self.garments.get(garment).map(|file| file.slot);
+        let is_mate = move |path: &AssetPath, file: &GarmentFile| folder_of(path) == folder_of(garment) && Some(file.slot) == slot;
+        self.garments.iter().filter(move |(path, file)| is_mate(path, file)).map(|(_, file)| &**file)
+    }
+
     pub const fn is_there(&self) -> bool {
         self.program.is_some()
     }
 
     /// Offers what the project doesn't have. A copy is known by the credits beside its model, also after the garment was edited.
     pub fn compare_with(&mut self, root: &Path, files: &BTreeMap<AssetPath, Rc<GarmentFile>>) {
+        self.sets = sets_in(root, files);
         let has_copy = |garment: &AssetPath| {
             let credits = self.credits.get(folder_of(garment)).map(String::as_bytes);
             files.iter().filter(|(path, _)| file_name(path) == file_name(garment)).any(|(_, file)| {
@@ -313,17 +346,33 @@ impl Outfit {
         copied.added.into_iter().map(|path| Ok(self.root.join(path))).collect()
     }
 
-    /// Puts on garments that belong together, such as boots and their shafts. The first one counts if two take the same place.
-    fn wear_together(&mut self, garments: &[AssetPath]) {
-        if garments.iter().all(|garment| self.is_worn(garment)) {
+    /// A garment of the project with those that belong to it, itself first.
+    pub(super) fn set_with(&self, garment: &AssetPath) -> Vec<AssetPath> {
+        let mates = self.installed.mates(garment).filter(|mate| self.now.files.contains_key(mate));
+        std::iter::once(garment.clone()).chain(mates).collect()
+    }
+
+    /// What has to come off for a garment, with what belongs to it. `set` are the garments that are put on together.
+    pub(super) fn replaced_by(&self, file: &GarmentFile, set: &[AssetPath]) -> Vec<AssetPath> {
+        let mut gone: Vec<_> = self.worn_files().filter(|(_, other)| file.replaces(other)).map(|(path, _)| path.clone()).collect();
+        let mates: Vec<_> = gone.iter().flat_map(|path| self.installed.mates(path)).filter(|mate| self.is_worn(mate) && !set.contains(mate)).collect();
+        gone.extend(mates);
+        gone
+    }
+
+    /// Puts on garments that belong together, in one step. The first one counts if two take the same place.
+    pub(super) fn wear_together(&mut self, set: &[AssetPath]) {
+        if set.iter().all(|garment| self.is_worn(garment)) {
             return;
         }
         self.step(None);
-        for (at, garment) in garments.iter().enumerate() {
+        for (at, garment) in set.iter().enumerate() {
             let file = self.now.files[garment].clone();
-            let is_taken = garments[..at].iter().any(|before| file.replaces(&self.now.files[before]));
+            let is_taken = set[..at].iter().any(|before| file.replaces(&self.now.files[before]));
             if !is_taken && !self.is_worn(garment) {
-                self.put_on(garment, &file);
+                let gone = self.replaced_by(&file, set);
+                self.now.worn.retain(|own| !gone.contains(&own.garment));
+                self.put_on(garment);
             }
         }
     }
@@ -507,6 +556,50 @@ mod tests {
     }
 
     #[test]
+    fn the_shafts_come_off_with_the_boots() {
+        let (root, program) = (tempfile::tempdir().unwrap(), module());
+        let mut own = page(root.path(), program.path());
+        let both = ["clothes/boots/boots.garment.hor", "clothes/boots/boot_shafts.garment.hor"];
+        let [boots, flats] = [both[0], "clothes/flats/flats.garment.hor"].map(AssetPath::new);
+        wear(&mut own, "Boots");
+        let line = card(&own, "Flats");
+        own.heard(Side::Cards, CARDS, Said::Lifted(line));
+        assert_eq!(own.held().unwrap().does[1..], ["Replaces Boots and Boot Shafts"]);
+        own.dropped(true);
+        own.finished_saves(None);
+        assert_eq!(worn(&own), [flats.as_str()]);
+
+        // The same with the copies in the project, and each time in one step.
+        own.toggle(&boots);
+        assert_eq!(worn(&own), both);
+        own.toggle(&flats);
+        assert_eq!(worn(&own), [flats.as_str()]);
+        own.history(false);
+        assert_eq!(worn(&own), both);
+        own.toggle(&boots);
+        assert!(worn(&own).is_empty());
+        own.history(false);
+        assert_eq!(worn(&own), both);
+
+        // A page that was just opened knows it from the files, also without the module.
+        let mut other = page(root.path(), root.path());
+        (other.now.files, other.saved) = (own.now.files.clone(), own.now.files.clone());
+        other.installed.compare_with(root.path(), &other.saved);
+        assert!(!other.installed.is_there());
+        other.toggle(&boots);
+        other.toggle(&flats);
+        assert_eq!(worn(&other), [flats.as_str()]);
+
+        // Two layers that somebody made in one folder are no set.
+        for name in ["boots", "boot_shafts"] {
+            std::fs::remove_file(root.path().join(format!("clothes/boots/{name}.credits.json"))).unwrap();
+        }
+        other.installed.compare_with(root.path(), &other.saved);
+        other.toggle(&boots);
+        assert_eq!(worn(&other), [boots.as_str()]);
+    }
+
+    #[test]
     fn a_garment_without_credits_or_model_is_not_offered() {
         let (root, program) = (tempfile::tempdir().unwrap(), module());
         let home = program.path().join(HOME);
@@ -517,5 +610,10 @@ mod tests {
         assert!(own.installed.is_there() && cards(&own).is_empty());
         let wrong: Vec<_> = own.installed.wrong.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(wrong, ["boot_shafts.garment.hor", "flats"]);
+
+        let program = module();
+        std::fs::write(program.path().join("clothes/flats/linen.material.hor"), "material Linen { roughness: }").unwrap();
+        let own = page(root.path(), program.path());
+        assert!(own.installed.wrong.len() == 1 && own.installed.wrong[0].1.contains("linen"), "{:?}", own.installed.wrong);
     }
 }
