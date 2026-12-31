@@ -748,4 +748,19 @@ mod tests {
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), LAND);
     }
+
+    #[test]
+    fn road_control_points_are_visible_and_grabbable_while_move_is_active() {
+        let (_folder, mut shown) = way();
+        let view = shown.view_mut();
+        view.viewport.tool = crate::engine::gizmos::Tool::Move;
+        let (index, path) = view.chosen_path().expect("road points should be shown with Move active");
+        assert_eq!(index, 1);
+        let area = horizon_core::Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let camera = horizon::scene_view::ViewCamera::towards(glam::Vec3::new(0.0, 20.0, 25.0), glam::Vec3::ZERO);
+        let sight = camera.sight(area);
+        let first_point = sight.on_screen(path.places().next().unwrap()).expect("first path point on screen");
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        assert!(view.grab_path(first_point, area), "first control point should be grabbable with Move active");
+    }
 }
