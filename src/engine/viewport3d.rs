@@ -5552,7 +5552,19 @@ entity Wall {
             let said = |news: Vec<super::super::saves::SaveNews>| news.into_iter()
                 .filter(|item| matches!(item, super::super::saves::SaveNews::GrowthReloaded(message) if message.contains("wall.growth")))
                 .count();
-            assert_eq!(said(view.saves_tick().0), 1);
+            // The watcher may ask for the file once more after its paint is on screen. The message comes when that has been read.
+            let mut messages = 0;
+            loop {
+                let (news, busy) = view.saves_tick();
+                messages += said(news);
+                if !busy {
+                    break;
+                }
+                assert!(Instant::now() < until, "the new growth file is still being read");
+                draw(&view);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(messages, 1);
             assert_eq!(said(view.saves_tick().0), 0);
             assert_eq!(view.document.as_ref().unwrap().steps(), [true, false]);
             view.history(false);
