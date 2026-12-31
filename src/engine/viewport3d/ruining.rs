@@ -772,14 +772,7 @@ entity Fountain {
         {
             let mut view = shown.view().view3d.borrow_mut();
             let open = view.as_mut().unwrap().breaking.as_mut().unwrap();
-            open.region.draft = Cut3D {
-                shape: horizon::blockout3d::pieces::RegionShape::Box,
-                center: glam::Vec3::new(0.5, 0.4, 0.0),
-                size: glam::Vec3::splat(0.6),
-                jaggedness: 0.0,
-                ..Default::default()
-            };
-            open.region.placed = true;
+            region::test_box(open, glam::Vec3::new(0.5, 0.4, 0.0));
         }
         shown.view_mut().press_region(Part::Press(region::ADD_FOR_TEST));
         wait_for_cut(&mut shown);
@@ -810,14 +803,7 @@ entity Fountain {
         {
             let mut view = shown.view().view3d.borrow_mut();
             let open = view.as_mut().unwrap().breaking.as_mut().unwrap();
-            open.region.draft = Cut3D {
-                shape: horizon::blockout3d::pieces::RegionShape::Box,
-                center: glam::Vec3::new(-0.5, 0.4, 0.0),
-                size: glam::Vec3::splat(0.6),
-                jaggedness: 0.0,
-                ..Default::default()
-            };
-            open.region.placed = true;
+            region::test_box(open, glam::Vec3::new(-0.5, 0.4, 0.0));
         }
         shown.view_mut().press_region(Part::Press(region::ADD_FOR_TEST));
         wait_for_cut(&mut shown);
