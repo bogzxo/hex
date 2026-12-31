@@ -2,6 +2,19 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.2.2
+
+### Projects and exports
+
+- **Publishing a large 3D game several times** in one session no longer fails with `os error 24` on macOS. The files and the memory of a publish are freed when it ends, also when it was stopped.
+- **Scenes with thousands of models** no longer keep a file open for each model.
+- **macOS and Linux:** Hex, its installer and the games made with it can have up to 10,240 files open at the same time. This leaves more room for large projects.
+- **A folder that can't be read** no longer unloads the project. It stays open with its files, tabs and solution, and Hex reads the folder again shortly after.
+
+### Engine
+
+- **Floor Plan:** a press just below the top edge of a wall moves the wall from every camera angle. Before, it could select the wall instead.
+
 ## HexRS 5.2
 
 ### Projects
