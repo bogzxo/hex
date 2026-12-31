@@ -1,13 +1,15 @@
 //! What is in the project's folder. It is looked at beside the window, so a file that another program puts there, takes
 //! away or writes is noticed without anybody waiting for the disk.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::assets_dock::AssetsDock;
 use super::moved::Moved;
+use crate::workspace::paths::{is_gone, may_pass};
 
 /// When a file was written and how long it is.
 pub(super) type Stamp = (Option<SystemTime>, u64);
@@ -19,6 +21,37 @@ const IDLE: Duration = Duration::from_secs(2);
 /// How many times as long as a look took nobody looks again.
 const REST: u32 = 20;
 
+/// What a look at the folder of a project found.
+#[derive(Debug, Default)]
+pub(super) struct Scan {
+    /// In the order of their paths.
+    pub files: Vec<(PathBuf, Stamp)>,
+    /// Files and folders that are there but couldn't be read. Nothing is known of what is in them now.
+    pub unread: Vec<(PathBuf, io::Error)>,
+}
+
+impl Scan {
+    /// `path` couldn't be read. One that went while the folder was looked at isn't in it any more.
+    pub fn missed(&mut self, path: PathBuf, why: io::Error) {
+        if !is_gone(&why) {
+            self.unread.push((path, why));
+        }
+    }
+
+    /// What couldn't be read although it may be, and why.
+    pub fn failures(&self) -> impl Iterator<Item = (&Path, String)> {
+        self.unread.iter().filter(|(_, why)| may_pass(why)).map(|(path, why)| (&**path, why.to_string()))
+    }
+
+    /// The paths, for who needs all of them.
+    pub fn whole(self) -> Result<Vec<PathBuf>, String> {
+        if let Some((path, why)) = self.failures().next() {
+            return Err(format!("{}: {why}", path.display()));
+        }
+        Ok(self.files.into_iter().map(|(path, _)| path).collect())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Listing {
     /// In the order of their paths.
@@ -29,10 +62,24 @@ pub(super) struct Listing {
 
 impl Listing {
     pub fn of(root: &Path) -> Self {
-        Self {
-            files: AssetsDock::scan(root),
-            manifest: std::fs::metadata(root.join("project.hor")).ok().map(|file| stamp(&file)),
+        Self::since(&Self::default(), root)
+    }
+
+    /// The folder now, after it was as in `known`. Where it can't be read it still is.
+    pub fn since(known: &Self, root: &Path) -> Self {
+        let Scan { mut files, unread } = AssetsDock::scan(root);
+        if !unread.is_empty() {
+            let mut all: BTreeMap<_, _> = files.into_iter().collect();
+            let is_unread = |path: &Path| unread.iter().any(|(place, _)| path.starts_with(place));
+            all.extend(known.files.iter().filter(|(path, _)| is_unread(path)).cloned());
+            files = all.into_iter().collect();
         }
+        let manifest = match std::fs::metadata(root.join("project.hor")) {
+            Ok(file) => Some(stamp(&file)),
+            Err(why) if is_gone(&why) => None,
+            Err(_) => known.manifest,
+        };
+        Self { files, manifest }
     }
 
     pub fn paths(&self) -> Vec<PathBuf> {
@@ -134,6 +181,11 @@ impl Lister {
         None
     }
 
+    /// What was in the folder at the last look.
+    pub fn known(&self) -> &Listing {
+        &self.known
+    }
+
     /// Nobody follows the folder for now. The next [`Self::poll`] has it looked at at once.
     pub fn leave(&mut self) {
         self.watch = None;
@@ -160,7 +212,7 @@ impl Lister {
                     return;
                 }
                 let began = Instant::now();
-                let now = Listing::of(&root);
+                let now = Listing::since(&known, &root);
                 rest = EVERY.max(began.elapsed() * REST);
                 let changes = known.changes(&now);
                 if !changes.is_empty() {
@@ -260,6 +312,79 @@ mod tests {
         let (written, gone) = (vec!["d.glb".into()], vec!["b.glb".into()]);
         let wanted = Changes { written, gone, moved: true, manifest: true, ..Changes::default() };
         assert_eq!(changes, wanted);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_loses_no_file() {
+        use crate::workspace::paths::unreadable;
+        let folder = tempfile::tempdir().unwrap();
+        let (root, deep) = (folder.path(), folder.path().join("prefabs/deep"));
+        std::fs::create_dir_all(&deep).unwrap();
+        for file in ["project.hor", "main.scene.hor", "prefabs/one.prefab.hor", "prefabs/deep/two.prefab.hor"] {
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        let known = Listing::of(root);
+        assert_eq!(known.files.len(), 4);
+        for places in [vec![root], vec![&*deep], vec![&*root.join("prefabs"), &*deep]] {
+            unreadable::set(&places);
+            assert!(known.changes(&Listing::since(&known, root)).is_empty(), "{places:?}");
+            assert!(AssetsDock::scan(root).whole().is_err());
+        }
+
+        // What can be read is still followed.
+        unreadable::set(&[&deep]);
+        std::fs::remove_file(root.join("prefabs/one.prefab.hor")).unwrap();
+        std::fs::write(root.join("new.scene.hor"), "").unwrap();
+        let now = Listing::since(&known, root);
+        let changes = known.changes(&now);
+        assert_eq!(changes.gone, [root.join("prefabs/one.prefab.hor")]);
+        assert_eq!(changes.written, [root.join("new.scene.hor")]);
+
+        // And one that is gone is gone.
+        std::fs::remove_dir_all(&deep).unwrap();
+        unreadable::set(&[]);
+        assert_eq!(now.changes(&Listing::since(&now, root)).gone, [deep.join("two.prefab.hor")]);
+    }
+
+    /// In a program of its own, since the limit counts for all tests.
+    #[cfg(unix)]
+    #[test]
+    fn a_project_stays_when_no_more_files_can_be_opened() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        const CHILD: &str = "HEX_TEST_OPEN_FILES";
+        if std::env::var_os(CHILD).is_none() {
+            let name = "engine::listing::tests::a_project_stays_when_no_more_files_can_be_opened";
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            let run = child.args([name, "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        for file in ["project.hor", "scenes/main.scene.hor", "Cargo.toml", "one.sln"] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let known = Listing::of(root);
+        let mut workspace = crate::workspace::Workspace::open(root).unwrap();
+        workspace.set_view_mode(crate::workspace::ExplorerViewMode::Folders);
+        // It was opened, which is an event as well.
+        workspace.check_changes_now();
+        let rows = workspace.visible_rows().to_vec();
+        assert!(known.files.len() == 2 && rows.len() == 4 && workspace.solution_tree().is_some());
+
+        let maximum = getrlimit(Resource::Nofile).maximum;
+        setrlimit(Resource::Nofile, Rlimit { current: Some(64), maximum }).unwrap();
+        let held: Vec<_> = std::iter::from_fn(|| std::fs::File::open("/dev/null").ok()).collect();
+        assert!(!held.is_empty() && std::fs::read_dir(root).is_err());
+        let now = Listing::since(&known, root);
+        let events = workspace.check_changes_now();
+        workspace.refresh();
+        drop(held);
+        assert!(known.changes(&now).is_empty());
+        assert!(events.is_empty(), "{events:?}");
+        assert!(workspace.visible_rows() == rows && workspace.solution_tree().is_some() && workspace.cargo_info().is_some());
     }
 
     #[test]

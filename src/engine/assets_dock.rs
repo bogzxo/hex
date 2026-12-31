@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -25,11 +26,12 @@ use self::profiler::FrameTimes;
 pub(super) use self::view::{CARDS, Pick};
 use super::anim_editor::AnimEditor;
 use super::cells::parts::{CellMap, PartWish};
-use super::listing::{Stamp, stamp};
+use super::listing::{Scan, stamp};
 use super::marker_list::Press;
 use super::marker_list::panel::MarkerPanel;
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, ThumbCache};
+use crate::workspace::paths::read_dir;
 
 mod cards;
 mod clip_files;
@@ -533,23 +535,27 @@ impl AssetsDock {
         *self.shown.get_mut() = None;
     }
 
-    pub fn scan(root: &Path) -> Vec<(PathBuf, Stamp)> {
-        fn visit(root: &Path, output: &mut Vec<(PathBuf, Stamp)>, visited: &mut usize, depth: usize) {
+    pub fn scan(root: &Path) -> Scan {
+        fn visit(root: &Path, scan: &mut Scan, visited: &mut usize, depth: usize) {
             if depth > 24 || *visited >= 32_000 {
                 return;
             }
-            let Ok(entries) = std::fs::read_dir(root) else {
-                return;
+            let mut entries = match read_dir(root).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+                Ok(entries) => entries,
+                Err(why) => return scan.missed(root.to_path_buf(), why),
             };
-            let mut entries: Vec<_> = entries.flatten().collect();
             entries.sort_by_key(|entry| entry.file_name());
             for entry in entries {
                 *visited += 1;
-                if *visited > 32_000 || output.len() >= 8000 {
+                if *visited > 32_000 || scan.files.len() >= 8000 {
                     break;
                 }
-                let Ok(kind) = entry.file_type() else {
-                    continue;
+                let kind = match entry.file_type() {
+                    Ok(kind) => kind,
+                    Err(why) => {
+                        scan.missed(entry.path(), why);
+                        continue;
+                    }
                 };
                 if kind.is_symlink() {
                     continue;
@@ -574,20 +580,23 @@ impl AssetsDock {
                 }
                 let path = entry.path();
                 if kind.is_dir() {
-                    visit(&path, output, visited, depth + 1);
+                    visit(&path, scan, visited, depth + 1);
                 } else if Category::path(&path).is_some()
                     || super::growth_paint::is_growth_file(&path)
                     || super::block_mesh::is_block_file(&path)
                 {
-                    let stamp = entry.metadata().map_or((None, 0), |file| stamp(&file));
-                    output.push((path, stamp));
+                    let stamp = entry.metadata().map(|file| stamp(&file)).unwrap_or_else(|why| {
+                        scan.missed(path.clone(), why);
+                        (None, 0)
+                    });
+                    scan.files.push((path, stamp));
                 }
             }
         }
-        let mut files = Vec::new();
-        visit(root, &mut files, &mut 0, 0);
-        files.sort();
-        files
+        let mut scan = Scan::default();
+        visit(root, &mut scan, &mut 0, 0);
+        scan.files.sort();
+        scan
     }
 
     /// The card of a file is under the pointer, or none is. It acts out its frames.
@@ -903,7 +912,7 @@ mod tests {
         std::fs::create_dir_all(&shapes).unwrap();
         let block = shapes.join("piece.block.json");
         std::fs::write(&block, "{}").unwrap();
-        let found: Vec<PathBuf> = AssetsDock::scan(folder.path()).into_iter().map(|(path, _)| path).collect();
+        let found = AssetsDock::scan(folder.path()).whole().unwrap();
         assert!(found.contains(&block), "expected {block:?} in {found:?}");
     }
 }

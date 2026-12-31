@@ -1040,8 +1040,9 @@ impl ViewModel for Explorer {
 
     fn passed(&mut self, _ctx: &mut EventCtx, dt: f32) -> bool {
         self.before = None;
+        let rows = Arc::clone(self.workspace.shared_rows());
         let events = self.workspace.poll_changes(f64::from(dt));
-        let is_new = !events.is_empty();
+        let is_new = !events.is_empty() || !Arc::ptr_eq(&rows, self.workspace.shared_rows());
         self.pending_events.extend(events);
         is_new
     }

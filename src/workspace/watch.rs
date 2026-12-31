@@ -7,14 +7,14 @@
 //! duplicating `crate::editor::watch` open-file content polling.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use web_time::{Duration, Instant};
 
 use crate::workspace::filter::Visibility;
-use crate::workspace::paths::{file_name_str, full_path, path_key};
+use crate::workspace::paths::{file_name_str, full_path, path_key, read_dir};
 use crate::workspace::solution::{solution_matters, stamp_of};
 
 /// Hard upper bound on expanded directories inspected per poll cycle so huge
@@ -182,8 +182,9 @@ impl WorkspaceWatcher {
                 continue;
             }
             let key = path_key(dir);
-            let entries = snapshot_dir_shallow(dir, vis);
-            self.dir_snapshots.insert(key, entries);
+            if let Ok(entries) = snapshot_dir_shallow(dir, vis) {
+                self.dir_snapshots.insert(key, entries);
+            }
         }
 
         for file in project_files {
@@ -282,7 +283,8 @@ impl WorkspaceWatcher {
             let dir_key = path_key(dir);
             active_dir_keys.insert(dir_key.clone());
 
-            let next = snapshot_dir_shallow(dir, vis);
+            // One that can't be read just now has what it had.
+            let Ok(next) = snapshot_dir_shallow(dir, vis) else { continue };
             if let Some(prev) = self.dir_snapshots.get(&dir_key) {
                 // Created & modified entries.
                 for (entry_key, stamp) in &next {
@@ -462,13 +464,10 @@ impl WorkspaceWatcher {
     }
 }
 
-fn snapshot_dir_shallow(dir: &Path, vis: &Visibility<'_>) -> BTreeMap<String, EntryStamp> {
+fn snapshot_dir_shallow(dir: &Path, vis: &Visibility<'_>) -> io::Result<BTreeMap<String, EntryStamp>> {
     let mut out = BTreeMap::new();
-    let Ok(read) = fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in read.flatten() {
-        let path = full_path(&entry.path());
+    for entry in read_dir(dir)? {
+        let path = full_path(&entry?.path());
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
@@ -495,7 +494,7 @@ fn snapshot_dir_shallow(dir: &Path, vis: &Visibility<'_>) -> BTreeMap<String, En
             },
         );
     }
-    out
+    Ok(out)
 }
 
 fn is_symlink_or_missing(path: &Path) -> bool {
@@ -517,4 +516,45 @@ fn file_mtime_and_len(path: &Path) -> Option<(u128, u64)> {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     Some((mtime, meta.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::paths::unreadable;
+    use crate::workspace::{ExplorerViewMode, Workspace};
+
+    #[test]
+    fn a_folder_that_cannot_be_read_keeps_its_rows_and_its_solution() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        for file in ["one.sln", "Cargo.toml", "main.rs"] {
+            fs::write(root.join(file), "").unwrap();
+        }
+        let labels = |workspace: &Workspace| workspace.visible_rows().iter().map(|row| row.label.clone()).collect::<Vec<_>>();
+        let mut workspace = Workspace::open(root).unwrap();
+        workspace.set_view_mode(ExplorerViewMode::Folders);
+        let before = labels(&workspace);
+        assert!(before.len() == 3 && workspace.solution_tree().is_some());
+        // It was opened, which is an event as well.
+        workspace.check_changes_now();
+
+        unreadable::set(&[root]);
+        assert_eq!(workspace.check_changes_now(), []);
+        workspace.refresh();
+        assert_eq!(workspace.poll_changes(1.0), []);
+        assert_eq!(labels(&workspace), before);
+        assert!(workspace.solution_tree().is_some());
+        // One that is opened meanwhile has nothing to keep.
+        let mut late = Workspace::open(root).unwrap();
+        assert!(late.visible_rows().is_empty());
+
+        fs::write(root.join("new.rs"), "").unwrap();
+        unreadable::set(&[]);
+        workspace.poll_changes(1.0);
+        late.poll_changes(1.0);
+        assert!(labels(&workspace).contains(&"new.rs".to_string()) && late.solution_tree().is_some());
+        late.set_view_mode(ExplorerViewMode::Folders);
+        assert_eq!(labels(&late), labels(&workspace));
+    }
 }

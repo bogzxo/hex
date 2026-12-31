@@ -14,7 +14,7 @@ mod filter;
 mod format;
 mod ops;
 mod panel;
-mod paths;
+pub(crate) mod paths;
 pub(crate) mod quicklook;
 mod solution;
 mod tags;
@@ -22,6 +22,7 @@ mod tree;
 mod watch;
 mod xml;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -64,7 +65,7 @@ pub(crate) use ops::transfer_paths;
 pub(crate) use paths::{full_path, is_same_entry, paths_same};
 use paths::{
     file_name_str, file_stem_dotnet, folder_name, free_name, is_fs_root,
-    is_hex_workspace_file, is_project_file, is_solution_file, is_under, name_problem, path_key,
+    is_hex_workspace_file, is_project_file, is_solution_file, is_under, may_pass, name_problem, path_key,
     to_forward_slashes, trim_trailing_sep,
 };
 use tree::{TreeBuildContext, build_visible_rows};
@@ -136,6 +137,10 @@ pub struct Workspace {
     file_nesting: bool,
     filter: String,
     rows: Arc<Vec<TreeRow>>,
+    /// The folders that `rows` are from.
+    rows_of: Vec<PathBuf>,
+    /// Whether a file or folder couldn't be read for the projects or the rows. The next poll tries again.
+    is_unread: bool,
     clipboard: FileClipboard,
     undo_stack: Vec<UndoEntry>,
     last_made_extension: Option<String>,
@@ -184,6 +189,8 @@ impl Workspace {
             file_nesting: true,
             filter: String::new(),
             rows: Arc::default(),
+            rows_of: Vec::new(),
+            is_unread: false,
             clipboard: FileClipboard::new(),
             undo_stack: Vec::new(),
             last_made_extension: None,
@@ -229,7 +236,7 @@ impl Workspace {
             ws.solution_path = Some(full.clone());
             ws.solution_view = Some(true);
             ws.view_mode = ExplorerViewMode::Solution;
-            ws.solution_tree = SolutionTree::read(&full, None);
+            ws.solution_tree = SolutionTree::read(&full, None).ok();
             if let Some(sln) = &ws.solution_tree {
                 ws.expanded_virtual
                     .insert(format!("sln:root:{}", path_key(&sln.path)));
@@ -617,15 +624,26 @@ impl Workspace {
     }
 
     /// Re-detect solution, standalone project, and `Cargo.toml` metadata for the current folders.
+    /// What can't be read just now stays as it was.
     pub fn detect_projects(&mut self) {
-        let target_solution = self
-            .solution_path
-            .clone()
-            .filter(|p| p.is_file())
-            .or_else(|| only_solution_in(&self.folders));
+        let target_solution = match self.solution_path.clone().filter(|p| p.is_file()) {
+            Some(path) => Some(path),
+            None => only_solution_in(&self.folders).unwrap_or_else(|_| {
+                self.is_unread = true;
+                let known = self.solution_tree.as_ref().map(|tree| tree.path.clone());
+                known.filter(|path| path.parent().is_some_and(|folder| self.folders.iter().any(|open| open == folder)))
+            }),
+        };
 
         if let Some(sln_path) = target_solution {
-            let updated = SolutionTree::read(&sln_path, self.solution_tree.as_ref());
+            let updated = match SolutionTree::read(&sln_path, self.solution_tree.as_ref()) {
+                Ok(tree) => Some(tree),
+                Err(why) if may_pass(&why) => {
+                    self.is_unread = true;
+                    self.solution_tree.take().filter(|tree| tree.path == full_path(&sln_path))
+                }
+                Err(_) => None,
+            };
             if let Some(tree) = &updated {
                 self.expanded_virtual
                     .insert(format!("sln:root:{}", path_key(&tree.path)));
@@ -643,12 +661,15 @@ impl Workspace {
             }
         }
 
-        self.cargo_info = self
-            .folders
-            .first()
-            .map(|dir| dir.join("Cargo.toml"))
-            .filter(|p| p.is_file())
-            .and_then(|p| read_cargo_manifest(&p));
+        let manifest = self.folders.first().map(|dir| dir.join("Cargo.toml")).filter(|p| p.is_file());
+        self.cargo_info = manifest.and_then(|path| match read_cargo_manifest(&path) {
+            Ok(info) => Some(info),
+            Err(why) if may_pass(&why) => {
+                self.is_unread = true;
+                self.cargo_info.take().filter(|info| info.manifest_path == full_path(&path))
+            }
+            Err(_) => None,
+        });
     }
 
     /// Explicitly select a `.sln` or `.slnx` solution file for Solution view.
@@ -718,13 +739,16 @@ impl Workspace {
             file_nesting: self.file_nesting,
             filter: "",
             is_cut: &|p| self.clipboard.is_cut_path(p),
+            is_unread: &Cell::default(),
         };
         // The only folder has no row of its own.
         build_visible_rows(&ctx).into_iter().filter(|row| row.depth == 0).collect()
     }
 
     /// Rebuild the visible row cache from disk and solution state, preserving expansion and selection.
+    /// While a folder can't be read, the rows stay as they were.
     pub fn refresh_tree(&mut self) {
+        let is_unread = Cell::new(false);
         let ctx = TreeBuildContext {
             folders: &self.folders,
             solution: self.solution_tree.as_ref(),
@@ -740,8 +764,17 @@ impl Workspace {
             file_nesting: self.file_nesting,
             filter: &self.filter,
             is_cut: &|p| self.clipboard.is_cut_path(p),
+            is_unread: &is_unread,
         };
-        self.rows = Arc::new(build_visible_rows(&ctx));
+        let rows = build_visible_rows(&ctx);
+        if is_unread.get() {
+            self.is_unread = true;
+            if !self.rows.is_empty() && self.rows_of == self.folders {
+                return;
+            }
+        }
+        self.rows = Arc::new(rows);
+        self.rows_of.clone_from(&self.folders);
     }
 
     /// Refresh both project/solution metadata and the explorer tree, preserving
@@ -783,6 +816,10 @@ impl Workspace {
             },
         );
         self.apply_detected_events(&mut events);
+        if std::mem::take(&mut self.is_unread) {
+            self.detect_projects();
+            self.refresh_tree();
+        }
         events
     }
 

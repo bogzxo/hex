@@ -733,8 +733,13 @@ pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
 
 /// The entry scene of a HIDL game project (`entry_scene` in `project.hor`), if it names one.
 pub(crate) fn entry_scene(root: &Path) -> Option<String> {
-    let source = std::fs::read_to_string(root.join("project.hor")).ok()?;
-    reach::project_value(&source, "entry_scene").filter(|scene| !scene.is_empty())
+    read_entry_scene(root).ok().flatten()
+}
+
+/// The same for who has to know whether the project names none or can't be read just now.
+pub(crate) fn read_entry_scene(root: &Path) -> std::io::Result<Option<String>> {
+    let source = std::fs::read_to_string(root.join("project.hor"))?;
+    Ok(reach::project_value(&source, "entry_scene").filter(|scene| !scene.is_empty()))
 }
 
 /// The lean player may never be the IDE: refuses a file that is the running program or is not

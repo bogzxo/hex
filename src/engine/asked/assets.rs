@@ -106,7 +106,7 @@ fn has_words(path: &str, words: &[String]) -> bool {
 /// Finds files of a game and says what each of them is.
 pub(crate) fn find(root: &Path, wanted: &Wanted) -> Result<String, String> {
     let words: Vec<String> = wanted.query.as_deref().unwrap_or_default().split_whitespace().map(|word| word.to_lowercase().trim_end_matches('s').to_owned()).filter(|word| !word.is_empty()).collect();
-    let files: Vec<PathBuf> = AssetsDock::scan(root).into_iter().map(|(path, _)| path).collect();
+    let files = AssetsDock::scan(root).whole()?;
     let is_picture = |path: &Path| Category::path(path) == Some(Category::Sprites);
     let fits = |path: &&PathBuf| match (wanted.kind, Category::path(path)) {
         (Kind::Any, Some(kind)) => kind != Category::Scripts && kind != Category::Scenes,
@@ -200,7 +200,7 @@ fn measures(shape: &ThumbnailScene) -> String {
 /// An image of a file as a PNG, and what a line says about it.
 pub(crate) fn show(root: &Path, file: &Path) -> Result<(Vec<u8>, String), String> {
     let name = named(root, file);
-    let files: Vec<PathBuf> = AssetsDock::scan(root).into_iter().map(|(path, _)| path).collect();
+    let files = AssetsDock::scan(root).whole()?;
     let image = match Category::path(file) {
         Some(Category::Models) => ThumbnailScene::of_file(SIDE, root, &name)?.0.draw().ok_or_else(|| format!("{name} has nothing that can be seen."))?,
         Some(Category::Sprites) => thumbs::load_picture(file)?,
@@ -226,7 +226,7 @@ pub(crate) fn import(root: &Path, file: &Path) -> Result<String, String> {
     if file.starts_with(root) {
         return Err(format!("{} is in the project already.", named(root, file)));
     }
-    let files: Vec<PathBuf> = AssetsDock::scan(root).into_iter().map(|(path, _)| path).collect();
+    let files = AssetsDock::scan(root).whole()?;
     let there = incoming::bring(root, &files, file)?;
     Ok(format!("Copied it to {} {}", named(root, &there), about(root, &there, &files, true)).trim_end().to_owned())
 }

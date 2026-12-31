@@ -3,6 +3,7 @@
 //! natural sorting, filtering, expansion, and single/multi/range selection.
 //! Ported from `Hex.Dawn.HexExplorer.Files` and `Hex.Core.Projects.DotnetSolutionTree`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::workspace::filter::Visibility;
 use crate::workspace::ops::is_leftover;
 use crate::workspace::paths::{
-    file_name_str, folder_name, full_path, natural_cmp, path_key, paths_same,
+    file_name_str, folder_name, full_path, may_pass, natural_cmp, path_key, paths_same, read_dir,
 };
 use crate::workspace::solution::{SolutionFolder, SolutionProject, SolutionTree};
 use crate::workspace::tags::FinderTags;
@@ -254,6 +255,16 @@ pub(crate) struct TreeBuildContext<'a> {
     pub file_nesting: bool,
     pub filter: &'a str,
     pub is_cut: &'a dyn Fn(&Path) -> bool,
+    /// Set when a folder couldn't be read just now, so that its rows are missing.
+    pub is_unread: &'a Cell<bool>,
+}
+
+impl TreeBuildContext<'_> {
+    fn entries_of(&self, folder: &Path) -> impl Iterator<Item = fs::DirEntry> {
+        let missed = |why| self.is_unread.set(self.is_unread.get() || may_pass(&why));
+        let entries = read_dir(folder).map_err(missed).into_iter().flatten();
+        entries.filter_map(move |entry| entry.map_err(missed).ok())
+    }
 }
 
 /// Rebuild the flattened visible row list for the explorer.
@@ -471,11 +482,7 @@ fn compact_folder_chain(
 fn read_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (dirs, files);
-    };
-
-    for entry in entries.flatten() {
+    for entry in ctx.entries_of(dir) {
         let path = full_path(&entry.path());
         let Ok(file_type) = entry.file_type() else {
             continue;
@@ -499,16 +506,10 @@ fn count_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> usize {
 }
 
 fn dir_has_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in entries.flatten() {
+    ctx.entries_of(dir).any(|entry| {
         let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-        if !ctx.entries.hidden(&full_path(&entry.path()), is_dir) {
-            return true;
-        }
-    }
-    false
+        !ctx.entries.hidden(&full_path(&entry.path()), is_dir)
+    })
 }
 
 fn build_solution_rows(
@@ -854,6 +855,7 @@ mod tests {
             file_nesting: false,
             filter: "",
             is_cut: &|_| false,
+            is_unread: &Cell::default(),
         };
 
         let (dir_chain, label_chain, count_chain) =

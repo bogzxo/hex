@@ -2,13 +2,13 @@
 //! Ported from `Hex.Core.Projects.DotnetSolutions`, `DotnetSolutionTree`, and `DotnetProjects`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
+use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::workspace::paths::{
     file_name_str, file_stem_dotnet, full_path, has_ext, is_project_file, is_solution_file,
-    natural_cmp, path_key, paths_same,
+    may_pass, natural_cmp, path_key, paths_same, read_dir,
 };
 use crate::workspace::xml::{self, XmlElement};
 
@@ -97,9 +97,9 @@ pub struct SolutionTree {
 
 impl SolutionTree {
     /// Read a solution file, reusing projects from `before` whose file stamps have not changed.
-    pub fn read(solution: &Path, before: Option<&SolutionTree>) -> Option<Self> {
+    pub fn read(solution: &Path, before: Option<&SolutionTree>) -> io::Result<Self> {
         let full = full_path(solution);
-        let text = fs::read_to_string(&full).ok()?;
+        let text = fs::read_to_string(&full)?;
         let folder = full
             .parent()
             .map(Path::to_path_buf)
@@ -146,7 +146,7 @@ impl SolutionTree {
             tree.configurations.push("Release".to_string());
         }
         tree.root.sort_recursive();
-        Some(tree)
+        Ok(tree)
     }
 
     /// Every project in the solution across all solution folders.
@@ -803,11 +803,15 @@ fn collect_slnx_projects(element: &XmlElement, out: &mut Vec<String>) {
 }
 
 /// Discover solutions at the top level of the given folders (`.slnx` supersedes `.sln` of the same name).
-pub fn solutions_in(folders: &[PathBuf]) -> Vec<PathBuf> {
+///
+/// Fails if one of them can't be read just now.
+pub fn solutions_in(folders: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for folder in folders {
-        let Ok(entries) = fs::read_dir(folder) else {
-            continue;
+        let entries = match read_dir(folder) {
+            Ok(entries) => entries,
+            Err(why) if may_pass(&why) => return Err(why),
+            Err(_) => continue,
         };
         let mut here: Vec<PathBuf> = entries
             .flatten()
@@ -828,17 +832,13 @@ pub fn solutions_in(folders: &[PathBuf]) -> Vec<PathBuf> {
             found.push(solution.clone());
         }
     }
-    found
+    Ok(found)
 }
 
 /// Return the sole top-level solution across `folders`, or `None` for zero or multiple.
-pub fn only_solution_in(folders: &[PathBuf]) -> Option<PathBuf> {
-    let found = solutions_in(folders);
-    if found.len() == 1 {
-        found.into_iter().next()
-    } else {
-        None
-    }
+pub fn only_solution_in(folders: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+    let found = solutions_in(folders)?;
+    Ok(if found.len() == 1 { found.into_iter().next() } else { None })
 }
 
 /// Find the default build target in a folder (`.slnx` > `.sln` > SDK `*.*proj` > 2 levels down).
@@ -960,8 +960,8 @@ pub struct CargoPackageInfo {
 }
 
 /// Parse lightweight metadata (`[package]`, `[workspace].members`, `[dependencies]` keys) from `Cargo.toml`.
-pub fn read_cargo_manifest(path: &Path) -> Option<CargoPackageInfo> {
-    let text = fs::read_to_string(path).ok()?;
+pub fn read_cargo_manifest(path: &Path) -> io::Result<CargoPackageInfo> {
+    let text = fs::read_to_string(path)?;
     let mut section = String::new();
     let mut package_name = None;
     let mut edition = None;
@@ -1021,7 +1021,7 @@ pub fn read_cargo_manifest(path: &Path) -> Option<CargoPackageInfo> {
 
     dependencies.sort_by(|a, b| natural_cmp(a, b));
 
-    Some(CargoPackageInfo {
+    Ok(CargoPackageInfo {
         manifest_path: full_path(path),
         package_name,
         edition,

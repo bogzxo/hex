@@ -1,4 +1,41 @@
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
+
+/// What is in a folder. All that follows a project looks at its folders through this, so that a test can make one unreadable.
+pub(crate) fn read_dir(folder: &Path) -> io::Result<fs::ReadDir> {
+    #[cfg(test)]
+    if unreadable::is(folder) {
+        return Err(io::Error::other("too many open files"));
+    }
+    fs::read_dir(folder)
+}
+
+/// Whether a read failed because the file or folder isn't there. Any other failure says nothing about that.
+pub(crate) fn is_gone(why: &io::Error) -> bool {
+    matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+/// Whether the same read may work in a moment, as with too many open files. Without permission it never does.
+pub(crate) fn may_pass(why: &io::Error) -> bool {
+    !is_gone(why) && !matches!(why.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData)
+}
+
+/// Folders that can't be read for a while, in the thread of a test.
+#[cfg(test)]
+pub(crate) mod unreadable {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local!(static FOLDERS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) });
+
+    pub(crate) fn set(folders: &[&Path]) {
+        FOLDERS.with_borrow_mut(|all| *all = folders.iter().map(|folder| super::full_path(folder)).collect());
+    }
+
+    pub(super) fn is(folder: &Path) -> bool {
+        FOLDERS.with_borrow(|all| all.contains(&super::full_path(folder)))
+    }
+}
 
 /// Normalize a path to an absolute path without resolving symlinks or adding
 /// Windows verbatim (`\\?\`) prefixes, and without one it came with. Resolves `.` and `..` lexically.

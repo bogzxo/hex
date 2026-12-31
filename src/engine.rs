@@ -129,6 +129,8 @@ use together::Bases;
 use typing::{Editor, Typed};
 use viewport::{Ghost, Overlay, Viewport};
 
+use crate::workspace::paths::{is_gone, may_pass};
+
 /// The smallest an entity can be on screen for the travelling picture to land on it.
 const ICON_MIN: f32 = 16.0;
 
@@ -761,6 +763,8 @@ pub(crate) struct EngineWorkspaceView {
     unread: Option<Unread>,
     /// The scene the project says the game starts with.
     first_scene: Option<PathBuf>,
+    /// Whether `project.hor` couldn't be read for it.
+    first_scene_unread: bool,
     /// Whether the folder is trusted, so that its models may be cooked before a scene shows them.
     is_trusted: bool,
     /// Notices what other programs do in the folder of the project.
@@ -882,6 +886,7 @@ impl EngineWorkspaceView {
             files_unsure: false,
             unread: None,
             first_scene: None,
+            first_scene_unread: false,
             is_trusted: false,
             lister: Lister::alone(),
             play_keep: false,
@@ -986,7 +991,7 @@ impl EngineWorkspaceView {
 
     fn refresh_files(&mut self) {
         let _slow = SlowRender::scope("the files of a project", "list");
-        let listing = self.root.as_deref().map(Listing::of).unwrap_or_default();
+        let listing = self.root.as_deref().map(|root| Listing::since(self.lister.known(), root)).unwrap_or_default();
         self.show_files(listing.paths());
         self.lister.start(listing);
         self.read_first_scene();
@@ -1046,6 +1051,9 @@ impl EngineWorkspaceView {
             return FolderNews::default();
         }
         let Some(root) = self.root.clone() else { return FolderNews::default() };
+        if self.first_scene_unread {
+            self.read_first_scene();
+        }
         let Some((now, changes)) = self.lister.poll(&root) else { return FolderNews::default() };
         // The open documents may be among them, so their files are looked at right after this.
         self.files_seen.0 = None;
@@ -1158,7 +1166,20 @@ impl EngineWorkspaceView {
     }
 
     fn read_first_scene(&mut self) {
-        self.first_scene = self.root.as_deref().and_then(|root| Some(root.join(publish::entry_scene(root)?)));
+        self.first_scene_unread = false;
+        let Some(root) = self.root.as_deref() else {
+            self.first_scene = None;
+            return;
+        };
+        match publish::read_entry_scene(root) {
+            Ok(scene) => self.first_scene = scene.map(|scene| root.join(scene)),
+            // The one of this project stays until its file can be read again.
+            Err(why) if may_pass(&why) => {
+                self.first_scene_unread = true;
+                self.first_scene.take_if(|scene| !scene.starts_with(root));
+            }
+            Err(_) => self.first_scene = None,
+        }
     }
 
     /// The scene the game starts with and its place in the list of scenes, while it is there.
@@ -1382,7 +1403,14 @@ impl EngineWorkspaceView {
                 self.files_unsure = true;
                 continue;
             }
-            let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
+            let stamp = match std::fs::metadata(path) {
+                Ok(file) => (file.modified().ok(), file.len()),
+                Err(why) if is_gone(&why) => (None, 0),
+                Err(_) => {
+                    self.files_unsure = true;
+                    continue;
+                }
+            };
             let before = seen.get(path);
             // Many programs delete a file and write it anew, so only one that is still missing at the next look is
             // gone. A length says which look it is.

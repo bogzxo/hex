@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use horizon::terrain::tile_of_name;
 
-use super::assets_dock::Category;
-use super::listing::{Listing, Stamp};
+use super::assets_dock::{AssetsDock, Category};
+use super::listing::Stamp;
 
 /// Folders in folders that are looked into, as the dock does.
 const DEEPEST: usize = 24;
@@ -203,7 +203,9 @@ impl Names {
     /// Writes the new names into the files of the project, without those that `has` says somebody else takes care of.
     /// Gives each file that had one, and what went wrong with it.
     pub fn write(&self, root: &Path, has: impl Fn(&Path) -> bool) -> Vec<(PathBuf, Result<(), String>)> {
-        let files = Listing::of(root).files.into_iter().map(|(path, _)| path).chain([root.join("project.hor")]);
+        let scan = AssetsDock::scan(root);
+        let unread: Vec<_> = scan.failures().map(|(path, why)| (path.to_path_buf(), Err(why))).collect();
+        let files = scan.files.into_iter().map(|(path, _)| path).chain([root.join("project.hor")]);
         let texts = files.filter(|path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor")) && !has(path));
         let named = texts.filter_map(|path| {
             let (text, _) = self.apply(&std::fs::read_to_string(&path).ok()?)?;
@@ -211,7 +213,7 @@ impl Names {
             let written = crate::editor::write_note(&path, text.as_bytes()).map_err(std::io::Error::from);
             Some((path, written.map_err(|error| error.to_string())))
         });
-        named.collect()
+        named.chain(unread).collect()
     }
 }
 

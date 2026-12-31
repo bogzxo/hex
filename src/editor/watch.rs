@@ -59,7 +59,7 @@ pub fn check_disk_change(
     last_encoding: TextEncoding,
     last_stamp: Option<FileStamp>,
 ) -> Option<ExternalChangeState> {
-    if !path.exists() {
+    if path.try_exists().is_ok_and(|is_there| !is_there) {
         return Some(ExternalChangeState::Deleted);
     }
 
