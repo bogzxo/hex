@@ -270,7 +270,7 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 
 ## Clothes module
 
-The optional Clothes module has garments that fit the Woman character. If it is installed, the Outfit page shows them with the badge **Module**. Double-click a garment or drag it onto the figure to wear it. Hex copies its folder into `clothes` in the project, with a `.credits.json` file beside each model, so the project and an exported game don't need the module. Files of the project aren't overwritten: if another file has the same name, the copy gets a folder with a number, such as `clothes/flats_2`. Without the module, choose **Install…** in the Outfit page to open the modules of the installer.
+The optional Clothes module has garments that fit the Woman character. If it is installed, the Outfit page shows them with the badge **Module**. Double-click a garment or drag it onto the figure to wear it. Hex copies its folder into `clothes` in the project, with a `.credits.json` file beside each model, so the project and an exported game don't need the module. Files of the project aren't overwritten: if another file has the same name, the copy gets a folder with a number, such as `clothes/flats_2`. Then choose **Detect Covers**, because other garments name the measured zones by the first folder. Without the module, choose **Install…** in the Outfit page to open the modules of the installer.
 
 ## Garment layers
 

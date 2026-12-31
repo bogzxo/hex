@@ -440,21 +440,22 @@ impl Outfit {
         self.changed();
     }
 
-    /// Puts a garment on in place of those that can't be worn with it, or takes it off.
+    /// Puts a garment on in place of those that can't be worn with it, or takes it off. Garments that a module brought as a set go together.
     fn toggle(&mut self, garment: &AssetPath) {
-        let Some(file) = self.now.files.get(garment).cloned() else { return };
-        self.step(None);
+        if !self.now.files.contains_key(garment) {
+            return;
+        }
+        let set = self.set_with(garment);
         if self.is_worn(garment) {
-            self.now.worn.retain(|own| own.garment != *garment);
-            self.hidden.remove(garment);
+            self.step(None);
+            self.now.worn.retain(|own| !set.contains(&own.garment));
+            self.hidden.retain(|path| !set.contains(path));
         } else {
-            self.put_on(garment, &file);
+            self.wear_together(&set);
         }
     }
 
-    fn put_on(&mut self, garment: &AssetPath, file: &GarmentFile) {
-        let files = &self.now.files;
-        self.now.worn.retain(|own| files.get(&own.garment).is_none_or(|other| !file.replaces(other)));
+    fn put_on(&mut self, garment: &AssetPath) {
         self.hidden.remove(garment);
         self.now.worn.push(Garment3D { garment: garment.clone(), ..Garment3D::default() });
     }
@@ -820,9 +821,15 @@ impl PageModel for Outfit {
     }
 
     fn held(&self) -> Option<CarriedCard> {
+        let replaces = |gone: &mut dyn Iterator<Item = AssetPath>| {
+            let gone: BTreeSet<_> = gone.collect();
+            let names: Vec<_> = self.now.worn.iter().filter(|own| gone.contains(&own.garment)).map(|own| spoken(&own.garment)).collect();
+            (!names.is_empty()).then(|| format!("Replaces {}", names.join(" and ")))
+        };
         if let Some(garment) = &self.installed.lifts {
             let file = self.installed.offered.get(garment)?;
-            let does = vec![format!("Drop to copy it into the project and wear it as {}", file.slot.name())];
+            let mut does = vec![format!("Drop to copy it into the project and wear it as {}", file.slot.name())];
+            does.extend(replaces(&mut self.installed.set_of(garment).flat_map(|file| self.replaced_by(file, &[]))));
             let image = self.offer_shot(garment, file).shot.map(|shot| shot.over(f32::MAX).clone());
             return Some(CarriedCard { name: spoken(garment), says: self.says(file), image, does });
         }
@@ -831,10 +838,9 @@ impl PageModel for Outfit {
         let does = if self.is_worn(garment) {
             vec!["Already worn".to_owned()]
         } else {
-            let replaced = self.now.worn.iter().filter(|own| self.now.files.get(&own.garment).is_some_and(|other| file.replaces(other)));
-            let replaced = replaced.map(|own| spoken(&own.garment)).collect::<Vec<_>>().join(" and ");
-            let wears = format!("Drop to wear as {}", file.slot.name());
-            if replaced.is_empty() { vec![wears] } else { vec![wears, format!("Replaces {replaced}")] }
+            let set = self.set_with(garment);
+            let mut gone = set.iter().flat_map(|own| self.replaced_by(&self.now.files[own], &set));
+            std::iter::once(format!("Drop to wear as {}", file.slot.name())).chain(replaces(&mut gone)).collect()
         };
         let image = self.shot(garment, file).shot.map(|shot| shot.over(f32::MAX).clone());
         Some(CarriedCard { name: spoken(garment), says: self.says(file), image, does })
