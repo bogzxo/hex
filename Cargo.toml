@@ -109,6 +109,10 @@ pollster = "1"
 # What Hex writes has to be what the formatter of the language makes of it.
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
 
+[target.'cfg(unix)'.dev-dependencies]
+# A test runs out of open files.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+
 [features]
 # Counts what each frame allocates, for `cargo bench --bench speed`.
 allocation-counts = ["horizon/allocation-counts"]

@@ -1245,6 +1245,7 @@ dependencies = [
  "minisign",
  "minisign-verify",
  "rpassword",
+ "rustix 1.1.6",
  "scrypt",
  "self-replace",
  "serde",
@@ -1371,6 +1372,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "log",
+ "rustix 1.1.6",
  "serde",
  "wasm-bindgen",
  "web-sys",

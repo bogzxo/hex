@@ -1814,6 +1814,7 @@ dependencies = [
  "rfd",
  "roxmltree",
  "rusqlite",
+ "rustix 1.1.6",
  "rustls",
  "rustls-platform-verifier",
  "saphyr",
@@ -2102,6 +2103,7 @@ version = "0.1.0"
 dependencies = [
  "glam 0.34.3",
  "log",
+ "rustix 1.1.6",
  "serde",
  "wasm-bindgen",
  "web-sys",

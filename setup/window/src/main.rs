@@ -56,6 +56,7 @@ pub fn config() -> EngineConfig {
 }
 
 fn main() -> Result<(), horizon::RunError> {
+    horizon::core::allow_many_open_files();
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     if is_quiet(&arguments) {
         quietly(&arguments);
