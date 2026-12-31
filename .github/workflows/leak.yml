@@ -1,0 +1,41 @@
+# Publishes on macOS with a hard limit of open files and counts them. It publishes nothing to anybody.
+name: Open files on macOS
+
+on:
+  push:
+    branches: [leak-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: leak-trial
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  leak:
+    name: ${{ matrix.sample }} on macos-26
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [bistro, forest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish and count
+        run: python3 -X utf8 .github/update/leak.py 5.2.0 ${{ matrix.sample }} 2>&1 | tee result.txt; exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: leak-${{ matrix.sample }}
+          path: |
+            seen
+            result.txt
+          retention-days: 10
