@@ -105,7 +105,14 @@ pub(super) fn paint(
     hits: &mut Vec<Region>,
 ) -> Tracks {
     let pointer = pointer.filter(|_| !busy);
-    let wide = if lines.iter().any(|line| matches!(line, Line::NamedPick(..) | Line::Swatches(..))) { 292.0 } else { WIDE };
+    let wide = if lines.iter().any(|line| {
+        matches!(line, Line::NamedPick(..) | Line::Swatches(..))
+            || matches!(line, Line::Footer(all, _) if all.len() >= 3)
+    }) {
+        292.0
+    } else {
+        WIDE
+    };
     let wide = wide.min((below.width - plates::AWAY * 2.0).max(0.0));
     let lines = if stands.is_folded { &lines[..lines.len().min(1)] } else { lines };
     let inside = wide - EDGE * 2.0;

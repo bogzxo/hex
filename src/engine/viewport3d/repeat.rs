@@ -189,6 +189,7 @@ fn tidy(metres: f32) -> f32 {
 impl EngineWorkspaceView {
     /// Opens the panel for copies of what is chosen, and shows the first ones.
     pub(in super::super) fn begin_array(&mut self) {
+        self.end_ruin(true);
         self.end_array(true);
         self.end_scatter(true);
         let chosen = self.chosen();
@@ -286,6 +287,7 @@ impl EngineWorkspaceView {
             Part::Grip => {}
             part if view.growing.is_some() => self.press_growth(part),
             part if view.copies.is_none() && view.scattering.is_some() => self.press_scatter(part),
+            part if view.copies.is_none() && view.ruining.is_some() => self.press_ruin(part),
             part if view.copies.is_none() && view.breaking.is_some() => self.press_break(part),
             part if view.copies.is_none() && view.kit.is_some() => self.press_kit(part),
             part if view.copies.is_none() && view.art.is_some() => self.press_art(part),
@@ -308,6 +310,9 @@ impl EngineWorkspaceView {
         let Some(view) = self.view3d.get_mut() else { return };
         if view.growing.is_some() {
             return self.slide_growth(which, x);
+        }
+        if view.copies.is_none() && view.scattering.is_none() && view.ruining.is_some() {
+            return self.slide_ruin(which, x);
         }
         if view.copies.is_none() && view.scattering.is_none() && view.breaking.is_some() {
             return self.slide_break(which, x);

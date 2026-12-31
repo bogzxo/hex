@@ -229,6 +229,11 @@ impl Growing {
                 self.state = SurfaceState::Error("Can't paint: Mesh3D is disabled or has no asset.".into());
                 return;
             }
+            GrowthStatus::ModelFailed(why) => {
+                let reason = why.trim_end_matches('.');
+                self.state = SurfaceState::Error(format!("Can't paint: model failed to load ({reason})."));
+                return;
+            }
             GrowthStatus::InvalidScale => {
                 self.state = SurfaceState::Error("Can't paint: model scale is zero or invalid.".into());
                 return;

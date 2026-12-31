@@ -233,6 +233,12 @@ impl Measurer {
         super::super::cutting::apply(&self.view.library.root, &self.view.scene, document, index, height, goes_on)
     }
 
+    pub fn apply_ruin(&mut self, document: &mut Document, index: usize, kinds: &str, goes_on: &dyn Fn() -> bool) -> Result<super::super::ruining::AppliedRuin, String> {
+        self.view.read_now(document);
+        let height = |_: &Document, x, y, z| self.cut_height(index, x, y, z);
+        super::super::ruining::apply(&self.view.library.root, &self.view.scene, document, index, kinds, height, goes_on)
+    }
+
     pub(super) fn cut_height(&self, index: usize, x: f32, y: f32, z: f32) -> Option<f32> {
         self.levels(Vec3::new(x, y, z), Some(index)).into_iter().find(|level| level.height <= y).map(|level| level.height)
     }

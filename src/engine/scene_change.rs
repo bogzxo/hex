@@ -13,14 +13,16 @@ use super::viewport3d::Viewport3D;
 pub(super) enum SceneChange {
     Shape(Option<Vec<String>>),
     Cut(Vec<String>),
+    Ruin(Vec<String>),
     Growth,
 }
 
 impl SceneChange {
-    fn finished(self, view: &mut Viewport3D, result: &Result<(), String>) {
+    fn finished(self, view: &mut Viewport3D, result: &Result<(), String>, note: Option<&str>) {
         match self {
             Self::Shape(open) => view.shape_write_finished(open, result),
-            Self::Cut(of) => view.cut_write_finished(&of, result),
+            Self::Cut(of) => view.cut_write_finished(&of, result, note),
+            Self::Ruin(of) => view.ruin_write_finished(&of, result),
             Self::Growth => {}
         }
     }
@@ -29,6 +31,7 @@ impl SceneChange {
         match self {
             Self::Shape(_) => view.shape_write_discarded(),
             Self::Cut(of) => view.cut_write_discarded(of),
+            Self::Ruin(of) => view.ruin_write_discarded(of),
             Self::Growth => {}
         }
     }
@@ -106,6 +109,14 @@ impl EngineWorkspaceView {
         })
     }
 
+    pub(super) fn ruin_saving(&self) -> bool {
+        self.saves.shape_save.as_ref().is_some_and(|save| {
+            matches!(save.change, SceneChange::Ruin(_))
+                && !save.discarded
+                && self.document.as_ref().is_some_and(|doc| doc.path == save.path)
+        })
+    }
+
     pub(super) fn shape_saving_path(&self) -> Option<PathBuf> {
         self.saves.shape_save.as_ref().filter(|save| !save.discarded || save.save_scene).map(|save| save.path.clone())
     }
@@ -127,6 +138,7 @@ impl EngineWorkspaceView {
             let changed = match save.change {
                 SceneChange::Shape(_) => "The scene changed while the shape was saving. Apply the edit again.",
                 SceneChange::Cut(_) => "The scene changed while the cut was being applied. Try again.",
+                SceneChange::Ruin(_) => "The scene changed while the ruin was being applied. Try again.",
                 SceneChange::Growth => "The scene changed while the growth preset was being saved. Try again.",
             };
             let document = document.filter(|doc| (!shown || !self.running) && doc.revision() == save.revision)
@@ -160,7 +172,7 @@ impl EngineWorkspaceView {
             self.choose(vec![index]);
         }
         if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == save.path) {
-            save.change.finished(view, &result);
+            save.change.finished(view, &result, note.as_deref());
         }
         if let Some(note) = note {
             self.push_console(note, false);
@@ -174,6 +186,15 @@ impl EngineWorkspaceView {
 
     pub(super) fn stop_cut(&mut self) -> bool {
         if !self.cut_saving() {
+            return false;
+        }
+        let path = self.document.as_ref().unwrap().path.clone();
+        self.stop_scene_change(&path, true);
+        true
+    }
+
+    pub(super) fn stop_ruin(&mut self) -> bool {
+        if !self.ruin_saving() {
             return false;
         }
         let path = self.document.as_ref().unwrap().path.clone();

@@ -8,9 +8,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::assets3d::{AssetPath, BakeState, CutsOf, MadeMesh, Whole, cut_state};
-use horizon::blockout3d::pieces::{RegionShape, Removed};
-use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, PrototypeBlock3D, block_tree, cuts_of};
+use horizon::assets3d::{AssetPath, BakeState, CutModel, CutsOf, MadeMesh, Whole, cut_state};
+use horizon::blockout3d::pieces::{MASONRY_MAX, MASONRY_MIN, RegionShape, Removed};
+use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, PrototypeBlock3D, block_tree, cuts_of, ruin_of};
 use horizon::render3d::nanite::CollisionMesh;
 use horizon::scene::{ComponentId, EntityId};
 use horizon::scene_view::CameraSight;
@@ -41,6 +41,7 @@ const THICKNESS: u8 = 88;
 const CHUNKS: u8 = 89;
 const SEED: u8 = 90;
 pub(super) const ADD: u8 = 91;
+const REMOVE_CUT: u8 = 92;
 const NEW: u8 = 93;
 const STATUS: u8 = 96;
 pub(in crate::engine) const SAVED_FIRST: u8 = 97;
@@ -48,6 +49,11 @@ const SAVED_ROWS: usize = 3;
 const SUPPORT_WIDTH: u8 = 100;
 pub(super) const APPLY_ALL: u8 = 101;
 const ADVANCED: u8 = 108;
+const MASONRY: u8 = 109;
+const MASONRY_X: u8 = 110;
+const MASONRY_Y: u8 = 111;
+const MASONRY_Z: u8 = 112;
+const BRICK_STEP: (f32, f32) = (MASONRY_MIN, MASONRY_MAX);
 
 #[derive(Clone, Copy)]
 enum Edit {
@@ -104,6 +110,7 @@ pub(super) struct Regions {
     wheel: f32,
     pub(super) writing: bool,
     error: Option<String>,
+    note: Option<String>,
     bake: Option<BakeState>,
     not_applied: bool,
     checking: Option<Receiver<BakeState>>,
@@ -185,10 +192,20 @@ impl Regions {
             self.bake = Some(if cut.baked.is_empty() { BakeState::Missing } else { BakeState::Outdated });
             return Some(0.0);
         };
+        let ruin = ruin_of(&scene.world, id);
         let (tell, answer) = channel();
         let root = root.to_owned();
         let baked = cut.baked.clone();
-        let work = move || { _ = tell.send(cut_state(&root, &recipe, &baked)); };
+        let work = move || {
+            let state = match ruin {
+                Some((base, ruin)) => match CutModel::ruin_cuts_of(&root, &base, &ruin) {
+                    Ok(combined) => cut_state(&root, &combined, &baked),
+                    Err(_) => BakeState::Missing,
+                },
+                None => cut_state(&root, &recipe, &baked),
+            };
+            _ = tell.send(state);
+        };
         if std::thread::Builder::new().name("hex-cut-bake-check".into()).spawn(work).is_ok() {
             self.checking = Some(answer);
             Some(LOADING)
@@ -203,18 +220,21 @@ impl Regions {
     }
 
     pub(super) fn follow_preview(&mut self, view: &mut Viewport3D, document: &Document, index: usize, id: EntityId) -> Option<f32> {
+        if view.ruining.is_some() {
+            return None;
+        }
         let saved = self.selected.as_ref().and_then(|name| self.saved.iter().find(|(known, _)| known == name));
         let unchanged = saved.is_some_and(|(_, cut)| *cut == self.draft);
         if !self.placed || self.writing || self.unused.reviewing() || unchanged {
             self.preview = None;
-            view.stage.extractor.set_cut_draft(None);
+            view.set_cut_draft(None);
             return None;
         }
         let revision = document.revision();
         let new = self.preview.as_ref().is_none_or(|old| old.revision != revision || old.cut != self.draft || old.selected != self.selected);
         if new {
             self.preview = Some(DraftPreview { revision, cut: self.draft.clone(), selected: self.selected.clone(), changed: Instant::now(), asked: false });
-            view.stage.extractor.set_cut_draft(None);
+            view.set_cut_draft(None);
         }
         let preview = self.preview.as_mut()?;
         if preview.asked {
@@ -225,7 +245,7 @@ impl Regions {
         }
         preview.asked = true;
         let recipe = cut_draft(view, document, index, id, preview);
-        view.stage.extractor.set_cut_draft(recipe);
+        view.set_cut_draft(recipe);
         Some(0.0)
     }
 
@@ -319,16 +339,18 @@ impl Regions {
         lines.push(Line::Menu(INTERIOR, "Inside", inside.to_owned(), "Texture of the fracture surface"));
         lines.push(Line::Section(""));
         let rubble = cut.removed == CutRemoved3D::Rubble;
+        let follows_bricks = cut.shape != RegionShape::Stroke && cut.masonry.min_element() > 0.0;
         lines.push(Line::NamedPick(REMOVED, "Pieces", &BEHAVIOR, usize::from(rubble), "What becomes of the removed part"));
-        if rubble {
+        if rubble && !follows_bricks {
             lines.push(Line::Number(CHUNKS, "Chunks", cut.chunks.to_string(), share_of(COUNT, cut.chunks as f32), "Approximate number of rubble pieces"));
         }
         lines.push(Line::NumberAction { which: SEED, name: "Seed", value: cut.seed.to_string(), action: SEED, label: "Reseed" });
         if !self.saved.is_empty() {
             lines.push(Line::Section("Cuts"));
             let rows = self.saved.iter().enumerate().skip(self.first).take(SAVED_ROWS).map(|(index, (name, cut))| {
+                let is_bricks = cut.shape != RegionShape::Stroke && cut.masonry.min_element() > 0.0;
                 let result = if cut.removed == CutRemoved3D::Rubble {
-                    format!("{} chunks", cut.chunks)
+                    if is_bricks { "Bricks".to_owned() } else { format!("{} chunks", cut.chunks) }
                 } else {
                     "Vanish".to_owned()
                 };
@@ -339,10 +361,22 @@ impl Regions {
             lines.push(Line::Choices { which: SAVED_FIRST, first: self.first, total: self.saved.len(), rows });
         }
         lines.push(Line::Switch(PLACE, if cut.shape == RegionShape::Stroke { "Draw Stroke" } else { "Place Region" }, self.picking, "Place the cut in the viewport"));
-        lines.push(Line::Add(ADVANCED, if self.advanced { "Hide Advanced" } else { "Advanced" }, "Thickness and support settings"));
+        lines.push(Line::Add(ADVANCED, if self.advanced { "Hide Advanced" } else { "Advanced" }, "Thickness, support, and brick course settings"));
         if self.advanced {
             lines.push(Line::Number(THICKNESS, "Thickness", format!("{} m", number(cut.thickness)), share_of(THICK, cut.thickness), "Thickness of flat surfaces where they break"));
             lines.push(Line::Number(SUPPORT_WIDTH, "Support Width", format!("{} m", number(cut.support_width)), (cut.support_width / MOST_SUPPORT).clamp(0.0, 1.0), "Narrow supports break away. Wider supports can fail under load."));
+            if cut.shape != RegionShape::Stroke {
+                lines.push(Line::Switch(MASONRY, "Follow Bricks", follows_bricks, "Step the cut edge and rubble along brick courses (adjust masonry_origin in Inspector to align joints)"));
+                if follows_bricks {
+                    let brick = |id, name, value| Line::Number(id, name, format!("{} m", number(value)), share_of(BRICK_STEP, value), "Masonry joint spacing in meters (0.025 to 0.6 m)");
+                    lines.push(brick(MASONRY_X, "Brick Width", cut.masonry.x));
+                    lines.push(brick(MASONRY_Y, "Course Height", cut.masonry.y));
+                    lines.push(brick(MASONRY_Z, "Brick Depth", cut.masonry.z));
+                }
+            }
+        }
+        if let Some(note) = &self.note {
+            lines.push(Line::Note(note.clone()));
         }
         match self.bake {
             Some(BakeState::UpToDate) => lines.push(Line::Said(STATUS, "Up to date".into(), "")),
@@ -355,6 +389,7 @@ impl Regions {
         let mut buttons = Vec::new();
         if self.selected.is_some() {
             buttons.push((NEW, "New".into(), "Start another region"));
+            buttons.push((REMOVE_CUT, "Remove Cut".into(), "Remove the selected cut"));
         }
         let primary = if self.placed {
             let name = if self.selected.is_some() { "Apply" } else { "Add Cut" };
@@ -384,6 +419,9 @@ impl Regions {
             JAGGED => number(cut.jaggedness * 100.0),
             THICKNESS => number(cut.thickness),
             SUPPORT_WIDTH => number(cut.support_width),
+            MASONRY_X => number(cut.masonry.x),
+            MASONRY_Y => number(cut.masonry.y),
+            MASONRY_Z => number(cut.masonry.z),
             CHUNKS => cut.chunks.to_string(),
             SEED => cut.seed.to_string(),
             _ => return None,
@@ -411,6 +449,9 @@ impl Regions {
             JAGGED => cut.jaggedness = (value / 100.0).clamp(0.0, 1.0),
             THICKNESS => cut.thickness = value.clamp(THICK.0, THICK.1),
             SUPPORT_WIDTH => cut.support_width = value.clamp(0.0, MOST_SUPPORT),
+            MASONRY_X => cut.masonry.x = value.clamp(BRICK_STEP.0, BRICK_STEP.1),
+            MASONRY_Y => cut.masonry.y = value.clamp(BRICK_STEP.0, BRICK_STEP.1),
+            MASONRY_Z => cut.masonry.z = value.clamp(BRICK_STEP.0, BRICK_STEP.1),
             _ => return Err("This field is no longer available."),
         }
         Ok(())
@@ -427,6 +468,9 @@ impl Regions {
             JAGGED => cut.jaggedness = (share * 100.0).round() / 100.0,
             THICKNESS => cut.thickness = grown(THICK, share),
             SUPPORT_WIDTH => cut.support_width = (share.clamp(0.0, 1.0) * MOST_SUPPORT * 100.0).round() / 100.0,
+            MASONRY_X => cut.masonry.x = grown(BRICK_STEP, share),
+            MASONRY_Y => cut.masonry.y = grown(BRICK_STEP, share),
+            MASONRY_Z => cut.masonry.z = grown(BRICK_STEP, share),
             CHUNKS => cut.chunks = grown(COUNT, share).round() as u32,
             _ => {}
         }
@@ -707,6 +751,9 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn type_cut_number(&mut self, which: u8, value: &str) -> Result<(), &'static str> {
+        if self.view3d.get_mut().as_ref().is_some_and(|view| view.ruining.is_some()) {
+            return self.type_ruin_number(which, value);
+        }
         let state = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut())
             .map(|open| &mut open.region).filter(|state| state.active && !state.writing)
             .ok_or("This cut is no longer open.")?;
@@ -714,6 +761,7 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn begin_region(&mut self) {
+        self.end_ruin(true);
         self.end_growth(true);
         self.end_array(true);
         self.end_scatter(true);
@@ -782,6 +830,13 @@ impl EngineWorkspaceView {
             Part::Press(INTERIOR) => self.offer(super::Offers::Interiors),
             Part::Press(SEED) => state.draft.seed = state.draft.seed.wrapping_add(1),
             Part::Press(ADVANCED) => state.advanced = !state.advanced,
+            Part::Press(MASONRY) => {
+                state.draft.masonry = if state.draft.masonry.min_element() > 0.0 {
+                    Vec3::ZERO
+                } else {
+                    Vec3::new(0.20, 0.08, 0.20)
+                };
+            }
             Part::Number(which) => {
                 if let Some(value) = state.number(which) {
                     self.begin_edit(super::super::super::Edit::ToolNumber(which), value);
@@ -795,6 +850,7 @@ impl EngineWorkspaceView {
                 state.fresh();
                 state.picking = true;
             }
+            Part::Press(REMOVE_CUT) if state.selected.is_some() => self.apply_region(Edit::Remove),
             Part::Press(ADD) if state.placed => self.apply_region(Edit::Draft),
             Part::Press(APPLY_ALL) => self.apply_region(Edit::ApplyAll),
             _ => {}
@@ -933,6 +989,7 @@ impl EngineWorkspaceView {
         let state = &mut open.region;
         let (draft, selected) = (state.draft.clone(), state.selected.clone());
         state.error = None;
+        state.note = None;
         state.picking = false;
         let started = self.start_scene_change(SceneChange::Cut(of), move |root, document, cancel| {
             let part = selected.and_then(|name| {
@@ -953,9 +1010,9 @@ impl EngineWorkspaceView {
                         let fields: Vec<_> = fields.iter().map(|(key, value)| (*key, value.as_str())).collect();
                         cutting::add(document, index, &fields)?;
                     }
-                    cutting::has_enabled_cut(document, index)
+                    cutting::has_enabled_shape(document, index)
                 }
-                Edit::ApplyAll => cutting::has_enabled_cut(document, index),
+                Edit::ApplyAll => cutting::has_enabled_shape(document, index),
             };
             if !bake {
                 cutting::restore(document, index)?;
@@ -969,8 +1026,9 @@ impl EngineWorkspaceView {
                 ground.get_or_init(|| Measurer::new(Library3D::new(root), document, &goes_on)).cut_height(index, x, y, z)
             };
             let applied = cutting::apply(root, &scene, document, index, height, &goes_on)?;
+            let note = applied.masonry_note.clone().or_else(|| Some(applied.note.clone()));
             Ok(SceneFiles {
-                note: Some(applied.note.clone()),
+                note,
                 keep: Some(Box::new(move || applied.keep())),
                 ..SceneFiles::default()
             })
@@ -996,11 +1054,14 @@ impl EngineWorkspaceView {
 }
 
 impl super::Viewport3D {
-    pub(in crate::engine) fn cut_write_finished(&mut self, of: &[String], result: &Result<(), String>) {
+    pub(in crate::engine) fn cut_write_finished(&mut self, of: &[String], result: &Result<(), String>, note: Option<&str>) {
         if let Some(open) = self.breaking.as_mut().filter(|open| open.of.as_slice() == of) {
             open.region.writing = false;
             match result {
-                Ok(()) => open.region.fresh(),
+                Ok(()) => {
+                    open.region.fresh();
+                    open.region.note = note.filter(|note| note.contains("Follow Bricks")).map(str::to_owned);
+                }
                 Err(why) => open.region.error = Some(why.clone()),
             }
         }
@@ -1035,6 +1096,13 @@ pub(super) fn test_imported_cut(open: &mut Breaking) {
     open.region.draft.center = Vec3::new(0.85, 0.85, 0.5);
     open.region.draft.removed = CutRemoved3D::Vanish;
 }
+
+#[cfg(test)]
+pub(in crate::engine::viewport3d) const ADD_FOR_TEST: u8 = ADD;
+#[cfg(test)]
+pub(in crate::engine::viewport3d) const REMOVE_CUT_FOR_TEST: u8 = REMOVE_CUT;
+#[cfg(test)]
+pub(in crate::engine::viewport3d) const SAVED_FIRST_FOR_TEST: u8 = SAVED_FIRST;
 
 #[cfg(test)]
 pub(super) fn test_stroke(open: &mut Breaking) {
@@ -1239,5 +1307,175 @@ entity Wall {
         let state = &viewport.as_ref().unwrap().breaking.as_ref().unwrap().region;
         assert_eq!(state.selected.as_deref(), Some("second Copy 2"));
         assert!((state.first..state.first + SAVED_ROWS).contains(&state.selected_row().unwrap()));
+    }
+
+    fn wait_for_cut(shown: &mut Shown) {
+        let started = Instant::now();
+        while shown.view().cut_saving() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "cut apply timed out");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            shown.frame();
+        }
+    }
+
+    #[test]
+    fn follow_bricks_switch_limits_scene_fields_and_stroke_hiding() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = "\
+scene 3d
+
+entity Wall {
+    position: (0, 1, 0),
+    PrototypeBlock3D wall { size: (3, 2, 0.3) },
+}
+";
+        let mut shown = Shown::new(source);
+        shown.view_mut().project = Some(folder.path().to_path_buf());
+        shown.look();
+        shown.view_mut().choose(vec![0]);
+        shown.frame();
+        shown.view_mut().begin_region();
+        shown.frame();
+
+        {
+            let mut view = shown.view().view3d.borrow_mut();
+            let open = view.as_mut().unwrap().breaking.as_mut().unwrap();
+            test_cut(open);
+            open.region.draft.removed = CutRemoved3D::Rubble;
+        }
+        shown.view_mut().press_region(Part::Press(ADVANCED));
+        shown.frame();
+
+        // Initially Follow Bricks is off and Chunks is shown.
+        let has_line = |shown: &Shown, pred: fn(&Line) -> bool| {
+            shown
+                .view()
+                .view3d
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .breaking
+                .as_ref()
+                .unwrap()
+                .region
+                .lines()
+                .iter()
+                .any(pred)
+        };
+        assert!(has_line(&shown, |line| matches!(line, Line::Number(CHUNKS, ..))));
+        assert!(has_line(&shown, |line| matches!(line, Line::Switch(MASONRY, "Follow Bricks", false, _))));
+
+        // Turn Follow Bricks on: Chunks hides and brick dimensions appear.
+        shown.view_mut().press_region(Part::Press(MASONRY));
+        shown.frame();
+        assert!(!has_line(&shown, |line| matches!(line, Line::Number(CHUNKS, ..))));
+        assert!(has_line(&shown, |line| matches!(line, Line::Switch(MASONRY, "Follow Bricks", true, _))));
+        assert!(has_line(&shown, |line| matches!(line, Line::Number(MASONRY_X, ..))));
+        assert!(has_line(&shown, |line| matches!(line, Line::Number(MASONRY_Y, ..))));
+        assert!(has_line(&shown, |line| matches!(line, Line::Number(MASONRY_Z, ..))));
+
+        // Test exact engine limits: 0.025 m and 0.6 m are accepted and applied without fallback.
+        shown.view_mut().type_cut_number(MASONRY_X, "0.6").unwrap();
+        shown.view_mut().type_cut_number(MASONRY_Y, "0.025").unwrap();
+        shown.view_mut().type_cut_number(MASONRY_Z, "0.24").unwrap();
+        {
+            let view = shown.view().view3d.borrow();
+            let draft = &view.as_ref().unwrap().breaking.as_ref().unwrap().region.draft;
+            assert_eq!(draft.masonry, Vec3::new(MASONRY_MAX, MASONRY_MIN, 0.24));
+        }
+
+        // Apply Box cut: masonry fields are written to scene and no fallback note appears.
+        shown.view_mut().press_region(Part::Press(ADD));
+        wait_for_cut(&mut shown);
+
+        let after = shown.view().document.as_ref().unwrap().source.clone();
+        assert!(after.contains("masonry: (0.6, 0.025, 0.24)"), "{after}");
+        let note = shown.view().view3d.borrow().as_ref().unwrap().breaking.as_ref().unwrap().region.note.clone();
+        assert_eq!(note, None, "exact 0.025 and 0.6 limits must not trigger masonry fallback");
+
+        // Switching to Stroke hides Follow Bricks and the three brick fields.
+        shown.view_mut().press_region(Part::Press(NEW));
+        shown.view_mut().press_region(Part::Press(MASONRY));
+        shown.view_mut().press_region(Part::Pick(SHAPE, 2));
+        shown.frame();
+        assert!(!has_line(&shown, |line| matches!(line, Line::Switch(MASONRY, ..))));
+        assert!(!has_line(&shown, |line| matches!(line, Line::Number(MASONRY_X, ..))));
+    }
+
+    #[test]
+    fn remove_cut_footer_button_undoes_in_one_step() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = "\
+scene 3d
+
+entity Wall {
+    position: (0, 1, 0),
+    PrototypeBlock3D wall { size: (3, 2, 0.3) },
+}
+";
+        let mut shown = Shown::new(source);
+        shown.view_mut().project = Some(folder.path().to_path_buf());
+        shown.look();
+        shown.view_mut().choose(vec![0]);
+        shown.frame();
+        shown.view_mut().begin_region();
+        shown.frame();
+        {
+            let mut view = shown.view().view3d.borrow_mut();
+            test_cut(view.as_mut().unwrap().breaking.as_mut().unwrap());
+        }
+        shown.view_mut().press_region(Part::Press(ADD));
+        wait_for_cut(&mut shown);
+        let baked = shown.view().document.as_ref().unwrap().source.clone();
+        assert!(baked.contains("Cut3D") && baked.contains("ruins/"), "{baked}");
+
+        // Select the cut and click Remove Cut in the footer.
+        shown.view_mut().press_region(Part::Row(SAVED_FIRST, 0));
+        shown.frame();
+        shown.view_mut().press_region(Part::Press(REMOVE_CUT));
+        wait_for_cut(&mut shown);
+        let restored = shown.view().document.as_ref().unwrap().source.clone();
+        assert!(!restored.contains("Cut3D"), "{restored}");
+        assert!(!restored.contains("ruins/"), "{restored}");
+
+        // One Undo step brings back both the Cut3D and the baked mesh.
+        shown.view_mut().document.as_mut().unwrap().undo();
+        shown.frame();
+        assert_eq!(shown.view().document.as_ref().unwrap().source, baked);
+    }
+
+    #[test]
+    fn tilted_follow_bricks_surfaces_fallback_note_in_cut_panel() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = "\
+scene 3d
+
+entity Wall {
+    position: (0, 1, 0),
+    rotation: (25, 0, 0),
+    PrototypeBlock3D wall { size: (3, 2, 0.3) },
+}
+";
+        let mut shown = Shown::new(source);
+        shown.view_mut().project = Some(folder.path().to_path_buf());
+        shown.look();
+        shown.view_mut().choose(vec![0]);
+        shown.frame();
+        shown.view_mut().begin_region();
+        shown.frame();
+        {
+            let mut view = shown.view().view3d.borrow_mut();
+            let open = view.as_mut().unwrap().breaking.as_mut().unwrap();
+            test_cut(open);
+            open.region.draft.masonry = Vec3::new(0.24, 0.08, 0.24);
+        }
+        shown.view_mut().press_region(Part::Press(ADD));
+        wait_for_cut(&mut shown);
+
+        let view = shown.view().view3d.borrow();
+        let region = &view.as_ref().unwrap().breaking.as_ref().unwrap().region;
+        let note = region.note.as_deref().expect("tilted Follow Bricks cut must show fallback note");
+        assert!(note.contains("Follow Bricks"), "{note}");
+        assert!(region.lines().iter().any(|line| matches!(line, Line::Note(text) if text.contains("Follow Bricks"))));
     }
 }

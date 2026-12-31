@@ -16,6 +16,7 @@ pub(super) use over::{QUALITIES, quality_name};
 mod plan;
 mod ranges;
 mod repeat;
+mod ruining;
 mod ruler;
 mod saved_views;
 pub(super) mod scatter;
@@ -755,6 +756,7 @@ pub(super) enum Grasp {
 enum SceneTool {
     Art,
     Cut,
+    Ruin,
     Growth,
     Ruler,
     Route,
@@ -930,6 +932,9 @@ pub(super) struct Viewport3D {
     art_catalogue: super::building_art::Catalogue<super::building_art::MeasuredArt>,
     kit_catalogue: super::building_art::Catalogue<horizon::components3d::KitPiece3D>,
     breaking: Option<breaking::Breaking>,
+    ruining: Option<ruining::Ruining>,
+    /// Last draft recipe submitted to the extractor, so tools never clash and tests can verify it stays intact.
+    pub(super) cut_draft: Option<(horizon::scene::ComponentId, Arc<horizon::assets3d::MadeMesh>)>,
     growing: Option<growing::Growing>,
     falling: Option<drop::Falling>,
     ruler: ruler::Ruler,
@@ -1097,6 +1102,8 @@ impl Viewport3D {
             art_catalogue: Default::default(),
             kit_catalogue: Default::default(),
             breaking: None,
+            ruining: None,
+            cut_draft: None,
             growing: None,
             falling: None,
             ruler: ruler::Ruler::default(),
@@ -1915,7 +1922,15 @@ impl Viewport3D {
         }
     }
 
+    pub(super) fn set_cut_draft(&mut self, draft: Option<(horizon::scene::ComponentId, Arc<horizon::assets3d::MadeMesh>)>) {
+        self.cut_draft = draft.clone();
+        self.stage.extractor.set_cut_draft(draft);
+    }
+
     fn keep_scene_tool(&mut self, tool: SceneTool) {
+        if self.ruining.take().is_some() {
+            self.set_cut_draft(None);
+        }
         if tool != SceneTool::Art {
             self.art = None;
         }
@@ -2101,7 +2116,8 @@ impl EngineWorkspaceView {
             let busy = view.shape_writing && matches!(title, Some(tool_panel::Line::Title("Edit Shape")))
                 || self.growth_preset_saving() && matches!(title, Some(tool_panel::Line::Title("Growth")))
                 || matches!(title, Some(tool_panel::Line::Title("Break")))
-                    && view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_writing);
+                    && view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_writing)
+                || matches!(title, Some(tool_panel::Line::Title("Ruin"))) && view.ruin_is_writing();
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), busy, &picture, hits);
             view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {
@@ -2119,7 +2135,7 @@ impl EngineWorkspaceView {
             paint_panel(ctx, panel, hits);
             paint_sliders(ctx, panel, &sliders, hits, Chip::Slide);
         }
-        if let Some(hint) = view.breaking.as_ref().and_then(breaking::Breaking::region_hint) {
+        if let Some(hint) = view.breaking.as_ref().and_then(breaking::Breaking::region_hint).or_else(|| view.ruin_hint()) {
             horizon_ui::look::tool_rows::viewport_hint(ctx, area, hint);
         }
         view.panels.clear();
@@ -2139,7 +2155,10 @@ impl EngineWorkspaceView {
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
-            Chip::Growth if !self.running => return self.open_growth(),
+            Chip::Growth if !self.running => {
+                self.end_ruin(true);
+                return self.open_growth();
+            }
             Chip::EditLayer(press) if !self.running => return self.edit_terrain_layers(press),
             Chip::HeightImport(press) if !self.running => return self.edit_height_map(press),
             Chip::MoreLooks => return self.turn_menu(Popup::MoreLooks),
@@ -2461,6 +2480,14 @@ impl EngineWorkspaceView {
         self.follow_way();
         self.tick_building_assets(ctx);
         match self.follow_break(dt) {
+            Some(0.0) => {
+                ctx.redraw();
+                ctx.request_smooth();
+            }
+            Some(again) => ctx.redraw_after(again),
+            None => {}
+        }
+        match self.follow_ruin() {
             Some(0.0) => {
                 ctx.redraw();
                 ctx.request_smooth();
@@ -3731,7 +3758,7 @@ impl EngineWorkspaceView {
             }
             InputEvent::Key { key: Key::Escape, down: true, .. }
                 if !open && self.view3d.get_mut().as_ref().is_some_and(|view| !view.drags() && !view.brush.is_painting())
-                    && self.cancel_region() =>
+                    && (self.cancel_ruin() || self.cancel_region()) =>
             {
                 self.release_3d(false);
                 ctx.release();
