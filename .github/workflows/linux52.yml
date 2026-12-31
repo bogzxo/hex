@@ -1,0 +1,85 @@
+# The packages of Hex and HIDL for Linux, built on Ubuntu 22.04 from the commits of this branch. It publishes nothing.
+name: Packages for Linux
+
+on:
+  push:
+    branches: [linux-52-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-52-trial
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  page:
+    name: Page for games in a browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: hex
+          persist-credentials: false
+      - uses: ./hex/.github/actions/sources
+      - name: Build
+        working-directory: horizon/rust
+        run: |
+          rustup target add wasm32-unknown-unknown
+          version=$(cargo metadata --format-version 1 --locked | jq -r '[.packages[] | select(.name == "wasm-bindgen")][0].version')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=src --remap-path-prefix=$HOME/.cargo=cargo"
+          cargo build --release --locked --target wasm32-unknown-unknown --bin horizon-page --no-default-features --features nanite,scripting,network,effects,audio,gamepad
+          wasm-bindgen target/wasm32-unknown-unknown/release/horizon-page.wasm --target web --out-dir ../../web
+          cp web/game.html ../../web/
+          ! grep -qFa "$HOME/" ../../web/horizon-page_bg.wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-web
+          path: web
+          if-no-files-found: error
+          retention-days: 10
+
+  packages:
+    name: Packages
+    needs: page
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: hex
+          persist-credentials: false
+      - uses: ./hex/.github/actions/sources
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: part-web
+          path: web
+      - name: Install what Linux needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev libx11-xcb1 libxkbcommon-x11-0
+          sudo install -d -o "$USER" /release-build
+      - name: Build and pack
+        run: |
+          for folder in hidl/rust horizon/rust hex hex/setup hex/setup/window; do (cd $folder && cargo fetch --locked); done
+          bash hex/packaging/linux_build.sh . /release-build/target "$PWD/programs" "$PWD/web" "$PWD/out"
+      - name: Say what was built
+        run: |
+          for name in hex horizon hidl; do echo "$name $(git -C $name rev-parse HEAD)"; done
+          cd out && ls -l && sha256sum *.gz *.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-linux
+          path: out
+          if-no-files-found: error
+          retention-days: 10
