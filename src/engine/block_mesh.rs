@@ -1,9 +1,9 @@
 //! Reads, writes and edits the polygon file of a BlockMesh3D.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use glam::Vec3;
-use horizon::build3d::{EditError, PolygonMesh, Selection};
+use horizon::build3d::{PolygonMesh, Selection};
 use sha2::{Digest, Sha256};
 
 use super::document::{self, Document, Write};
@@ -66,7 +66,7 @@ pub(super) fn read(root: &Path, file: &str) -> Result<PolygonMesh, String> {
 
 /// A shape has a content-addressed name. Older versions still belong to Undo and to other entities.
 pub(super) struct ShapeFile {
-    root: std::path::PathBuf,
+    root: PathBuf,
     relative: String,
     data: Vec<u8>,
 }
