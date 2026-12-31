@@ -1326,6 +1326,10 @@ impl FileEditor for RigTab {
         self.paged()?.page.borrow_mut().take_source_request()
     }
 
+    fn take_modules_request(&mut self) -> bool {
+        self.paged().is_some_and(|paged| paged.page.borrow_mut().take_modules_request())
+    }
+
     fn take_file_dialog(&mut self) -> Option<super::super::file_editor::EditorFileDialog> {
         let page = &self.paged()?.page;
         let (request, dialog) = page.borrow_mut().take_wardrobe_dialog()?;

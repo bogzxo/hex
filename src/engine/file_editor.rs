@@ -546,6 +546,10 @@ pub(super) trait FileEditor {
     fn take_source_request(&mut self) -> Option<PathBuf> {
         None
     }
+    /// Whether somebody wants the modules of the installer, said once.
+    fn take_modules_request(&mut self) -> bool {
+        false
+    }
     fn take_file_dialog(&mut self) -> Option<EditorFileDialog> {
         None
     }
@@ -796,6 +800,10 @@ impl FileEditors {
 }
 
 impl EngineWorkspaceView {
+    pub(crate) fn take_modules_request(&mut self) -> bool {
+        self.editors.front.get_mut().as_mut().is_some_and(|front| front.take_modules_request())
+    }
+
     pub(crate) fn take_editor_file_dialog(&mut self) -> Option<EditorFileDialog> {
         self.editors.front.get_mut().as_mut()?.take_file_dialog()
     }
