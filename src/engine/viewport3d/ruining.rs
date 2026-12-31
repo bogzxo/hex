@@ -696,6 +696,8 @@ entity Fountain {
         shown.frame();
 
         let open_and_check = |shown: &mut Shown, switch: fn(&mut EngineWorkspaceView)| {
+            // Scatter chooses the group it adds, which has nothing to damage.
+            shown.view_mut().choose(vec![0]);
             shown.view_mut().begin_ruin();
             shown.frame();
             assert!(shown.view().view3d.borrow().as_ref().unwrap().ruining.is_some());
