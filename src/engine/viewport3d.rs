@@ -502,9 +502,9 @@ fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_
     let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, width, name: &str, press, selected, hint: &str| {
         let rect = Rect::new(panel.x + x, panel.y + y, width, 24.0);
         paint_choice(ctx, rect, name, selected);
-        hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint));
+        hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint.to_owned()));
     };
-    let icon = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, symbol: Icon, lit: bool, press, hint: &str| {
+    let icon = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, symbol: Icon, lit: bool, press, hint: &'static str| {
         let rect = Rect::new(panel.x + x, panel.y + y, 24.0, 24.0);
         if symbol == Icon::MORE {
             tool_rows::more_button(ctx, rect, if lit { State::Over } else { State::Rest });
@@ -573,7 +573,7 @@ fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &height_maps::Impo
     let panel = Rect::new(x, below.y, width, high);
     paint_panel(ctx, panel, hits);
     tool_rows::title(ctx, Rect::new(left, panel.y + 8.0, inner, height::BADGE), "Import Height Map as Layer");
-    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &str| {
+    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &'static str| {
         paint_choice(ctx, rect, name, active);
         hits.push(Region::new(rect, Hit::View3D(Chip::HeightImport(action)), hint));
     };
