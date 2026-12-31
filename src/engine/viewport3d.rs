@@ -607,7 +607,7 @@ fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &mut height_maps::
     let body = Rect::new(left, panel.y + header_h, inner, (apply_rect.y - 6.0 - (panel.y + header_h)).max(0.0));
 
     let clipped_button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &'static str| {
-        let Some(visible) = rect.intersect(body) else { return };
+        let Some(visible) = rect.intersection(body) else { return };
         if visible.height <= 0.0 || visible.width <= 0.0 {
             return;
         }
@@ -622,7 +622,7 @@ fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &mut height_maps::
     let mut y = body.y - scroll;
     if picture_h >= 12.0 {
         let picture = Rect::new(left, y, content_w, picture_h);
-        if let Some(visible) = picture.intersect(body) && visible.height > 0.0 && let Some(image) = &preview.picture {
+        if let Some(visible) = picture.intersection(body) && visible.height > 0.0 && let Some(image) = &preview.picture {
             tool_rows::clip_row(ctx, visible, |ctx| tool_rows::preview(ctx, picture, image));
         }
         y += picture_h + 7.0;
@@ -645,7 +645,7 @@ fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &mut height_maps::
     }
     if warns {
         let warn_rect = Rect::new(left, y, content_w, warn_height);
-        if let Some(visible) = warn_rect.intersect(body) && visible.height > 0.0 {
+        if let Some(visible) = warn_rect.intersection(body) && visible.height > 0.0 {
             tool_rows::clip_row(ctx, visible, |ctx| {
                 tool_rows::warning_lines(ctx, warn_rect, RATIO_WARNING);
             });
