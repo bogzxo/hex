@@ -69,7 +69,7 @@ use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
 use super::project_names::Looks;
-use horizon_ui::look::{height, parts, text, tool_rows};
+use horizon_ui::look::{height, parts, space, text, tool_rows};
 use super::sculpt3d;
 use super::sculpt3d::height_maps;
 use super::sculpt3d::layers::{self as edit_layers, Press as EditLayerPress};

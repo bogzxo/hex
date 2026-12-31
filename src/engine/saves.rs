@@ -22,7 +22,6 @@ use super::document::{self, Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
 use super::growth_paint::{GrowthConflict, GrowthPaint, GrowthStamp, disk_stamp, paint_file};
 use super::lands::{self, Land};
-use super::listing::Stamp;
 use super::landscape_brush::RecoveryCopy;
 use super::masks::Mask;
 use super::scene_change::ShapeSave;
