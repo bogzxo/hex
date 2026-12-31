@@ -24,7 +24,7 @@ use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
 use super::super::snap3d;
 use super::Viewport3D;
-use super::ground::{LEVEL, enters, meets, normal_of};
+use super::ground::{LEVEL, crosses, enters, meets, normal_of};
 use super::scatter::{Strewn, Things};
 
 pub(in crate::engine) use survey::{Field, Growth, Land, Placed, Thing, Water, Way};
@@ -62,6 +62,11 @@ pub(in crate::engine) struct Hit {
     pub on: Option<usize>,
 }
 
+/// No ground of a landscape is higher or lower than this, in metres. Its mountains stay below 1000 m.
+const HIGHEST: f32 = 2000.0;
+/// A ray of up to 40 km over a landscape is walked in steps of 2 m, a longer one in longer steps.
+const MOST_STEPS: f32 = 20_000.0;
+
 /// Procedural ground of a `Landscape3D`, sampled directly without waiting for biome models.
 struct StreamedGround {
     id: EntityId,
@@ -83,42 +88,37 @@ impl StreamedGround {
         if most <= 0.0 || along.length_squared() < 1e-10 {
             return None;
         }
-        let step = 2.0_f32.min((most / 16.0).max(0.25));
-        let mut prev_d = 0.0_f32;
-        let mut prev_above: Option<bool> = None;
-        let mut d = 0.0_f32;
-        loop {
-            let p = from + along * d;
-            let flat = Vec2::new(p.x, p.z);
-            if let Some(ground) = self.height(flat) {
-                let above = p.y > ground;
-                if !above && prev_above == Some(true) {
-                    let (mut lo, mut hi) = (prev_d, d);
-                    for _ in 0..16 {
-                        let mid = 0.5 * (lo + hi);
-                        let mp = from + along * mid;
-                        if mp.y > self.world.height(Vec2::new(mp.x, mp.z)) {
-                            lo = mid;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    let at = from + along * hi;
-                    let eps = 0.25;
-                    let hx = self.world.height(Vec2::new(at.x + eps, at.z)) - self.world.height(Vec2::new(at.x - eps, at.z));
-                    let hz = self.world.height(Vec2::new(at.x, at.z + eps)) - self.world.height(Vec2::new(at.x, at.z - eps));
-                    let normal = Vec3::new(-hx / (2.0 * eps), 1.0, -hz / (2.0 * eps)).normalize();
-                    return Some(Hit { at, normal, away: hi, on: self.on });
+        // Only the part of the ray that crosses the landscape is walked, in a number of steps that has an end.
+        let reach = Vec3::new(self.half, HIGHEST, self.half);
+        let (near, far) = crosses(from, along, (-reach, reach))?;
+        let far = far.min(most);
+        if near > far {
+            return None;
+        }
+        let (start, length) = (from + along * near, far - near);
+        let steps = (length / (length / 16.0).clamp(0.25, 2.0)).ceil().clamp(1.0, MOST_STEPS);
+        let above = |way: f32| {
+            let at = start + along * way;
+            at.y > self.world.height(Vec2::new(at.x, at.z))
+        };
+        let mut was_above = above(0.0);
+        for step in 1..=steps as u32 {
+            let way = |step: u32| length * (step as f32 / steps);
+            let is_above = above(way(step));
+            if was_above && !is_above {
+                let (mut lo, mut hi) = (way(step - 1), way(step));
+                for _ in 0..16 {
+                    let middle = 0.5 * (lo + hi);
+                    if above(middle) { lo = middle } else { hi = middle }
                 }
-                prev_above = Some(above);
-            } else {
-                prev_above = None;
+                let at = start + along * hi;
+                let eps = 0.25;
+                let hx = self.world.height(Vec2::new(at.x + eps, at.z)) - self.world.height(Vec2::new(at.x - eps, at.z));
+                let hz = self.world.height(Vec2::new(at.x, at.z + eps)) - self.world.height(Vec2::new(at.x, at.z - eps));
+                let normal = Vec3::new(-hx / (2.0 * eps), 1.0, -hz / (2.0 * eps)).normalize();
+                return Some(Hit { at, normal, away: near + hi, on: self.on });
             }
-            if d >= most {
-                break;
-            }
-            prev_d = d;
-            d = (d + step).min(most);
+            was_above = is_above;
         }
         None
     }
@@ -550,7 +550,7 @@ impl Viewport3D {
 
     /// The same by the box of the model, which is a little larger for one that is turned. Models that are there a thousand times
     /// are gone through once.
-    fn quick_box(&self, id: EntityId, known: &mut HashMap<String, Option<Span>>) -> Option<Span> {
+    pub(super) fn quick_box(&self, id: EntityId, known: &mut HashMap<String, Option<Span>>) -> Option<Span> {
         let world = &self.scene.world;
         let Some(super::SolidKind::Model(model)) = self.solid_kind(id) else { return self.box_of(id); };
         let asset = model.asset.as_str();
@@ -774,5 +774,15 @@ entity Block {
         assert_eq!(hit.on, Some(0));
         assert!((hit.at.y - expected).abs() < 0.01, "{hit:?}");
         assert!(hit.normal.y > 0.0);
+
+        // An agent may give any coordinates. Such a ray ends as well, and one from outside still meets the ground.
+        let began = Instant::now();
+        assert!(measurer.ray(Vec3::new(2000.0, 5.0, 0.0), Vec3::new(1e9, 5.0, 0.0)).is_none());
+        let deep = measurer.ray(Vec3::new(40.0, 1e9, -25.0), Vec3::new(40.0, -1e9, -25.0)).expect("ground below a place far up");
+        assert!((deep.at.y - expected).abs() < 0.1, "{deep:?}");
+        let edge = horizon::scene3d::streaming::World::new(8, 7).height(Vec2::new(500.0, 0.0));
+        let enters = measurer.ray(Vec3::new(1500.0, edge + 3000.0, 0.0), Vec3::new(499.0, edge - 3.0, 0.0)).expect("ground of the landscape");
+        assert!(enters.at.x <= 512.0 && enters.away > 900.0, "{enters:?}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
     }
 }

@@ -376,9 +376,10 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
 
 #[test]
 fn a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file() {
-    alone("agents::a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file", &[], |folder| {
+    alone("agents::a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file", &["hidl"], |folder| {
         let (mut window, project) = open(folder);
         let window = &mut window;
+        put(&project, "models/crate.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
         let path = "scenes/Cuts.scene.hor";
         let source = "scene 3d\nentity Wall { PrototypeBlock3D block { size: (3, 2, 0.3) } }\nentity Other { PrototypeBlock3D block { size: (3, 2, 0.3) } }\n";
         put(&project, path, source);
@@ -407,8 +408,17 @@ fn a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file() {
         assert_eq!(files(), 0);
         assert_eq!(fs::read_to_string(project.join(path)).unwrap(), source);
 
+        // The language server runs and does name a model that isn't there.
+        let missing = json!({ "path": "scenes/Missing.scene.hor", "content": "scene 3d\n\nentity Lost {\n    Mesh3D mesh { asset: \"models/lost.obj\" },\n}\n" });
+        let mut said = accepts.call(window, "edit_file", missing);
+        let until = Instant::now() + Duration::from_secs(60);
+        while !said.contains("T019") {
+            assert!(Instant::now() < until, "a missing model isn't named: {said}");
+            said = accepts.call(window, "problems", json!({}));
+        }
         let written = accepts.asks(window, "scene_edit", steps(vec![first]), |_| {});
         assert!(!written.failed, "{}", written.said());
+        assert!(!written.said().contains("Not checked") && !written.said().contains("isn't done with it"), "{}", written.said());
         assert!(!written.said().contains("T019"), "unexpected T019 after cut_region: {}", written.said());
         assert_eq!(files(), 1);
         assert!(fs::read_to_string(project.join(path)).unwrap().contains("asset: \"ruins/"));

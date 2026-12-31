@@ -1,5 +1,6 @@
 //! Draws and edits outlines, inside walls, openings and roofs.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use glam::{Affine3, Vec2, Vec3, Vec3Swizzles};
@@ -15,6 +16,7 @@ use horizon_ui::{
 use super::super::document::Document;
 use super::super::floor_plan::{self, PLAN, component};
 use super::super::{EngineWorkspaceView, pipeline};
+use super::ground::{enters, meets};
 use super::tool_panel::{Line, Part, Tracks, share_of};
 use super::{Hold, OverScene, Viewport3D, plane_meets};
 
@@ -563,8 +565,7 @@ impl EngineWorkspaceView {
                 }
                 let hit = local_origin + local_dir * t;
                 let u = (Vec2::new(hit.x, hit.z) - a).dot(edge) / len_sq;
-                ((-0.01..=1.01).contains(&u) && (0.0..=total_height).contains(&hit.y))
-                    .then_some((index as u32, t, hit))
+                ((-0.01..=1.01).contains(&u) && (0.0..=total_height).contains(&hit.y)).then_some((index as u32, t))
             })
             .collect();
         let edge_winner = edge_hits
@@ -581,36 +582,39 @@ impl EngineWorkspaceView {
             });
         let face_winner = face_hits
             .iter()
-            .map(|&(_, t, _)| t)
+            .map(|&(_, t)| t)
             .reduce(f32::min)
             .map(|nearest| {
                 face_hits
                     .iter()
                     .copied()
-                    .filter(|&(_, t, _)| t <= nearest + 0.05)
-                    .min_by_key(|&(wall, _, _)| (panel.wall != Some(wall), wall))
+                    .filter(|&(_, t)| t <= nearest + 0.05)
+                    .min_by_key(|&(wall, _)| (panel.wall != Some(wall), wall))
                     .unwrap()
             });
-        let (wall, drag_elevation, fallback_at) = match (edge_winner, face_winner) {
-            (Some((wall, _, edge_depth)), Some((_, face_depth, _)))
-                if face_depth >= edge_depth - 0.15 =>
-            {
-                (wall, elevation, None)
-            }
-            (Some((wall, _, _)), None) => (wall, elevation, None),
-            (_, Some((wall, _, hit))) => (wall, hit.y, Some(Vec2::new(hit.x, hit.z))),
+        // A crate in front of the wall takes the click itself.
+        let face_winner = face_winner.filter(|&(_, t)| !view.is_covered(index, ray, t));
+        let Some(panel) = &mut view.plan else {
+            return false;
+        };
+        let (wall, by_edge) = match (edge_winner, face_winner) {
+            (Some((wall, _, edge_depth)), Some((_, face_depth))) if face_depth >= edge_depth - 0.15 => (wall, true),
+            (Some((wall, _, _)), None) => (wall, true),
+            (_, Some((wall, _))) => (wall, false),
             (None, None) => return false,
         };
         panel.wall = Some(wall);
+        // At eye level one pixel on the face is a large step across the floor, so only the top edge moves the wall.
         if panel.tab == 0
-            && let Some(at) = local_point(place, ray, drag_elevation).or(fallback_at)
+            && by_edge
+            && let Some(at) = local_point(place, ray, elevation)
         {
             panel.drag = Some(Drag {
                 revision: document.revision(),
                 from: at,
                 plan: panel.plan.clone(),
                 wall,
-                elevation: drag_elevation,
+                elevation,
                 distance: 0.0,
                 typed: String::new(),
                 next: None,
@@ -778,6 +782,16 @@ fn local_point(place: Affine3, ray: (Vec3, Vec3), elevation: f32) -> Option<Vec2
 }
 
 impl Viewport3D {
+    /// Whether something other than this entity stands in the way of a ray before `most`.
+    fn is_covered(&self, index: usize, (from, along): (Vec3, Vec3), most: f32) -> bool {
+        let mut boxes = HashMap::new();
+        self.solids()
+            .into_iter()
+            .filter(|id| self.scene.index_of(*id).is_some_and(|of| of != index))
+            .filter(|id| self.quick_box(*id, &mut boxes).and_then(|span| enters(from, along, span)).is_some_and(|near| near < most))
+            .any(|id| self.triangles(id, Vec3::ZERO).iter().any(|triangle| meets(from, along, triangle).is_some_and(|away| away < most)))
+    }
+
     pub(super) fn plan_distance(&self) -> Option<String> {
         let drag = self.plan.as_ref()?.drag.as_ref()?;
         Some(if drag.typed.is_empty() {
@@ -1128,13 +1142,48 @@ entity House {
         assert_eq!(panel.wall, Some(0));
         assert!(panel.drag.is_none());
 
-        // Plan tab: clicking the middle of wall 0 also selects wall 0 and starts a drag.
+        // Plan tab: clicking the middle of wall 0 also selects it, and a hand that trembles moves nothing.
         view.press_plan(Part::Pick(TAB, 0));
         view.view3d.get_mut().as_mut().unwrap().plan.as_mut().unwrap().wall = None;
         assert!(view.begin_plan(mid_wall, area, false));
         let panel = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
         assert_eq!(panel.wall, Some(0));
-        assert!(panel.drag.is_some());
+        assert!(panel.drag.is_none());
+        view.drag_plan(mid_wall + Vec2::splat(3.0), area, true, None);
+        view.end_plan(true);
+        assert_eq!(view.document.as_ref().unwrap().source, HOUSE);
+
+        // The top edge still moves it.
+        assert!(view.begin_plan(top_edge, area, false));
+        assert!(view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap().drag.is_some());
         view.end_plan(false);
+    }
+
+    #[test]
+    fn a_crate_in_front_of_a_wall_takes_the_click() {
+        let text = format!(
+            "{HOUSE}entity Crate {{\n    position: (0, 1.5, -5),\n    PrototypeBlock3D block {{ size: (1, 1, 1) }},\n}}\nentity Behind {{\n    position: (2, 1.5, 0),\n    PrototypeBlock3D block {{ size: (1, 1, 1) }},\n}}\n"
+        );
+        let root = tempfile::tempdir().unwrap();
+        let mut shown = Shown::new(&text);
+        shown.view_mut().project = Some(root.path().to_path_buf());
+        shown.look();
+        shown.view_mut().choose(vec![0]);
+        shown.frame();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let camera = ViewCamera::towards(Vec3::new(0.0, 1.5, -12.0), Vec3::new(0.0, 1.5, -3.0));
+        let sight = camera.sight(area);
+        let at_crate = sight.on_screen(Vec3::new(0.0, 1.5, -5.5)).unwrap();
+        let beside = sight.on_screen(Vec3::new(2.0, 1.5, -3.0)).unwrap();
+        let view = shown.view_mut();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        for tab in [0, 1] {
+            view.press_plan(Part::Pick(TAB, tab));
+            view.view3d.get_mut().as_mut().unwrap().plan.as_mut().unwrap().wall = None;
+            assert!(!view.begin_plan(at_crate, area, false), "the crate is left to the ordinary click");
+            assert_eq!(view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap().wall, None);
+            assert!(view.begin_plan(beside, area, false), "what stands behind the wall doesn't matter");
+            assert_eq!(view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap().wall, Some(0));
+        }
     }
 }
