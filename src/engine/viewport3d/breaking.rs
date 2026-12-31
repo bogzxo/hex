@@ -1080,6 +1080,7 @@ mod tests {
             shown.view_mut().begin_region();
             shown.frame();
             region::test_cut(open(&mut shown));
+            let hold = shown.view_mut().hold_next_scene_change();
             shown.view_mut().press_break(Part::Press(region::ADD));
             if save_all {
                 assert_eq!(shown.view_mut().save_all_aside(), Some((0, 1)));
@@ -1087,11 +1088,36 @@ mod tests {
                 assert!(shown.view_mut().save_aside());
             }
             assert!(shown.view_mut().cancel_region());
+            hold.release();
             shown.view_mut().finish_saves().unwrap();
             let on_disk = std::fs::read_to_string(&path).unwrap();
             assert!(on_disk.lines().eq(changed.lines()));
             assert_eq!(shown.source(), changed);
         }
+    }
+
+    #[test]
+    fn save_all_applies_and_saves_a_cut_that_finishes_first() {
+        let (folder, mut shown) = shown(WALL);
+        let path = folder.path().join("Wall.scene.hor");
+        std::fs::write(&path, WALL).unwrap();
+        shown.view_mut().document = Some(Document::parse(path.clone(), WALL.to_owned()).unwrap());
+        shown.look();
+        shown.view_mut().choose(vec![0]);
+        shown.view_mut().document.as_mut().unwrap().write_field(1, None, "position", "(1, 0, 0)".into()).unwrap();
+
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        shown.view().wait_scene_change_ready();
+        assert_eq!(shown.view_mut().save_all_aside(), Some((1, 0)));
+        assert!(!shown.view_mut().cancel_region());
+        shown.view_mut().finish_saves().unwrap();
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(shown.source().contains("Cut3D "));
+        assert!(shown.source().contains("position: (1, 0, 0)"));
+        assert!(on_disk.lines().eq(shown.source().lines()));
     }
 
     #[test]

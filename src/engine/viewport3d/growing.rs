@@ -402,7 +402,11 @@ impl Viewport3D {
         self.prune_growth(document, chosen);
         let Some(open) = &mut self.growing else { return };
         let Some(index) = document.at_path(&open.of).filter(|index| chosen == [*index]) else { return };
+        let before = open.state.clone();
         open.follow(&self.scene, &self.library, document, index);
+        if open.state != before {
+            wake(frame, 0.0);
+        }
         if matches!(open.state, SurfaceState::PreparingCollision | SurfaceState::PreparingBoth) {
             wake(frame, LOADING);
         }
@@ -859,5 +863,133 @@ mod tests {
             view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
             "Can't paint: Growth3D 'moss' is disabled."
         );
+    }
+
+    #[test]
+    fn growth_state_changes_wake_immediately_and_steady_states_rest() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let points = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)];
+        let mesh_bytes: Vec<_> = points.iter().flat_map(|p| p.to_array()).flat_map(f32::to_le_bytes).collect();
+        std::fs::write(root.join("wall.bin"), &mesh_bytes).unwrap();
+        std::fs::write(
+            root.join("wall.gltf"),
+            r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":36,"uri":"wall.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,0,0],"max":[1,2,0]}]}"#,
+        ).unwrap();
+
+        let scene = root.join("House.scene.hor");
+        let setup = |source: &str| {
+            std::fs::write(&scene, source).unwrap();
+            let mut view = EngineWorkspaceView::new();
+            view.document = Some(Document::parse(scene.clone(), source.into()).unwrap());
+            view.project = Some(root.to_owned());
+            let library = view.library_3d(root);
+            *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, &scene)));
+            view.view_area.set(Rect::new(0.0, 0.0, 640.0, 360.0));
+            view.select(Some(0));
+            view.open_growth();
+            view
+        };
+
+        // 1. Collision mesh finishes after the cover: state moves PreparingCollision -> Ready and wakes once at 0.0.
+        let mut view = setup("scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.gltf\" }, Growth3D moss { amount: 0.5 } }\n");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            view.draw_3d(None, &mut horizon::Frame::default());
+            if view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().is_ready() {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "growth never became ready");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        {
+            let doc = view.document.as_ref().unwrap();
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            viewport.growing.as_mut().unwrap().state = SurfaceState::PreparingCollision;
+            let mut frame = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut frame);
+            assert!(viewport.growing.as_ref().unwrap().is_ready());
+            assert_eq!(frame.wake_after, Some(0.0));
+
+            // Steady Ready state does not request another frame from update_growth.
+            let mut steady = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut steady);
+            assert_eq!(steady.wake_after, None);
+        }
+
+        // 2. Scale set to 0 and Mesh3D disabled each wake at 0.0 once, then rest.
+        view.document.as_mut().unwrap().write_field(0, None, "scale", "(0, 0, 0)".into()).unwrap();
+        let mut frame = horizon::Frame::default();
+        view.draw_3d(None, &mut frame);
+        assert_eq!(
+            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
+            "Can't paint: model scale is zero or invalid."
+        );
+        assert_eq!(frame.wake_after, Some(0.0));
+        {
+            let doc = view.document.as_ref().unwrap();
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            let mut steady = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut steady);
+            assert_eq!(steady.wake_after, None);
+        }
+
+        view.document.as_mut().unwrap().write_field(0, Some(0), "enabled", "false".into()).unwrap();
+        let mut frame = horizon::Frame::default();
+        view.draw_3d(None, &mut frame);
+        assert_eq!(
+            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
+            "Can't paint: Mesh3D is disabled."
+        );
+        assert_eq!(frame.wake_after, Some(0.0));
+        {
+            let doc = view.document.as_ref().unwrap();
+            let viewport = view.view3d.get_mut().as_mut().unwrap();
+            let mut steady = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut steady);
+            assert_eq!(steady.wake_after, None);
+        }
+
+        // 3. Model fails to cook: state moves LoadingModel -> Error and wakes at 0.0 once, then rests.
+        let mut missing = setup("scene 3d\nentity Wall { Mesh3D mesh { asset: \"missing_model.gltf\" }, Growth3D moss { amount: 0.5 } }\n");
+        missing.draw_3d(None, &mut horizon::Frame::default());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if missing.view3d.borrow().as_ref().unwrap().library.models.borrow().fault("missing_model.gltf").is_some() {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "missing model never failed to cook");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        {
+            let doc = missing.document.as_ref().unwrap();
+            let viewport = missing.view3d.get_mut().as_mut().unwrap();
+            viewport.growing.as_mut().unwrap().state = SurfaceState::LoadingModel;
+            let mut frame = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut frame);
+            assert!(viewport.growing.as_ref().unwrap().hint().starts_with("Can't read missing_model.gltf:"));
+            assert_eq!(frame.wake_after, Some(0.0));
+
+            let mut steady = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut steady);
+            assert_eq!(steady.wake_after, None);
+        }
+    }
+
+    #[test]
+    fn long_growth_error_plate_stays_inside_narrow_viewport() {
+        use horizon_graphics::Font;
+        use horizon_ui::overlay::{Plate, PlateCorner, SceneOverlay};
+
+        let mut overlay: SceneOverlay<u8> = SceneOverlay::default();
+        let long = "Can't read models/very/long/nested/directory/HouseWithVeryLongAssetName.gltf: the file does not exist or could not be opened on disk.";
+        overlay.plates.push(Plate::new(PlateCorner::BottomLeft).line(long));
+        let narrow = Rect::new(10.0, 20.0, 260.0, 180.0);
+        overlay.lay(&Font::ui(), narrow);
+        let top = overlay.foot(PlateCorner::BottomLeft);
+        assert!(top >= narrow.y && top < narrow.bottom(), "plate should sit inside narrow viewport: top={top}");
     }
 }

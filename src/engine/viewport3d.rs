@@ -1187,8 +1187,7 @@ impl Viewport3D {
             self.library.provide(&mut self.scene.world);
             show_growth(&mut self.scene.world, frame);
             self.update_growth(document, &chosen, frame);
-            let arrived = !self.scene.world.resources.get::<Growths3D>().is_some_and(Growths3D::awaits_models)
-                && !self.growing.as_ref().is_some_and(growing::Growing::awaits_model);
+            let arrived = !self.scene.world.resources.get::<Growths3D>().is_some_and(Growths3D::awaits_models);
             if arrived {
                 wake(frame, 0.0);
             }
