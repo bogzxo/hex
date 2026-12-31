@@ -395,14 +395,15 @@ fn a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file() {
         assert_eq!(files(), 0);
 
         let refuses = Agent::new(window, &project, PermissionMode::Auto);
-        let mut saw_bake = false;
+        let mut saw_question = false;
         let refused = refuses.asks(window, "scene_edit", steps(vec![first.clone()]), |app| {
             if let Some(question) = app.chat_questions().first() {
-                saw_bake |= files() == 1;
+                assert_eq!(files(), 0, "no cut file may be written while the question is open");
+                saw_question = true;
                 app.chat_answers(question.number, question.answers.len() - 1);
             }
         });
-        assert!(saw_bake && refused.failed && refused.said().contains("The person said no"), "{}", refused.said());
+        assert!(saw_question && refused.failed && refused.said().contains("The person said no"), "{}", refused.said());
         assert_eq!(files(), 0);
         assert_eq!(fs::read_to_string(project.join(path)).unwrap(), source);
 
