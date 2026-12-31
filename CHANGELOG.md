@@ -2,6 +2,17 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.2.1
+
+### Projects and exports
+
+- **macOS and Linux: projects and exports with many files.** Hex, its installer and the games made with it can have up to 10,240 files open. macOS allows a program 256 by default. Before, projects could unload while they were open, and exports could fail with `os error 24`.
+- **A folder that can't be read** is no longer treated as an empty one. The project stays open with its files, tabs and solution, and Hex reads the folder again shortly after.
+
+### Engine
+
+- **Floor Plan:** a press just below the top edge of a wall moves the wall from every camera angle. Before, it could select the wall instead.
+
 ## HexRS 5.2
 
 ### Projects
