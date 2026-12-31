@@ -878,9 +878,6 @@ mod tests {
     fn tick_height_maps_redraws_only_when_applying_progress_changes() {
         let (_folder, mut ui, widget, _exr_path) = setup_non_flat_terrain();
         let bounds = Rect::new(0.0, 0.0, 1000.0, 600.0);
-        ui.update(&InputState::default(), bounds, 1.0 / 60.0);
-        ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
-
         let (_send, answer) = mpsc::channel();
         let progress = Arc::new(AtomicU32::new(0));
         {
@@ -904,8 +901,24 @@ mod tests {
                 step: Step::Applying { path: AssetPath::new("terrain/Layer1"), answer },
             });
         }
-        ui.update(&InputState::default(), bounds, 1.0 / 60.0);
-        assert!(!ui.needs_redraw(), "unchanged import progress must not request immediate redraw");
+        // Let one-time scene startup (tree/dock placement and background cell planning) settle before checking rest.
+        let mut last_askers = Vec::new();
+        let mut settled = false;
+        for _ in 0..40 {
+            ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
+            let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
+            if !ui.needs_redraw() {
+                settled = true;
+                break;
+            }
+            last_askers = askers;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(settled, "import viewport never settled at steady 0%, redraw requested by {last_askers:?}");
+        assert!(ui.redraw_after_seconds().is_some_and(|s| s <= 0.051));
+
+        let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
+        assert!(!ui.needs_redraw(), "unchanged import progress must not request immediate redraw, asked by {askers:?}");
         assert!(ui.redraw_after_seconds().is_some_and(|s| s <= 0.051));
 
         progress.store(50, Ordering::Relaxed);
@@ -913,8 +926,8 @@ mod tests {
         assert!(ui.needs_redraw(), "changed import progress must request redraw");
         ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
 
-        ui.update(&InputState::default(), bounds, 1.0 / 60.0);
-        assert!(!ui.needs_redraw(), "steady import progress at 50% must not request immediate redraw");
+        let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
+        assert!(!ui.needs_redraw(), "steady import progress at 50% must not request immediate redraw, asked by {askers:?}");
         assert!(ui.redraw_after_seconds().is_some_and(|s| s <= 0.051));
     }
 }
