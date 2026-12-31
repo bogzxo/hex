@@ -445,6 +445,23 @@ impl EngineWorkspaceView {
         self.result(result);
     }
 
+    pub(super) fn finish_plan_outline(&mut self) -> bool {
+        let drawing = self
+            .view3d
+            .get_mut()
+            .as_ref()
+            .and_then(|view| view.plan.as_ref())
+            .filter(|panel| panel.tab == 0 && panel.mode == 0)
+            .map(|panel| panel.draft.outline.len());
+        let Some(points) = drawing else {
+            return false;
+        };
+        if points >= 3 {
+            self.press_plan(Part::Press(FINISH));
+        }
+        true
+    }
+
     pub(super) fn begin_plan(
         &mut self,
         point: Vec2,
@@ -467,28 +484,28 @@ impl EngineWorkspaceView {
         if drawing != before_path_handles {
             return false;
         }
-        let elevation = if drawing { 0.0 } else { panel.edge_height() };
-        let Some(at) = local_point(place, sight.ray(point), elevation) else {
-            return false;
-        };
-        let snap = |at: Vec2| grid.map_or(at, |step| (at / step).round() * step);
-        let at = if drawing { snap(at) } else { at };
-        if drawing && panel.mode == 0 {
-            if panel.draft.outline.len() >= 3
-                && panel.draft.outline[0].distance(at) < grid.unwrap_or(0.15) * 0.6
-            {
-                self.press_plan(Part::Press(FINISH));
-            } else if panel
-                .draft
-                .outline
-                .last()
-                .is_none_or(|last| last.distance(at) > 0.01)
-            {
-                panel.draft.outline.push(at);
-            }
-            return true;
-        }
+        let ray = sight.ray(point);
         if drawing {
+            let Some(at) = local_point(place, ray, 0.0) else {
+                return false;
+            };
+            let snap = |at: Vec2| grid.map_or(at, |step| (at / step).round() * step);
+            let at = snap(at);
+            if panel.mode == 0 {
+                if panel.draft.outline.len() >= 3
+                    && panel.draft.outline[0].distance(at) < grid.unwrap_or(0.15) * 0.6
+                {
+                    self.press_plan(Part::Press(FINISH));
+                } else if panel
+                    .draft
+                    .outline
+                    .last()
+                    .is_none_or(|last| last.distance(at) > 0.01)
+                {
+                    panel.draft.outline.push(at);
+                }
+                return true;
+            }
             let at = floor_plan::nearest(&panel.plan.outline, at, grid.unwrap_or(0.25) * 2.0)
                 .unwrap_or(at);
             if let Some(start) = panel.draft.inner_start.take() {
@@ -504,32 +521,96 @@ impl EngineWorkspaceView {
             }
             return true;
         }
-        let walls =
-            floor_plan::walls(&panel.plan.outline).chain(panel.plan.inner_walls.iter().copied());
-        let hits: Vec<_> = walls
+        let elevation = panel.edge_height();
+        let walls: Vec<[Vec2; 2]> = floor_plan::walls(&panel.plan.outline)
+            .chain(panel.plan.inner_walls.iter().copied())
+            .collect();
+        let edge_hits: Vec<_> = walls
+            .iter()
             .enumerate()
-            .filter_map(|(index, [a, b])| {
-                let a = sight.on_screen(place.transform_point3(Vec3::new(a.x, elevation, a.y)))?;
-                let b = sight.on_screen(place.transform_point3(Vec3::new(b.x, elevation, b.y)))?;
-                let t = ((point - a).dot(b - a) / a.distance_squared(b).max(1e-5)).clamp(0.0, 1.0);
-                let distance = point.distance(a.lerp(b, t));
-                (distance < 14.0).then_some((index as u32, distance))
+            .filter_map(|(index, &[a, b])| {
+                let wa = place.transform_point3(Vec3::new(a.x, elevation, a.y));
+                let wb = place.transform_point3(Vec3::new(b.x, elevation, b.y));
+                let sa = sight.on_screen(wa)?;
+                let sb = sight.on_screen(wb)?;
+                let t = ((point - sa).dot(sb - sa) / sa.distance_squared(sb).max(1e-5)).clamp(0.0, 1.0);
+                let distance = point.distance(sa.lerp(sb, t));
+                let depth = (wa.lerp(wb, t) - ray.0).dot(ray.1);
+                (distance < 14.0 && depth > 0.0).then_some((index as u32, distance, depth))
             })
             .collect();
-        let Some(nearest) = hits.iter().map(|&(_, distance)| distance).reduce(f32::min) else {
-            return false;
+        let inv = place.inverse();
+        let local_origin = inv.transform_point3(ray.0);
+        let local_dir = inv.transform_vector3(ray.1);
+        let total_height = panel.plan.floors as f32 * panel.plan.height;
+        let face_hits: Vec<_> = walls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &[a, b])| {
+                let edge = b - a;
+                let len_sq = edge.length_squared();
+                if len_sq < 1e-6 {
+                    return None;
+                }
+                let normal = Vec3::new(-edge.y, 0.0, edge.x);
+                let denom = local_dir.dot(normal);
+                if denom.abs() < 1e-6 {
+                    return None;
+                }
+                let t = (Vec3::new(a.x, 0.0, a.y) - local_origin).dot(normal) / denom;
+                if t <= 0.0 {
+                    return None;
+                }
+                let hit = local_origin + local_dir * t;
+                let u = (Vec2::new(hit.x, hit.z) - a).dot(edge) / len_sq;
+                ((-0.01..=1.01).contains(&u) && (0.0..=total_height).contains(&hit.y))
+                    .then_some((index as u32, t, hit))
+            })
+            .collect();
+        let edge_winner = edge_hits
+            .iter()
+            .map(|&(_, distance, _)| distance)
+            .reduce(f32::min)
+            .map(|nearest| {
+                edge_hits
+                    .iter()
+                    .copied()
+                    .filter(|&(_, distance, _)| distance <= nearest + 0.25)
+                    .min_by_key(|&(wall, _, _)| (panel.wall != Some(wall), wall))
+                    .unwrap()
+            });
+        let face_winner = face_hits
+            .iter()
+            .map(|&(_, t, _)| t)
+            .reduce(f32::min)
+            .map(|nearest| {
+                face_hits
+                    .iter()
+                    .copied()
+                    .filter(|&(_, t, _)| t <= nearest + 0.05)
+                    .min_by_key(|&(wall, _, _)| (panel.wall != Some(wall), wall))
+                    .unwrap()
+            });
+        let (wall, drag_elevation, fallback_at) = match (edge_winner, face_winner) {
+            (Some((wall, _, edge_depth)), Some((_, face_depth, _)))
+                if face_depth >= edge_depth - 0.15 =>
+            {
+                (wall, elevation, None)
+            }
+            (Some((wall, _, _)), None) => (wall, elevation, None),
+            (_, Some((wall, _, hit))) => (wall, hit.y, Some(Vec2::new(hit.x, hit.z))),
+            (None, None) => return false,
         };
-        // Near a junction keep the selected wall when both projections are equally close.
-        let wall = hits.into_iter().filter(|&(_, distance)| distance <= nearest + 0.25)
-            .map(|(wall, _)| wall).min_by_key(|&wall| (panel.wall != Some(wall), wall)).unwrap();
         panel.wall = Some(wall);
-        if panel.tab == 0 {
+        if panel.tab == 0
+            && let Some(at) = local_point(place, ray, drag_elevation).or(fallback_at)
+        {
             panel.drag = Some(Drag {
                 revision: document.revision(),
                 from: at,
                 plan: panel.plan.clone(),
                 wall,
-                elevation,
+                elevation: drag_elevation,
                 distance: 0.0,
                 typed: String::new(),
                 next: None,
@@ -1000,5 +1081,60 @@ entity House {
         samples.sort_by(f64::total_cmp);
         eprintln!("Moving a wall in a scene with 1000 other entities took {:.2} ms (median)", samples[3]);
         assert!(samples[3] < 16.0);
+    }
+
+    #[test]
+    fn enter_closes_a_drawn_floor_plan_outline_instead_of_renaming() {
+        let (_root, mut shown) = house();
+        {
+            let view = shown.view_mut();
+            view.press_plan(Part::Pick(MODE, 0));
+            let plan = view.view3d.get_mut().as_mut().unwrap().plan.as_mut().unwrap();
+            plan.draft.outline = vec![
+                Vec2::new(0.0, 0.0),
+                Vec2::new(6.0, 0.0),
+                Vec2::new(6.0, 5.0),
+                Vec2::new(0.0, 5.0),
+            ];
+        }
+        shown.send(horizon_input::InputEvent::key(horizon_input::Key::Enter, true));
+        let view = shown.view_mut();
+        assert!(view.edit.is_none(), "Enter while drawing a floor plan must not open entity rename");
+        view.follow_plan();
+        let panel = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
+        assert_eq!(panel.mode, 1);
+        assert!(panel.draft.outline.is_empty());
+        assert_eq!(panel.plan.outline.len(), 4);
+        assert!((panel.plan.outline[1] - Vec2::new(6.0, 0.0)).length() < 0.01);
+    }
+
+    #[test]
+    fn clicking_the_middle_of_a_wall_selects_it_in_openings_and_plan_tabs() {
+        let (_root, mut shown) = house();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        // Eye-level camera looking slightly up at the front wall (-4..4 along x, z = -3, height 0..3).
+        let camera = ViewCamera::towards(Vec3::new(0.0, 1.3, -10.0), Vec3::new(0.0, 1.6, -3.0));
+        let sight = camera.sight(area);
+        let mid_wall = sight.on_screen(Vec3::new(0.0, 1.5, -3.0)).unwrap();
+        let top_edge = sight.on_screen(Vec3::new(0.0, 3.0, -3.0)).unwrap();
+        assert!(mid_wall.distance(top_edge) > 30.0, "test point must be well away from the top edge");
+
+        let view = shown.view_mut();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        // Openings tab: clicking the middle of wall 0 selects wall 0 without starting a drag.
+        view.press_plan(Part::Pick(TAB, 1));
+        assert!(view.begin_plan(mid_wall, area, false));
+        let panel = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
+        assert_eq!(panel.wall, Some(0));
+        assert!(panel.drag.is_none());
+
+        // Plan tab: clicking the middle of wall 0 also selects wall 0 and starts a drag.
+        view.press_plan(Part::Pick(TAB, 0));
+        view.view3d.get_mut().as_mut().unwrap().plan.as_mut().unwrap().wall = None;
+        assert!(view.begin_plan(mid_wall, area, false));
+        let panel = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
+        assert_eq!(panel.wall, Some(0));
+        assert!(panel.drag.is_some());
+        view.end_plan(false);
     }
 }

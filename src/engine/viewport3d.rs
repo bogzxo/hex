@@ -3769,6 +3769,9 @@ impl EngineWorkspaceView {
                     self.release_3d(true);
                     ctx.release();
                     true
+                } else if *down && matches!(key, Key::Enter | Key::KeypadEnter) && !open && self.finish_plan_outline() {
+                    ctx.redraw();
+                    true
                 } else if *down
                     && *key == Key::D
                     && event.modifiers.primary()
