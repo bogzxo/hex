@@ -6,6 +6,7 @@ use std::rc::Rc;
 use glam::{Affine3, Vec2, Vec3, Vec3Swizzles};
 use horizon::build3d::{FloorPlan, Opening, Room};
 use horizon::components3d;
+use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
 use horizon_ui::{
     Theme,
@@ -47,6 +48,9 @@ const FIELDS: &[(u8, &str, &str, f32, f32)] = &[
     (ROOF_THICKNESS, "roof_thickness", "Roof Thickness", 0.01, 0.6),
 ];
 
+/// How many logical pixels beside the top edge of a wall still take hold of it.
+const GRAB: f32 = 14.0;
+
 #[derive(Default)]
 struct Draft {
     outline: Vec<Vec2>,
@@ -56,6 +60,8 @@ struct Draft {
 struct Drag {
     revision: u64,
     from: Vec2,
+    /// From the pointer to the edge in the window, as it was at the press.
+    offset: Vec2,
     plan: FloorPlan,
     wall: u32,
     elevation: f32,
@@ -527,20 +533,6 @@ impl EngineWorkspaceView {
         let walls: Vec<[Vec2; 2]> = floor_plan::walls(&panel.plan.outline)
             .chain(panel.plan.inner_walls.iter().copied())
             .collect();
-        let edge_hits: Vec<_> = walls
-            .iter()
-            .enumerate()
-            .filter_map(|(index, &[a, b])| {
-                let wa = place.transform_point3(Vec3::new(a.x, elevation, a.y));
-                let wb = place.transform_point3(Vec3::new(b.x, elevation, b.y));
-                let sa = sight.on_screen(wa)?;
-                let sb = sight.on_screen(wb)?;
-                let t = ((point - sa).dot(sb - sa) / sa.distance_squared(sb).max(1e-5)).clamp(0.0, 1.0);
-                let distance = point.distance(sa.lerp(sb, t));
-                let depth = (wa.lerp(wb, t) - ray.0).dot(ray.1);
-                (distance < 14.0 && depth > 0.0).then_some((index as u32, distance, depth))
-            })
-            .collect();
         let inv = place.inverse();
         let local_origin = inv.transform_point3(ray.0);
         let local_dir = inv.transform_vector3(ray.1);
@@ -566,6 +558,18 @@ impl EngineWorkspaceView {
                 let hit = local_origin + local_dir * t;
                 let u = (Vec2::new(hit.x, hit.z) - a).dot(edge) / len_sq;
                 ((-0.01..=1.01).contains(&u) && (0.0..=total_height).contains(&hit.y)).then_some((index as u32, t))
+            })
+            .collect();
+        let edge_hits: Vec<_> = walls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &[a, b])| {
+                let [a, b] = [a, b].map(|at| place.transform_point3(Vec3::new(at.x, elevation, at.y)));
+                let (distance, at) = nearest_on_line(&sight, a, b, point)?;
+                let depth = (at - ray.0).dot(ray.1);
+                // The face of the wall itself never hides its edge, but another wall in front of it does.
+                let hidden = face_hits.iter().any(|&(wall, t)| wall != index as u32 && t < depth - 0.15);
+                (distance < GRAB && !hidden).then_some((index as u32, distance, at))
             })
             .collect();
         let edge_winner = edge_hits
@@ -597,21 +601,23 @@ impl EngineWorkspaceView {
         let Some(panel) = &mut view.plan else {
             return false;
         };
-        let (wall, by_edge) = match (edge_winner, face_winner) {
-            (Some((wall, _, edge_depth)), Some((_, face_depth))) if face_depth >= edge_depth - 0.15 => (wall, true),
-            (Some((wall, _, _)), None) => (wall, true),
-            (_, Some((wall, _))) => (wall, false),
+        let (wall, edge) = match (edge_winner, face_winner) {
+            (Some((wall, _, at)), _) => (wall, Some(at)),
+            (None, Some((wall, _))) => (wall, None),
             (None, None) => return false,
         };
         panel.wall = Some(wall);
         // At eye level one pixel on the face is a large step across the floor, so only the top edge moves the wall.
         if panel.tab == 0
-            && by_edge
-            && let Some(at) = local_point(place, ray, elevation)
+            && let Some(at) = edge
         {
+            // Beside the edge the pointer can look past the height of the edge, so the drag follows the edge itself.
+            let offset = sight.on_screen(at).map_or(Vec2::ZERO, |on| on - point);
+            let from = local_point(place, sight.ray(point + offset), elevation).unwrap_or_else(|| inv.transform_point3(at).xz());
             panel.drag = Some(Drag {
                 revision: document.revision(),
-                from: at,
+                from,
+                offset,
                 plan: panel.plan.clone(),
                 wall,
                 elevation,
@@ -641,7 +647,7 @@ impl EngineWorkspaceView {
         let Some([a, b]) = drag.plan.wall(drag.wall) else {
             return;
         };
-        let Some(at) = local_point(document.world3(index).into(), view.stage.ray(point, area), drag.elevation)
+        let Some(at) = local_point(document.world3(index).into(), view.stage.ray(point + drag.offset, area), drag.elevation)
         else {
             return;
         };
@@ -779,6 +785,37 @@ fn local_point(place: Affine3, ray: (Vec3, Vec3), elevation: f32) -> Option<Vec2
     }
     let ray = (back.transform_point3(ray.0), back.transform_vector3(ray.1));
     plane_meets(ray, Vec3::Y * elevation, Vec3::Y).map(|point| point.xz())
+}
+
+/// Where a line between two places comes nearest to a point of the window: how many logical pixels away, and at which place.
+fn nearest_on_line(sight: &CameraSight, a: Vec3, b: Vec3, point: Vec2) -> Option<(f32, Vec3)> {
+    const NEAR: f32 = 0.05;
+    let is_flat = sight.camera().is_orthographic;
+    let (mut a, mut b) = (a, b);
+    // What is behind the camera has no point in the window.
+    if !is_flat {
+        let (from, to) = (sight.depth(a), sight.depth(b));
+        if from.max(to) <= NEAR {
+            return None;
+        }
+        let cut = a.lerp(b, (NEAR - from) / (to - from));
+        if from < NEAR {
+            a = cut;
+        } else if to < NEAR {
+            b = cut;
+        }
+    }
+    let (from, to) = (sight.on_screen(a)?, sight.on_screen(b)?);
+    let share = ((point - from).dot(to - from) / from.distance_squared(to).max(1e-5)).clamp(0.0, 1.0);
+    let distance = point.distance(from.lerp(to, share));
+    // Where the line leads away from the camera, half of the way in the window is less than half of the way in the world.
+    let share = if is_flat {
+        share
+    } else {
+        let (near, far) = (sight.depth(a), sight.depth(b));
+        share * near / (share * near + (1.0 - share) * far)
+    };
+    Some((distance, a.lerp(b, share)))
 }
 
 impl Viewport3D {
@@ -926,7 +963,7 @@ entity House {
         let mut next = panel.plan.clone();
         next.outline[1].x += 1.0;
         panel.drag = Some(Drag {
-            revision: document.revision(), from: Vec2::ZERO, plan: panel.plan.clone(), wall: 0,
+            revision: document.revision(), from: Vec2::ZERO, offset: Vec2::ZERO, plan: panel.plan.clone(), wall: 0,
             elevation: 6.0, distance: 1.0, typed: String::new(), next: Some(next), fault: None,
         });
         over.clear();
@@ -1013,6 +1050,88 @@ entity House {
                 }
             }
         }
+    }
+
+    /// Presses beside the top edge, and says which wall was taken and whether its drag began.
+    fn press(view: &mut EngineWorkspaceView, point: Vec2, area: Rect) -> (Option<u32>, bool) {
+        view.view3d.get_mut().as_mut().unwrap().plan.as_mut().unwrap().wall = None;
+        view.begin_plan(point, area, false);
+        let plan = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap();
+        (plan.wall, plan.drag.is_some())
+    }
+
+    #[test]
+    fn a_press_near_the_top_edge_of_a_wall_moves_it_from_every_angle() {
+        let (_root, mut shown) = house();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let view = shown.view_mut();
+        let edge = |x: f32, z: f32| Vec3::new(x, 3.0, z);
+        // Flat and steep, near and far, and the front wall is always seen at an angle.
+        for eye in [Vec3::new(-9.0, 1.7, -9.0), Vec3::new(-9.0, 1.7, -30.0), Vec3::new(-8.0, 11.0, -12.0), Vec3::new(-14.0, 24.0, -20.0)] {
+            let camera = ViewCamera::towards(eye, Vec3::new(0.0, 2.0, -3.0));
+            let sight = camera.sight(area);
+            view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+            for x in [-4.0, -2.5, 1.5, 2.5, 4.0] {
+                let on = sight.on_screen(edge(x, -3.0)).unwrap();
+                let step = sight.on_screen(edge(x, -2.0)).unwrap() - on;
+                for beside in [-10.0, -4.0, -1.0, 0.0, 1.0, 4.0, 10.0] {
+                    let from = on + Vec2::Y * beside;
+                    let (wall, drags) = press(view, from, area);
+                    let told = format!("from {eye}, {beside} px below the edge at {x} m");
+                    assert!(drags, "{told}, wall {wall:?} doesn't move");
+                    // Two walls meet in a corner, and either may be the nearer one.
+                    let corner = if x == -4.0 { Some(3) } else if x == 4.0 { Some(1) } else { None };
+                    assert!(wall == Some(0) || corner.is_some() && wall == corner, "{told}, wall {wall:?}");
+                    let from_edge = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap().drag.as_ref().unwrap().from;
+                    assert!(wall != Some(0) || (from_edge.y + 3.0).abs() < 0.02, "{told}, the drag begins at {from_edge}");
+                    if corner.is_none() && beside == 0.0 {
+                        view.drag_plan(from + step, area, true, None);
+                        let drag = view.view3d.get_mut().as_ref().unwrap().plan.as_ref().unwrap().drag.as_ref().unwrap();
+                        assert!((drag.distance.abs() - 1.0).abs() < 0.02, "{told}, {} m", drag.distance);
+                    }
+                    view.end_plan(false);
+                }
+            }
+        }
+
+        // An inner wall, from above.
+        let camera = ViewCamera::towards(Vec3::new(-8.0, 11.0, -12.0), Vec3::ZERO);
+        let on = camera.sight(area).on_screen(edge(0.0, 0.5)).unwrap();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        for beside in [-10.0, 0.0, 10.0] {
+            assert_eq!(press(view, on + Vec2::Y * beside, area), (Some(4), true), "{beside} px below the edge of the inner wall");
+            view.end_plan(false);
+        }
+    }
+
+    #[test]
+    fn a_wall_with_one_end_behind_the_camera_still_moves() {
+        let (_root, mut shown) = house();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let camera = ViewCamera::towards(Vec3::new(3.0, 1.7, -3.8), Vec3::new(-4.0, 2.5, -3.4));
+        let sight = camera.sight(area);
+        assert!(sight.on_screen(Vec3::new(4.0, 3.0, -3.0)).is_none());
+        let on = sight.on_screen(Vec3::new(-1.0, 3.0, -3.0)).unwrap();
+        let view = shown.view_mut();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        for beside in [-8.0, 0.0, 8.0] {
+            assert_eq!(press(view, on + Vec2::Y * beside, area), (Some(0), true), "{beside} px below the edge");
+            view.end_plan(false);
+        }
+    }
+
+    #[test]
+    fn the_edge_of_a_wall_behind_another_one_is_not_taken() {
+        let (_root, mut shown) = house();
+        let area = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let camera = ViewCamera::towards(Vec3::new(1.5, 1.7, -10.0), Vec3::new(1.5, 1.7, 0.0));
+        let sight = camera.sight(area);
+        let front = sight.on_screen(Vec3::new(1.5, 3.0, -3.0)).unwrap();
+        let back = sight.on_screen(Vec3::new(1.5, 3.0, 3.0)).unwrap();
+        assert!(front.distance(back) > 2.0 * GRAB);
+        let view = shown.view_mut();
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = camera;
+        assert_eq!(press(view, back, area), (Some(0), false));
     }
 
     #[test]
