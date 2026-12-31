@@ -17,7 +17,7 @@ set -euo pipefail
 mkdir -p "$3"
 S=$(cd "$1" && pwd -P) P=$(cd "$2" && pwd -P) O=$(cd "$3" && pwd -P)
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$S/hex/Cargo.toml" | head -1)
-for program in hidl horizon-app horizon-player hex-ide hexrs-setup-window hexrs-start; do
+for program in hidl horizon-app horizon-player hex-ide hexrs-setup-window hexrs-start hexrs-start-window; do
   chmod 0755 "$P/$program"
   codesign --force --sign "${SIGN_AS:--}" "$P/$program"
 done
@@ -33,7 +33,7 @@ python3 "$S/hex/packaging/hidl_alone.py" --programs "$P" --licences "$W/licences
 bash "$S/hex/packaging/macos_app.sh" --programs "$P" --hex "$S/hex" --version "$version" --out "$O/installer" ${TRIAL:+--trial "$TRIAL"}
 mkdir "$W/files"
 mv "$O/installer/HexRS.app" "$W/licences" "$W/files/"
-cp "$P"/{hidl,horizon-app,horizon-player,hex-ide,hexrs-setup-window,hexrs-start} "$W/files/"
+cp "$P"/{hidl,horizon-app,horizon-player,hex-ide,hexrs-setup-window,hexrs-start,hexrs-start-window} "$W/files/"
 files="HexRS-$version-macos-arm64${TRIAL:+-trial}-files.tar"
 COPYFILE_DISABLE=1 tar cf "$O/installer/$files" -C "$W/files" .
 (cd "$O/installer" && shasum -a 256 "$files" | tee "$files.sha256")
