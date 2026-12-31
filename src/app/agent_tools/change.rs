@@ -377,6 +377,26 @@ impl HexApp {
         }
     }
 
+    /// Tells the language server immediately about sidecar asset files created by an agent tool before diagnostics run.
+    pub(super) fn agent_files_created(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let now = self.now_ms();
+        let changes: Vec<_> = files.into_iter().map(|path| (path, OnDisk::Created)).collect();
+        self.tools.on_files_changed(&changes, now);
+    }
+
+    /// Tells the language server when temporary sidecar asset files are removed after a failed or canceled edit.
+    pub(super) fn agent_files_deleted(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let now = self.now_ms();
+        let changes: Vec<_> = files.into_iter().map(|path| (path, OnDisk::Deleted)).collect();
+        self.tools.on_files_changed(&changes, now);
+    }
+
     /// The texts that a language server wants files to have.
     pub(super) fn agent_texts_of(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind) -> Result<Vec<NewText>, String> {
         let folders = self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default();

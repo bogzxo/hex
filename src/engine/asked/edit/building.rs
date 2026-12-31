@@ -452,6 +452,7 @@ mod tests {
         assert!(result.done[1].contains("corners ["));
         assert!(result.done[2].contains("replaced Block"));
         assert!(result.done[3].contains("placed 4 kit pieces"));
+        assert!(result.written.iter().any(|file| file.is_file() && file.to_string_lossy().ends_with(".block.json")));
         assert!(scene.text().contains("enabled: false"));
         assert!(scene.text().contains("BlockMesh3D"));
     }

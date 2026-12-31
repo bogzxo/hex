@@ -109,6 +109,10 @@ impl ShapeFile {
         &self.relative
     }
 
+    pub fn path(&self) -> PathBuf {
+        self.root.join(&self.relative)
+    }
+
     pub fn write(&self) -> Result<(), String> {
         let relative = Path::new(&self.relative);
         let target = project_file(&self.root, relative)?;
@@ -131,6 +135,12 @@ fn store(root: &Path, scene: &Path, mesh: &PolygonMesh) -> Result<String, String
     let file = ShapeFile::prepare(root, scene, mesh)?;
     file.write()?;
     Ok(file.relative)
+}
+
+pub(super) fn is_block_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".block.json"))
 }
 
 pub(super) fn file(document: &Document, index: usize) -> Option<String> {

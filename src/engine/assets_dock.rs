@@ -575,7 +575,10 @@ impl AssetsDock {
                 let path = entry.path();
                 if kind.is_dir() {
                     visit(&path, output, visited, depth + 1);
-                } else if Category::path(&path).is_some() || super::growth_paint::is_growth_file(&path) {
+                } else if Category::path(&path).is_some()
+                    || super::growth_paint::is_growth_file(&path)
+                    || super::block_mesh::is_block_file(&path)
+                {
                     let stamp = entry.metadata().map_or((None, 0), |file| stamp(&file));
                     output.push((path, stamp));
                 }
@@ -891,5 +894,16 @@ mod tests {
         let rows = rows(Some(Path::new("game")), &files.map(|file| Path::new("game").join(file)));
         let kinds: Vec<_> = rows.iter().map(|row| row.category.unwrap().title()).collect();
         assert_eq!(kinds, ["Textures", "Textures", "Textures", "Sprites", "Sprites", "Sprites"]);
+    }
+
+    #[test]
+    fn scan_includes_block_mesh_files_in_shapes_folders() {
+        let folder = tempfile::tempdir().unwrap();
+        let shapes = folder.path().join("scenes/Yard.scene.hor.shapes");
+        std::fs::create_dir_all(&shapes).unwrap();
+        let block = shapes.join("piece.block.json");
+        std::fs::write(&block, "{}").unwrap();
+        let found: Vec<PathBuf> = AssetsDock::scan(folder.path()).into_iter().map(|(path, _)| path).collect();
+        assert!(found.contains(&block), "expected {block:?} in {found:?}");
     }
 }

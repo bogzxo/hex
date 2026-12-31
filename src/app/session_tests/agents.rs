@@ -409,6 +409,7 @@ fn a_cut_written_from_the_agent_desk_keeps_only_the_accepted_file() {
 
         let written = accepts.asks(window, "scene_edit", steps(vec![first]), |_| {});
         assert!(!written.failed, "{}", written.said());
+        assert!(!written.said().contains("T019"), "unexpected T019 after cut_region: {}", written.said());
         assert_eq!(files(), 1);
         assert!(fs::read_to_string(project.join(path)).unwrap().contains("asset: \"ruins/"));
     });

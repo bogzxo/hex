@@ -292,11 +292,13 @@ impl Desk {
             edited.done.extend(said);
             cut_files = files;
         }
+        let mut broken_files = vec![];
         if !edited.broken.is_empty() {
             let broken = self.host.measuring.break_things(&game, &path, scene.text().to_owned(), edited.broken, cancel);
-            let (text, said) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
+            let (text, said, files) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
             scene = Scene::read(&game, &path, &text)?;
             edited.done.extend(said);
+            broken_files = files;
         }
         for things in edited.dropped {
             let dropped = self.host.measuring.drop_things(&game, &path, scene.text().to_owned(), things, cancel);
@@ -313,8 +315,24 @@ impl Desk {
         if scene.text() == before {
             return Ok(format!("{said}\nIt was like that already."));
         }
+        let cut_paths: Vec<PathBuf> = cut_files.iter().filter_map(|file| file.path().map(Path::to_path_buf)).collect();
+        let mut created = edited.written;
+        created.extend(cut_paths.iter().cloned());
+        created.extend(broken_files);
+        if !created.is_empty() {
+            let _ = self.host.in_window(move |hex| hex.agent_files_created(created));
+        }
         let code = self.host.code_of(self.chat).ok_or("Hex was closed.")?;
-        let answer = code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel)?;
+        let answer = match code.write(NewText { path, before: Some(before), text: scene.text().to_owned() }, said, cancel) {
+            Ok(answer) => answer,
+            Err(why) => {
+                drop(cut_files);
+                if !cut_paths.is_empty() {
+                    let _ = self.host.in_window(move |hex| hex.agent_files_deleted(cut_paths));
+                }
+                return Err(why);
+            }
+        };
         for file in cut_files {
             file.keep();
         }

@@ -221,7 +221,7 @@ impl Measurer {
     }
 
     /// Cuts something that breaks, simulates it and writes its files, see [`carry_out`](breaking::carry_out).
-    pub fn break_up(&mut self, document: &mut Document, index: usize, order: &breaking::Order, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    pub fn break_up(&mut self, document: &mut Document, index: usize, order: &breaking::Order, goes_on: &dyn Fn() -> bool) -> Result<(String, Vec<PathBuf>), String> {
         self.view.read_now(document);
         let library = Rc::clone(&self.view.library);
         breaking::carry_out(&library, &mut self.view.scene, document, index, order, goes_on)

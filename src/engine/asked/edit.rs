@@ -149,6 +149,8 @@ pub(crate) struct Edited {
     pub cut: Vec<String>,
     /// One group per step, so that the things in each group fall together.
     pub dropped: Vec<Vec<String>>,
+    /// Sidecar asset files written to disk by the steps (such as `.block.json` shapes).
+    pub written: Vec<PathBuf>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -212,9 +214,12 @@ impl Scene {
         }
         let shapes = std::mem::take(&mut self.shapes);
         for (reference, (file, _)) in shapes {
-            if self.document.source.contains(&quoted(&reference)) && let Err(error) = file.write() {
-                self.document = before;
-                return Err(format!("The edited shape could not be saved. {error}"));
+            if self.document.source.contains(&quoted(&reference)) {
+                if let Err(error) = file.write() {
+                    self.document = before;
+                    return Err(format!("The edited shape could not be saved. {error}"));
+                }
+                edited.written.push(file.path());
             }
         }
         Ok(edited)
