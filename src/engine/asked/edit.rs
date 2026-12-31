@@ -270,7 +270,11 @@ impl Scene {
                 joined
             }
             Some(_) => return Err("kinds must be a string or a list of growth names (None, Moss, Ivy, Lichen, Grass).".to_owned()),
-            None => "Moss, Grass".to_owned(),
+            // Without kinds a ruin keeps the growth that it has.
+            None => edited.ruin.iter().find(|(known, _)| *known == path).map_or_else(
+                || super::super::ruining::detect_kinds(&self.document, index),
+                |(_, kinds)| kinds.clone(),
+            ),
         };
         let fields = self.fields_of(super::super::cutting::RUIN, &raw)?;
         if fields.iter().any(|(field, _)| matches!(field.as_str(), "model" | "baked" | "enabled")) {
@@ -1190,6 +1194,19 @@ mod tests {
         assert!(bad_kind.contains("Unknown growth kind") && bad_kind.contains("Moss"), "{bad_kind}");
         let non_text = refused(json!([{ "do": "ruin", "entity": "Ground", "fields": { "kinds": ["Moss", 42] } }]));
         assert!(non_text.contains("growth kind names") && non_text.contains("Grass"), "{non_text}");
+    }
+
+    #[test]
+    fn a_ruin_command_without_kinds_keeps_the_growth_of_the_ruin() {
+        let again = json!({ "do": "ruin", "entity": "Wall", "fields": { "amount": 0.4 } });
+        let kinds = |source: &str, steps| after(source, steps).0.ruin;
+        let wall = |parts: &str| format!("scene 3d\nentity Wall {{ PrototypeBlock3D block {{ size: (3, 2, 0.3) }} {parts} }}\n");
+        let is = |names: &str| [("Wall".to_owned(), names.to_owned())];
+        assert_eq!(kinds(&wall(""), json!([again.clone()])), is("Moss, Grass"));
+        let ivy = wall("Ruin3D ruin { amount: 0.7 } Growth3D ruin_ivy { amount: 0.5 }");
+        assert_eq!(kinds(&ivy, json!([again.clone()])), is("Ivy"));
+        let first = json!({ "do": "ruin", "entity": "Wall", "fields": { "kinds": "Lichen" } });
+        assert_eq!(kinds(&wall(""), json!([first, again])), is("Lichen"));
     }
 
     #[test]
