@@ -5,14 +5,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3};
-use horizon::components3d::{AssetPath, Terrain3D, TerrainHeights3D};
-use horizon::scene::World;
-use horizon::terrain::{Area, Blend, Brush, Falloff, Form, HeightMap, Heights, Patch, Reach, Shape, Stamp, Tool};
+use horizon::components3d::{AssetPath, MAX_TERRAIN_EDIT_LAYERS, Terrain3D, TerrainEditLayer3D, TerrainHeights3D};
+use horizon::scene::{EntityId, World};
+use horizon::terrain::{Area, Blend, Brush, ElevationMap, Falloff, Form, HeightMap, Heights, Patch, Reach, Shape, Stamp, Tool};
 
 use super::document::{self, Document, Stroke as Step, block_text, next_revision, quoted};
 use super::grass3d::{Paints, Tab};
 use super::ground3d::{GROUND, GROUND_FIELD, Kept, free_path};
 use super::lands::Sculpted;
+
+pub(super) mod layers;
+pub(super) mod weather;
+pub(super) mod height_maps;
 
 /// A press that is over before the next frame does as much as one of this long, in seconds.
 const TAP: f32 = 1.0 / 60.0;
@@ -27,14 +31,17 @@ pub(super) fn tabs() -> Vec<Vec<Tab>> {
         ],
         vec![
             tab(Tool::Smooth, "Smooth", "Smooth out height differences"),
-            tab(Tool::Flatten, "Flatten", "Flatten to the height at the start of the stroke"),
+            tab(Tool::Flatten, "Flatten", "Flatten to the starting height. Edit layers store the difference to the terrain you see now."),
         ],
         vec![
             tab(Tool::Noise, "Roughen", "Add random noise to the height"),
             tab(Tool::Terrace, "Terrace", "Shape slopes into level steps. The third slider sets their height."),
         ],
         vec![
-            tab(Tool::Erode, "Erode", "Wash out valleys as rain does"),
+            tab(Tool::Erode, "Hydraulic Erosion", "Wash out valleys as rain does. Edit layers store the difference to the terrain you see now."),
+            tab(Tool::Thermal, "Thermal Erosion", "Slopes steeper than the talus angle slide down."),
+        ],
+        vec![
             Tab { paints: Paints::Ramp, name: "Ramp".into(), says: "Drag from the start to the end of an even slope".into() },
         ],
         vec![stamp(0), stamp(1), stamp(2)],
@@ -73,7 +80,9 @@ pub(super) const EDGES: [(Falloff, &str); 3] = [(Falloff::Soft, "soft"), (Fallof
 /// The land of the chosen entity, where it can be touched.
 #[derive(Clone)]
 pub(super) struct Lies {
+    id: EntityId,
     path: AssetPath,
+    edit_layer: Option<AssetPath>,
     cell: f32,
     area: Area,
     place: Affine3,
@@ -81,19 +90,48 @@ pub(super) struct Lies {
 
 impl Lies {
     /// `None` for an entity without land of its own.
-    pub fn of(world: &World, terrain: &Terrain3D, place: Affine3) -> Option<Self> {
+    pub fn of(world: &World, id: EntityId, terrain: &Terrain3D, place: Affine3) -> Option<Self> {
         let is_whole = place.matrix3.determinant().abs() > 1e-9;
-        world.resources.get::<TerrainHeights3D>()?.get(&terrain.heights)?;
-        terrain.area().filter(|_| is_whole).map(|area| Self { path: terrain.heights.clone(), cell: terrain.cell, area, place })
+        terrain.area().filter(|_| is_whole && Terrain3D::has_heights_of(world, id))
+            .map(|area| Self { id, path: terrain.heights.clone(), edit_layer: None, cell: terrain.cell, area, place })
     }
 
     /// Whether [`of`](Self::of) would still say the same.
-    pub fn is_of(&self, terrain: &Terrain3D, place: Affine3) -> bool {
-        self.path == terrain.heights && self.cell == terrain.cell && terrain.area() == Some(self.area) && self.place == place
+    pub fn is_of(&self, id: EntityId, terrain: &Terrain3D, place: Affine3) -> bool {
+        self.id == id && self.path == terrain.heights && self.cell == terrain.cell && terrain.area() == Some(self.area) && self.place == place
     }
 
     pub fn heights(&self, world: &World) -> Option<Heights> {
-        Some(world.resources.get::<TerrainHeights3D>()?.get(&self.path)?.clone().with_cell(self.cell))
+        Terrain3D::heights_of(world, self.id)
+    }
+
+    pub fn edit_layer(mut self, layer: Option<AssetPath>) -> Self {
+        self.edit_layer = layer;
+        self
+    }
+
+    pub fn brush_layer(self, world: &World, chosen: Option<&AssetPath>) -> Self {
+        let layer = chosen.filter(|path| world.entity(self.id).is_some_and(|entity| {
+            entity.components::<TerrainEditLayer3D>().any(|layer| &layer.heights == *path)
+        }));
+        self.edit_layer(layer.cloned())
+    }
+
+    fn editable(&self, world: &World) -> Result<(&AssetPath, f32, bool), String> {
+        let entity = world.entity(self.id).ok_or("The terrain is no longer in the scene.")?;
+        let terrain = entity.enabled_components::<Terrain3D>().next().ok_or("The terrain is disabled.")?;
+        let visible = |layer: &TerrainEditLayer3D| layer.strength.is_finite() && layer.strength > 0.0 && !layer.heights.is_empty();
+        let layers = || entity.enabled_components::<TerrainEditLayer3D>().take(MAX_TERRAIN_EDIT_LAYERS);
+        let Some(chosen) = &self.edit_layer else {
+            if terrain.base_locked { return Err("The base is locked. Select an unlocked edit layer to sculpt.".into()); }
+            return Ok((&self.path, 1.0, layers().any(visible)));
+        };
+        let layer = layers().find(|layer| &layer.heights == chosen).ok_or("The selected edit layer is disabled or missing.")?;
+        if layer.locked { return Err("The selected edit layer is locked.".into()); }
+        if !visible(layer) { return Err("Give the edit layer a height folder and set its strength above zero to sculpt it.".into()); }
+        if chosen == &self.path { return Err("Choose a different height folder for the edit layer and the base.".into()); }
+        let strength = layers().filter(|layer| layer.heights == *chosen && visible(layer)).map(|layer| layer.strength.min(1.0)).sum();
+        Ok((chosen, strength, true))
     }
 
     /// The corners of the land in the world.
@@ -173,17 +211,52 @@ pub(super) struct Stroke {
     path: String,
     stroke: horizon::terrain::Stroke,
     lies: Lies,
+    layer: Option<LayerWork>,
+}
+
+struct LayerWork {
+    before: Heights,
+    surface: Heights,
+    raw_before: Heights,
+    strength: f32,
+    touched: Area,
+}
+
+impl LayerWork {
+    fn show(&self, raw: &mut Heights, area: Area) {
+        if area.is_empty() { return; }
+        let (mut before, mut after, mut values) = (Vec::new(), Vec::new(), Vec::new());
+        for block in area.squares(horizon::terrain::TILE) {
+            let side = horizon::terrain::TILE;
+            let corners = Area::new(block * side, (block + 1) * side).overlap(&area);
+            self.before.read(corners, &mut before);
+            self.surface.read(corners, &mut after);
+            self.raw_before.read(corners, &mut values);
+            for (value, (&before, &after)) in values.iter_mut().zip(before.iter().zip(&after)) {
+                let new = (*value as f64 + (after as f64 - before as f64) / self.strength as f64) as f32;
+                if new.is_finite() { *value = new; }
+            }
+            raw.write(corners, &values);
+        }
+        raw.tidy(area);
+    }
 }
 
 /// Lets the document have the heights of a terrain, if it hasn't yet, and answers with their folder.
-fn take_up(document: &mut Document, root: &Path, world: &World, lies: &Lies) -> Result<String, String> {
-    let path = lies.path.as_str().to_owned();
+fn take_up(document: &mut Document, root: &Path, world: &World, lies: &Lies) -> Result<(String, Option<LayerWork>), String> {
+    let (asset, strength, layered) = lies.editable(world)?;
+    let path = asset.as_str().to_owned();
     if document.lands.get(&path).is_none_or(|land| land.is_outdated()) {
-        let read = lies.heights(world).ok_or("Loading the terrain heights...")?;
+        let read = world.resources.get::<TerrainHeights3D>().and_then(|files| files.sculpted_grid(asset))
+            .cloned().ok_or("Loading the terrain heights...")?;
         document.lands.open(&path, root.join(&path), read, None, next_revision());
     }
     document.lands.set_cell(&path, lies.cell);
-    Ok(path)
+    let layer = if layered {
+        let before = Terrain3D::sculpted_of(world, lies.id).ok_or("Loading the terrain heights...")?;
+        Some(LayerWork { surface: before.clone(), before, raw_before: document.lands.get(&path).unwrap().heights.clone(), strength, touched: Area::EMPTY })
+    } else { None };
+    Ok((path, layer))
 }
 
 /// Something that is done to the land in one go, with places and metres of the world.
@@ -215,9 +288,7 @@ impl Work<'_> {
                 heights.shape(own(shape), &line, Reach { full: reach.full / scale, fade: reach.fade / scale }, lies.area)
             }
             Self::Everywhere(shape) => {
-                let middle = (lies.area.min + lies.area.max - 1).as_vec2() * 0.5 * lies.cell;
-                let far = lies.area.size().as_vec2().length() * lies.cell;
-                heights.shape(own(shape), &[Vec3::new(middle.x, 0.0, middle.y)], Reach { full: far, fade: 0.0 }, lies.area)
+                whole_shape(heights, lies, own(shape), &mut |_| true)
             }
             Self::Stamp(map, stamp) => {
                 let at = back.transform_point3(Vec3::new(stamp.at.x, 0.0, stamp.at.y));
@@ -230,12 +301,24 @@ impl Work<'_> {
     }
 }
 
+fn whole_shape(heights: &mut Heights, lies: &Lies, shape: Shape, progress: &mut dyn FnMut(f32) -> bool) -> Option<Patch> {
+    let middle = (lies.area.min + lies.area.max - 1).as_vec2() * 0.5 * lies.cell;
+    let far = lies.area.size().as_vec2().length() * lies.cell;
+    heights.shape_with_progress(shape, &[Vec3::new(middle.x, 0.0, middle.y)], Reach { full: far, fade: 0.0 }, lies.area, progress)
+}
+
 /// Does it as one step of undo, which begins at the text `before`. Whether anything is another height now.
 pub(super) fn work(document: &mut Document, root: &Path, world: &World, lies: &Lies, work: Work<'_>, before: String) -> Result<bool, String> {
-    let path = take_up(document, root, world, lies)?;
+    let (path, mut layer) = take_up(document, root, world, lies)?;
     let mut patch = None;
     document.lands.change(&path, next_revision(), |heights| {
-        patch = work.on(heights, lies);
+        patch = match &mut layer {
+            Some(layer) => work.on(&mut layer.surface, lies).and_then(|edit| {
+                layer.show(heights, edit.area());
+                heights.patch(&layer.raw_before, edit.area())
+            }),
+            None => work.on(heights, lies),
+        };
         patch.as_ref().map_or(Area::EMPTY, |patch| patch.area())
     });
     let Some(patch) = patch else { return Ok(false) };
@@ -251,6 +334,7 @@ pub(super) struct Placed {
     bare: Heights,
     /// What takes back what is shown now.
     shown: Option<Patch>,
+    layer: Option<LayerWork>,
     pub what: Places,
 }
 
@@ -265,9 +349,9 @@ const LEAST_RAMP: f32 = 0.5;
 
 impl Placed {
     pub fn begin(document: &mut Document, root: &Path, world: &World, lies: Lies, what: Places) -> Result<Self, String> {
-        let path = take_up(document, root, world, &lies)?;
-        let bare = document.lands.get(&path).ok_or("The terrain has no height data")?.heights.clone().with_cell(lies.cell);
-        Ok(Self { path, lies, bare, shown: None, what })
+        let (path, layer) = take_up(document, root, world, &lies)?;
+        let bare = layer.as_ref().map_or_else(|| document.lands.get(&path).unwrap().heights.clone(), |layer| layer.before.clone());
+        Ok(Self { path, lies, bare, shown: None, layer, what })
     }
 
     /// Where the pointer is on the land as it was.
@@ -292,12 +376,22 @@ impl Placed {
             }
         };
         let (shown, lies) = (&mut self.shown, &self.lies);
+        let layer = &mut self.layer;
         document.lands.change(&self.path, next_revision(), |heights| {
             let back = shown.take().map_or(Area::EMPTY, |mut patch| {
                 heights.swap(&mut patch);
                 patch.area()
             });
-            *shown = work.on(heights, lies);
+            *shown = match layer {
+                Some(layer) => {
+                    layer.surface = layer.before.clone();
+                    work.on(&mut layer.surface, lies).and_then(|edit| {
+                        layer.show(heights, edit.area());
+                        heights.patch(&layer.raw_before, edit.area())
+                    })
+                }
+                None => work.on(heights, lies),
+            };
             shown.as_ref().map_or(back, |patch| back.join(&patch.area()))
         });
     }
@@ -328,17 +422,31 @@ pub(super) fn read_map(file: &Path) -> Result<HeightMap, String> {
     HeightMap::read(&name, &bytes).map_err(|error| format!("Can't read {name}: {error}"))
 }
 
-/// Writes the land as a height map, and gives the heights in metres of its black and its white.
-pub(super) fn write_map(document: &Document, world: &World, lies: &Lies, file: &Path) -> Result<[f32; 2], String> {
+/// Heights before rivers, roads and holes, including unsaved sculpting.
+fn map_heights(document: &Document, world: &World, lies: &Lies) -> Result<Heights, String> {
     // What is sculpted and not shown yet counts too.
-    let own = document.lands.get(lies.path.as_str()).map(|land| land.heights.clone());
-    let heights = own.or_else(|| lies.heights(world)).ok_or("The terrain has no height data")?;
+    let owns_layer = world.entity(lies.id).is_some_and(|entity| entity.enabled_components::<TerrainEditLayer3D>().next().is_some());
+    let own = (!owns_layer).then(|| document.lands.get(lies.path.as_str()).map(|land| land.heights.clone())).flatten();
+    own.or_else(|| Terrain3D::sculpted_of(world, lies.id)).ok_or_else(|| "The terrain has no height data".into())
+}
+
+/// Writes the terrain as a height map, and gives the elevation range in metres.
+pub(super) fn write_map(document: &Document, world: &World, lies: &Lies, file: &Path) -> Result<[f32; 2], String> {
+    let heights = map_heights(document, world, lies)?;
+    write_map_grid(&heights, lies.area, lies.map_height_scale(), file)
+}
+
+fn write_map_grid(heights: &Heights, area: Area, scale: f32, file: &Path) -> Result<[f32; 2], String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let (map, range) = heights.to_map(lies.area).ok_or("The terrain is too large for a height map. The limit is 8192 x 8192 heights.")?;
+    if ElevationMap::is_exr(&name) {
+        let (bytes, range) = heights.to_elevation_exr_scaled(area, scale).map_err(|error| format!("Can't write {name}: {error}"))?;
+        super::beside::write_whole(file, &bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
+        return Ok(range);
+    }
+    let (map, range) = heights.to_map(area).ok_or("The terrain is too large for a PNG or RAW height map. Choose EXR for up to 8193 samples per side.")?;
     let bytes = map.write(&name).map_err(|error| format!("Can't write {name}: {error}"))?;
-    std::fs::write(file, bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
-    let up = lies.place.matrix3.y_axis.length();
-    Ok(range.map(|height| height * up))
+    super::beside::write_whole(file, &bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
+    Ok(range.map(|height| height * scale))
 }
 
 /// Gets the heights of a terrain ready for the brush. `world` has what its files say, or what was sculpted before.
@@ -350,13 +458,13 @@ pub(super) fn begin(
     brush: Brush,
     at: Vec3,
 ) -> Result<Stroke, String> {
-    let path = take_up(document, root, world, &lies)?;
+    let (path, layer) = take_up(document, root, world, &lies)?;
     let land = document.lands.get(&path).ok_or("The terrain has no height data")?;
-    let heights = land.heights.clone().with_cell(lies.cell);
+    let heights = layer.as_ref().map_or(&land.heights, |layer| &layer.surface);
     let state = next_revision();
     // Every stroke of Noise is another one.
-    let stroke = horizon::terrain::Stroke::begin(&heights, lies.own(brush), lies.area, lies.flat(at), state as i32);
-    let mut stroke = Stroke { path, stroke, lies };
+    let stroke = horizon::terrain::Stroke::begin(heights, lies.own(brush), lies.area, lies.flat(at), state as i32);
+    let mut stroke = Stroke { path, stroke, lies, layer };
     stroke.go(document, at, TAP);
     Ok(stroke)
 }
@@ -379,7 +487,16 @@ impl Stroke {
     /// Goes on to a place in the world, or stays where it is, for so many seconds.
     pub fn go(&mut self, document: &mut Document, at: Vec3, seconds: f32) {
         let (stroke, at) = (&mut self.stroke, self.lies.flat(at));
-        document.lands.change(&self.path, next_revision(), |heights| stroke.go(heights, at, seconds));
+        let layer = &mut self.layer;
+        document.lands.change(&self.path, next_revision(), |heights| match layer {
+            Some(layer) => {
+                let changed = stroke.go(&mut layer.surface, at, seconds);
+                layer.touched = layer.touched.join(&changed);
+                layer.show(heights, changed);
+                changed
+            }
+            None => stroke.go(heights, at, seconds),
+        });
     }
 
     /// Another size while the button is held.
@@ -389,9 +506,19 @@ impl Stroke {
     }
 
     pub fn end(self, document: &mut Document, before: String, keep: bool) {
-        let Self { path, stroke, .. } = self;
+        let Self { path, stroke, layer, .. } = self;
         let mut patch = None;
         document.lands.change(&path, next_revision(), |heights| {
+            if let Some(mut layer) = layer {
+                if keep {
+                    stroke.end(&mut layer.surface);
+                    layer.show(heights, layer.touched);
+                    patch = heights.patch(&layer.raw_before, layer.touched);
+                } else {
+                    *heights = layer.raw_before;
+                }
+                return layer.touched;
+            }
             if !keep {
                 return stroke.cancel(heights);
             }

@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use glam::Vec3;
-use horizon::components3d::Terrain3D;
-use horizon::terrain::{Form, HeightMap, Reach, Shape};
+use glam::{Vec2, Vec3};
+use horizon::components3d::{Terrain3D, TerrainHeights3D};
+use horizon::terrain::{ElevationMap, Form, HeightImport, HeightMap, Reach, Shape};
 use serde::Deserialize;
 
 use super::super::document::Document;
@@ -50,6 +50,10 @@ pub(crate) enum What {
     AddModels,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MapMode { Add, Replace }
+
 /// A change of the land, as a call has it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +64,13 @@ pub(crate) struct Shaping {
     pub points: Vec<Vec<f32>>,
     pub radius: Option<f32>,
     pub amount: Option<f32>,
+    pub talus: Option<f32>,
     pub with: Option<String>,
+    pub layer: Option<String>,
+    pub map_mode: Option<MapMode>,
+    pub height_range: Option<[f32; 2]>,
+    pub map_size: Option<[f32; 2]>,
+    pub map_position: Option<[f32; 2]>,
     pub target: Option<String>,
     pub surface: Option<String>,
     pub fit: Option<String>,
@@ -154,6 +164,9 @@ fn flat(at: Vec3) -> String {
 
 /// Changes the land of a document and answers with what was done. `folder` is that of the game.
 pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    if asked.layer.is_some() && !matches!(asked.what, What::Raise | What::Lower | What::Flatten | What::Slope | What::Smooth | What::Terrace | What::Erode | What::Stamp | What::HeightMap) {
+        return Err("The layer field applies to sculpting and height maps.".into());
+    }
     if asked.what == What::AddModels {
         return nature_set::add(folder);
     }
@@ -206,7 +219,17 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     }
     let mut land = Land::find(folder, &mut lent.document, &spots, goes_on)?;
     let before = land.before.clone();
-    let done = match asked.what {
+    let done = (|| {
+        if let Some(choice) = &asked.layer {
+            let rows = sculpt3d::layers::rows(land.document, land.index).ok_or("This terrain has no edit layers.")?;
+            let part = rows.into_iter().find(|row| row.name.eq_ignore_ascii_case(choice)
+                || land.document.entities[land.index].components[row.component].name == *choice
+                || row.asset.as_ref().is_some_and(|path| path.as_str() == choice))
+                .ok_or_else(|| format!("{} has no edit layer named {choice}.", land.name))?;
+            if !part.is_base && part.asset.is_none() { return Err(format!("The edit layer {choice} needs a heights folder.")); }
+            land.lies = land.lies.clone().edit_layer(part.asset);
+        }
+        match asked.what {
         What::Raise | What::Lower => land.raise(asked, &spots),
         What::Flatten | What::Slope => land.even(asked, &spots),
         What::Smooth => land.smooth(asked, &spots),
@@ -217,10 +240,11 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         What::PathMesh | What::Cable | What::Pipe => land.path_part(asked, &spots),
         What::Terrace | What::Erode => land.wear(asked, &spots),
         What::Stamp => land.stamp(asked, &spots),
-        What::HeightMap => land.take_map(asked),
+        What::HeightMap => land.take_map(asked, goes_on),
         What::Export => land.give_map(asked),
         What::AddModels => unreachable!("it needs no land"),
-    };
+        }
+    })();
     if done.is_err() {
         // A field that was written for this goes too.
         lent.document.cancel_edit(before);
@@ -373,7 +397,7 @@ impl<'a> Land<'a> {
         let world = &view.scene.world;
         let mut lands = Vec::new();
         for (index, _) in &grounds {
-            let lies = view.scene.id_of(*index).and_then(|id| Lies::of(world, world.get::<Terrain3D>(id)?, world.world_matrix(id)?));
+            let lies = view.scene.id_of(*index).and_then(|id| Lies::of(world, id, world.get::<Terrain3D>(id)?, world.world_matrix(id)?));
             let name = document.entities[*index].name.clone();
             match lies {
                 Some(lies) => lands.push((*index, name, lies)),
@@ -442,6 +466,7 @@ impl<'a> Land<'a> {
             return Err("The land is like that already, so nothing was changed.".to_owned());
         }
         self.document.lands.show(&mut self.view.scene.world);
+        TerrainHeights3D::refresh(&mut self.view.scene.world);
         let shown = line.iter().zip(old).filter_map(|(at, old)| Some(format!("{} from {} to {}", flat(*at), metres(old?), metres(self.height(*at)?))));
         let shown: Vec<String> = shown.collect();
         let more = shown.len().saturating_sub(6);
@@ -498,7 +523,13 @@ impl<'a> Land<'a> {
             let heights = self.change(Shape::Terrace(step), &line, reach)?;
             return Ok(format!("Made steps of {} m on {} within {} m. {heights}", metres(step), self.name, metres(radius)));
         }
-        let heights = self.change(Shape::Erode(asked.amount.unwrap_or(0.5).min(1.0), document::next_revision()), &line, reach)?;
+        let amount = asked.amount.unwrap_or(0.5).min(1.0);
+        if let Some(talus) = asked.talus {
+            if !(0.0..90.0).contains(&talus) { return Err("The talus angle must be at least 0 and below 90 degrees.".into()); }
+            let heights = self.change(Shape::Thermal { amount, talus }, &line, reach)?;
+            return Ok(format!("Eroded scree on {} within {} m to a talus angle of {} degrees. {heights}", self.name, metres(radius), metres(talus)));
+        }
+        let heights = self.change(Shape::Erode(amount, document::next_revision()), &line, reach)?;
         Ok(format!("Eroded {} within {} m. {heights}", self.name, metres(radius)))
     }
 
@@ -529,18 +560,48 @@ impl<'a> Land<'a> {
     }
 
     fn map_file(&self, asked: &Shaping) -> Result<(String, PathBuf), String> {
-        let name = asked.with.as_deref().map(str::trim).filter(|with| HeightMap::is_name(with)).ok_or("with is the height map, a .png, .raw or .r16 file of the project.")?;
+        let name = asked.with.as_deref().map(str::trim).filter(|with| ElevationMap::is_name(with)).ok_or("with is the height map, an .exr, .png, .raw or .r16 file of the project.")?;
         Ok((name.to_owned(), self.file(name)?))
     }
 
     /// The whole terrain becomes what a file shows.
-    fn take_map(&mut self, asked: &Shaping) -> Result<String, String> {
+    fn take_map(&mut self, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
         let (name, file) = self.map_file(asked)?;
+        if ElevationMap::is_exr(&name) || asked.map_mode.is_some() || asked.height_range.is_some() || asked.map_size.is_some() || asked.map_position.is_some() {
+            return self.import_map_layer(asked, &name, &file, goes_on);
+        }
         let (map, height) = (sculpt3d::read_map(&file)?, asked.amount.unwrap_or(50.0));
         let (low, high) = self.lies.reaches();
         let places = [low.lerp(high, 0.25), low.lerp(high, 0.5), low.lerp(high, 0.75)];
         let heights = self.work(Work::Map(&map, [0.0, height]), &places)?;
         Ok(format!("{} has the heights of {name} now, black at 0 m and white at {} m. {heights}", self.name, metres(height)))
+    }
+
+    fn import_map_layer(&mut self, asked: &Shaping, name: &str, file: &Path, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+        if asked.layer.is_some() { return Err("Use a new edit layer for this import. Leave layer empty.".into()); }
+        let bytes = std::fs::read(file).map_err(|why| format!("Can't read {name}: {why}"))?;
+        let map = ElevationMap::read(name, &bytes).map_err(|why| format!("Can't read {name}: {why}"))?;
+        let levels = asked.height_range.or(map.metres).unwrap_or([0.0, asked.amount.unwrap_or(50.0)]);
+        if !levels.iter().all(|height| height.is_finite()) || levels[1] < levels[0] { return Err("Give a finite height range from lowest to highest in meters.".into()); }
+        let area = self.lies.map_area();
+        let target = match asked.map_size.map(Vec2::from_array) {
+            Some(size) if size.is_finite() && size.min_element() > 0.0 => {
+                let center = asked.map_position.map(Vec2::from_array).unwrap_or_default();
+                if !center.is_finite() { return Err("Give a finite map position in meters.".into()); }
+                self.lies.map_coverage(size, center)
+            }
+            None if asked.map_position.is_none() => area,
+            _ => return Err("Give a positive map size in meters when specifying coverage.".into()),
+        };
+        if target.overlap(&area).is_empty() { return Err("The map coverage is outside the terrain.".into()); }
+        let base = self.lies.map_base(&self.view.scene.world).ok_or("The terrain heights are still loading.")?;
+        let mode = match asked.map_mode.unwrap_or(MapMode::Replace) { MapMode::Add => HeightImport::Add, MapMode::Replace => HeightImport::Replace };
+        let local = levels.map(|height| height / self.lies.map_height_scale());
+        let delta = map.differences(&base, target, area, local, mode, &mut |_| goes_on());
+        let delta = delta.ok_or("The height map import did not finish.")?;
+        let path = sculpt3d::layers::import_path(self.document, self.index, &self.root)?;
+        sculpt3d::layers::import(self.document, self.index, &self.root, &path, delta, self.before.clone())?;
+        Ok(format!("Imported {name} on {} as an edit layer with heights from {} to {} m.", self.name, metres(levels[0]), metres(levels[1])))
     }
 
     fn give_map(&mut self, asked: &Shaping) -> Result<String, String> {
@@ -554,6 +615,7 @@ impl<'a> Land<'a> {
         let [low, high] = sculpt3d::write_map(self.document, &self.view.scene.world, &self.lies, &file)?;
         // A field that was written for looking at it goes again.
         self.document.cancel_edit(self.before.clone());
+        if ElevationMap::is_exr(&name) { return Ok(format!("Wrote {} to {name} with heights from {} to {} m.", self.name, metres(low), metres(high))); }
         Ok(format!("Wrote {} to {name}. Black is {} m, white is {} m.", self.name, metres(low), metres(high)))
     }
 
@@ -751,6 +813,49 @@ mod tests {
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
         assert!(!lent.document.dirty());
+    }
+
+    #[test]
+    fn a_named_edit_layer_keeps_the_base_locked_and_undoes_its_own_differences() {
+        let (folder, mut lent) = yard();
+        let source = YARD.replace("size: (128, 128) }", "size: (128, 128), heights: \"terrain/base\", base_locked: true }")
+            .replace("    TerrainLayer3D grass", "    TerrainEditLayer3D crater { heights: \"terrain/crater\", strength: 0.5 },\n    TerrainLayer3D grass");
+        std::fs::write(&lent.document.path, &source).unwrap();
+        lent = Lent::from_file(&lent.document.path).unwrap();
+        let mut request = json!({"do": "lower", "points": [[0, 0]], "radius": 8, "amount": 2});
+        assert!(doing(folder.path(), &mut lent, request.clone()).unwrap_err().contains("base is locked"));
+        assert_eq!(lent.text(), source);
+        request["layer"] = json!("crater");
+        let said = doing(folder.path(), &mut lent, request).unwrap();
+        assert!(said.ends_with("(0, 0) from 0 to -2."), "{said}");
+        let height = |lent: &Lent| lent.document.lands.get("terrain/crater").unwrap().heights.height_at(glam::Vec2::ZERO);
+        assert_eq!(height(&lent), -4.0);
+        assert!(lent.document.lands.get("terrain/base").is_none());
+        lent.document.undo();
+        assert_eq!(height(&lent), 0.0);
+        lent.document.redo();
+        assert_eq!(height(&lent), -4.0);
+    }
+
+    #[test]
+    fn importing_an_exr_creates_one_edit_and_keeps_its_absolute_height() {
+        use glam::IVec2;
+        use horizon::terrain::{Area, Heights};
+
+        let (folder, mut lent) = yard();
+        let patch = Area::new(IVec2::ZERO, IVec2::splat(2));
+        let mut source = Heights::new(0.5);
+        source.write(patch, &[-1.5, 4.25, -1.5, 4.25]);
+        let (bytes, _) = source.to_elevation_exr(patch).unwrap();
+        std::fs::write(folder.path().join("patch.exr"), bytes).unwrap();
+        doing(folder.path(), &mut lent, json!({"do": "height_map", "points": [], "with": "patch.exr", "map_size": [2, 3]})).unwrap();
+        let (_, imported) = lent.document.unsaved_lands().next().unwrap();
+        assert_eq!(imported.heights.at(IVec2::new(-2, 0)), -1.5);
+        assert_eq!(imported.heights.at(IVec2::new(2, 0)), 4.25);
+        assert_eq!(imported.heights.at(IVec2::new(3, 0)), 0.0);
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
+        assert!(lent.document.unsaved_lands().next().is_none());
     }
 
     #[test]
@@ -964,5 +1069,32 @@ entity Span { Path3D path {} }
         let why = doing(folder.path(), &mut lent, json!({"do": "raise", "points": [[500, 0]]})).expect_err("nothing there");
         assert_eq!(why, "There is no terrain at (500, 0). There is Land from (-64, -64) to (64, 64).");
         assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
+    fn thermal_erosion_erodes_slopes_and_refuses_invalid_talus() {
+        let (folder, mut lent) = yard();
+        doing(folder.path(), &mut lent, json!({"do": "raise", "points": [[0, 0]], "radius": 8, "amount": 12})).expect("a steep peak");
+        let before_erode = lent.text().to_owned();
+        for bad in [90.0, 95.0, -5.0] {
+            let why = doing(folder.path(), &mut lent, json!({"do": "erode", "points": [[0, 0]], "radius": 16, "amount": 0.8, "talus": bad}))
+                .expect_err("invalid talus must be refused");
+            assert!(why.contains("below 90"), "{bad}: {why}");
+            assert_eq!(lent.text(), before_erode);
+        }
+        let peak_before = lent.document.lands.get(
+            lent.document.unsaved_lands().next().unwrap().0
+        ).unwrap().heights.height_at(Vec2::ZERO);
+        let said = doing(folder.path(), &mut lent, json!({"do": "erode", "points": [[0, 0]], "radius": 16, "amount": 1.0, "talus": 25})).expect("thermal erosion");
+        assert!(said.contains("Eroded scree on Land") && said.contains("25 degrees"), "{said}");
+        let peak_after = lent.document.lands.get(
+            lent.document.unsaved_lands().next().unwrap().0
+        ).unwrap().heights.height_at(Vec2::ZERO);
+        assert!(peak_after < peak_before, "thermal erosion should lower steep peak: {peak_before} -> {peak_after}");
+        lent.document.undo();
+        let peak_undone = lent.document.lands.get(
+            lent.document.unsaved_lands().next().unwrap().0
+        ).unwrap().heights.height_at(Vec2::ZERO);
+        assert!((peak_undone - peak_before).abs() < 1e-4, "undo restores peak: {peak_undone} vs {peak_before}");
     }
 }

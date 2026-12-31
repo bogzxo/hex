@@ -69,8 +69,10 @@ use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
 use super::project_names::Looks;
-use horizon_ui::look::{parts, text};
+use horizon_ui::look::{height, parts, text, tool_rows};
 use super::sculpt3d;
+use super::sculpt3d::height_maps;
+use super::sculpt3d::layers::{self as edit_layers, Press as EditLayerPress};
 use super::plates::Plates;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, REACH};
@@ -163,6 +165,8 @@ pub(super) enum Chip {
     AsTheScene,
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
+    EditLayer(EditLayerPress),
+    LayerStrength(usize, Rect),
     Paints(Paints),
     SaveLandscapeOwner,
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
@@ -170,8 +174,10 @@ pub(super) enum Chip {
     Kinds(Option<usize>),
     /// Does what the brush is set to on the whole terrain.
     WholeLand,
+    CancelErosion,
     /// Asks for a height map to stamp, or writes the terrain into one.
     HeightMap(MapAsked),
+    HeightImport(height_maps::Press),
     /// Copies the models of the forest sample for the biomes.
     CopyModels,
     /// Between the sliders, where a click is not meant for the scene.
@@ -320,7 +326,18 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 }
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
-fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, hits: &mut Vec<Region>) {
+fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, layers: Option<&[edit_layers::Row]>, hits: &mut Vec<Region>) {
+    if let Some(job) = &brush.erosion {
+        let panel = Rect::new(below.x + plates::AWAY, below.y, PANEL.x, 100.0);
+        paint_panel(ctx, panel, hits);
+        let share = job.progress();
+        let heading = format!("Eroding terrain · {:.0}%", share * 100.0);
+        tool_rows::progress_row(ctx, Rect::new(panel.x + NOTE, panel.y + 8.0, panel.width - NOTE * 2.0, 40.0), &heading, Some(share), 0.0);
+        let cancel = Rect::new(panel.right() - 82.0, panel.bottom() - 36.0, 70.0, 26.0);
+        paint_choice(ctx, cancel, "Cancel", false);
+        hits.push(Region::new(cancel, Hit::View3D(Chip::CancelErosion), "Cancel without changing the terrain"));
+        return;
+    }
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
     if let Some(owner) = owner && matches!(active, Some(Paints::Streamed(_))) {
@@ -337,6 +354,22 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
         paint_choice(ctx, button, "Save", false);
         hits.push(Region::new(button, Hit::View3D(Chip::SaveLandscapeOwner), "Save the landscape edits in the other scene"));
         return;
+    }
+    let mut below = below;
+    if mode == Mode::Sculpt && let Some(layers) = layers {
+        let header = Rect::new(below.x + plates::AWAY, below.y, PANEL.x, 26.0);
+        let chosen = layers.iter().find(|row| row.asset.is_some() && row.asset == brush.edit_layer).unwrap_or(&layers[0]);
+        let title = format!("Edit Layers · {}", chosen.name);
+        paint_choice(ctx, header, &title, brush.shows_edit_layers);
+        hits.push(Region::new(header, Hit::View3D(Chip::EditLayer(EditLayerPress::Toggle)), "Choose the base or an edit layer to sculpt"));
+        let room_for_two = below.width > (PANEL.x + plates::AWAY) * 2.0;
+        if brush.shows_edit_layers {
+            let x = if room_for_two { header.right() + plates::AWAY } else { header.x };
+            paint_edit_layers(ctx, Vec2::new(x, header.bottom() + 4.0), brush, layers, hits);
+            if !room_for_two { return; }
+        }
+        below.y += TABS;
+        below.height = (below.height - TABS).max(0.0);
     }
     let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
     let modes: Vec<_> = Mode::ALL.into_iter().filter(|(mode, ..)| rows.iter().any(|row| is_in(row, *mode))).collect();
@@ -381,7 +414,11 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     }
     let sliders = Rect::new(panel.x, panel.y + top, panel.width, PANEL.y);
     // As long as no biome is chosen they are those for all of them.
+    let slider_hits = hits.len();
     paint_sliders(ctx, sliders, &brush.sliders(active.unwrap_or(Paints::Biome(0))), hits, Chip::Brush);
+    if active == Some(Paints::Land(horizon::terrain::Tool::Thermal)) {
+        hits[slider_hits + 2].hint = "Slopes steeper than this slide down.".into();
+    }
     let mut y = sliders.bottom();
     let place = |tabs: usize, number: usize, y: f32, height: f32| {
         let width = (panel.width - 12.0) / tabs as f32;
@@ -455,6 +492,133 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     }
 }
 
+fn paint_edit_layers(ctx: &mut Paint<'_>, at: Vec2, brush: &Brush, rows: &[edit_layers::Row], hits: &mut Vec<Region>) {
+    use EditLayerPress::*;
+    use horizon_ui::look::{Icon, State};
+    let chosen = rows.iter().find(|row| !row.is_base && row.asset.is_some() && row.asset == brush.edit_layer).unwrap_or(&rows[0]);
+    let menu = brush.layer_menu.and_then(|part| rows.iter().find(|row| row.component == part && !row.is_base));
+    let panel = Rect::new(at.x, at.y, PANEL.x, (rows.len() as f32 + 1.0) * 28.0 + 8.0);
+    paint_panel(ctx, panel, hits);
+    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, width, name: &str, press, selected, hint: &str| {
+        let rect = Rect::new(panel.x + x, panel.y + y, width, 24.0);
+        paint_choice(ctx, rect, name, selected);
+        hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint));
+    };
+    let icon = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, symbol: Icon, lit: bool, press, hint: &str| {
+        let rect = Rect::new(panel.x + x, panel.y + y, 24.0, 24.0);
+        if symbol == Icon::MORE {
+            tool_rows::more_button(ctx, rect, if lit { State::Over } else { State::Rest });
+        } else {
+            tool_rows::icon_toggle(ctx, rect, symbol, lit, State::Rest);
+        }
+        hits.push(Region::new(rect, Hit::View3D(Chip::EditLayer(press)), hint));
+    };
+    for (number, row) in rows.iter().enumerate() {
+        let y = 4.0 + number as f32 * 28.0;
+        let id = row.component;
+        if row.is_base {
+            button(ctx, hits, 4.0, y, 144.0, &row.name, Choose(id), chosen.component == id, "Sculpt the base");
+        } else {
+            let eye = if row.visible { Icon::EYE } else { Icon::EYE_OFF };
+            icon(ctx, hits, 4.0, y, eye, row.visible, Show(id), if row.visible { "Hide this layer" } else { "Show this layer" });
+            button(ctx, hits, 32.0, y, 84.0, &row.name, Choose(id), chosen.component == id, &row.name);
+            let drag = brush.layer_strength.as_ref().filter(|drag| drag.component == id);
+            let share = drag.map_or(row.strength, |drag| drag.value);
+            let value = format!("{:.0}%", share * 100.0);
+            let state = if drag.is_some() { State::Pressed } else { State::Rest };
+            let area = Rect::new(panel.x + 118.0, panel.y + y, 60.0, 24.0);
+            let track = tool_rows::compact_slider(ctx, area, &value, share, state);
+            hits.push(Region::new(area, Hit::View3D(Chip::LayerStrength(id, track)), "Drag to adjust layer strength"));
+            icon(ctx, hits, 208.0, y, Icon::MORE, menu.is_some_and(|row| row.component == id), Menu(id), "Layer actions");
+        }
+        icon(ctx, hits, 180.0, y, Icon::LOCK, row.locked, Lock(id), if row.locked { "Unlock for sculpting" } else { "Lock against sculpting" });
+    }
+    let y = 4.0 + rows.len() as f32 * 28.0;
+    let has_room = rows.len() <= horizon::components3d::MAX_TERRAIN_EDIT_LAYERS;
+    if let Some(row) = menu {
+        if has_room && row.asset.is_some() {
+            button(ctx, hits, 82.0, y, 72.0, "Duplicate", Duplicate(row.component), false, "Copy this layer and its height differences");
+        }
+        button(ctx, hits, 160.0, y, 72.0, "Remove", Remove(row.component), false, "Remove this layer from the terrain");
+    }
+    if has_room {
+        button(ctx, hits, 4.0, y, if menu.is_some() { 72.0 } else { 228.0 }, "Add Layer", Add, false, "Add an empty height difference to this terrain");
+    }
+}
+
+fn paint_height_import(ctx: &mut Paint<'_>, below: Rect, job: &height_maps::Import, hits: &mut Vec<Region>) {
+    use height_maps::{Field, Press};
+    use horizon::terrain::HeightImport;
+    const RATIO_WARNING: &str = "The map will stretch to fit this coverage because the aspect ratios differ.";
+    let available = (below.width - 2.0 * plates::AWAY).max(0.0);
+    let width = available.min(340.0);
+    if width < 40.0 || below.height < 40.0 {
+        return;
+    }
+    let x = below.x + plates::AWAY;
+    let (left, inner) = (x + 10.0, (width - 20.0).max(0.0));
+    let split = ((inner - 4.0) * 0.5).max(0.0);
+    let right = left + split + 4.0;
+    let preview = job.preview();
+    let custom = preview.is_some_and(|preview| !preview.whole);
+    let warns = preview.is_some_and(height_maps::Preview::ratio_warning);
+    let warn_height = if warns {
+        parts::wrap(ctx.font, RATIO_WARNING, text::SMALL, inner).len() as f32 * 16.0
+    } else {
+        0.0
+    };
+    let controls = 190.0 + if custom { 58.0 } else { 0.0 } + if warns { warn_height + 6.0 } else { 0.0 };
+    let picture_h = (below.height - controls - 8.0).clamp(0.0, 122.0);
+    let high = if preview.is_some() { (controls + picture_h).min(below.height) } else { 106.0_f32.min(below.height) };
+    let panel = Rect::new(x, below.y, width, high);
+    paint_panel(ctx, panel, hits);
+    tool_rows::title(ctx, Rect::new(left, panel.y + 8.0, inner, height::BADGE), "Import Height Map as Layer");
+    let button = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, name: &str, action: Press, active, hint: &str| {
+        paint_choice(ctx, rect, name, active);
+        hits.push(Region::new(rect, Hit::View3D(Chip::HeightImport(action)), hint));
+    };
+    let apply_w = 74.0_f32.min(split);
+    let cancel_w = 70.0_f32.min(split);
+    let apply_rect = Rect::new(panel.right() - 10.0 - apply_w, panel.bottom() - 34.0, apply_w, 24.0);
+    let cancel = Rect::new(apply_rect.x - 4.0 - cancel_w, apply_rect.y, cancel_w, 24.0);
+    button(ctx, hits, cancel, "Cancel", Press::Cancel, false, "Close without adding a layer");
+    let Some(preview) = preview else {
+        tool_rows::quiet_line(ctx, Rect::new(left, panel.y + 38.0, inner, height::BADGE), &job.status());
+        return;
+    };
+    let [wide, deep] = preview.pixels();
+    tool_rows::quiet_line(ctx, Rect::new(left, panel.y + 31.0, inner, height::BADGE), &format!("{} · {wide} × {deep} pixels", job.name));
+    let picture = Rect::new(left, panel.y + 53.0, inner, picture_h);
+    if picture_h >= 12.0 && let Some(image) = &preview.picture {
+        tool_rows::preview(ctx, picture, image);
+    }
+    let field = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, x, y, field: Field| {
+        let name = format!("{}  {:.2} m", field.label(), preview.value(field));
+        button(ctx, hits, Rect::new(x, y, split, 24.0), &name, Press::Edit(field), false, "Edit meters");
+    };
+    let mut y = picture.bottom() + 7.0;
+    field(ctx, hits, left, y, Field::Low);
+    field(ctx, hits, right, y, Field::High);
+    y += 29.0;
+    button(ctx, hits, Rect::new(left, y, split, 24.0), "Add to Terrain", Press::Add, preview.blend == HeightImport::Add, "Add the map heights to the terrain");
+    button(ctx, hits, Rect::new(right, y, split, 24.0), "Replace Terrain", Press::Replace, preview.blend == HeightImport::Replace, "Make the terrain match the map within the selected coverage");
+    y += 29.0;
+    button(ctx, hits, Rect::new(left, y, split, 24.0), "Whole Terrain", Press::Whole, preview.whole, "Fit the map over the whole terrain");
+    button(ctx, hits, Rect::new(right, y, split, 24.0), "Size and Position", Press::Sized, !preview.whole, "Set the map's coverage along the terrain axes");
+    y += 29.0;
+    if custom {
+        field(ctx, hits, left, y, Field::Width);
+        field(ctx, hits, right, y, Field::Depth);
+        field(ctx, hits, left, y + 29.0, Field::X);
+        field(ctx, hits, right, y + 29.0, Field::Z);
+        y += 58.0;
+    }
+    if warns {
+        tool_rows::warning_lines(ctx, Rect::new(left, y, inner, warn_height), RATIO_WARNING);
+    }
+    button(ctx, hits, apply_rect, "Add Layer", Press::Apply, true, "Import as a new terrain edit layer");
+}
+
 /// What there is to press below the tools for the land, row after row.
 fn ends_of_sculpting(brush: &Brush, active: Option<Paints>) -> Vec<Vec<(String, &'static str, Chip)>> {
     let mut rows = vec![];
@@ -464,7 +628,8 @@ fn ends_of_sculpting(brush: &Brush, active: Option<Paints>) -> Vec<Vec<(String, 
     if active.is_some_and(EngineWorkspaceView::works_everywhere) {
         rows.push(vec![("Apply to Whole Terrain".to_owned(), "Apply the tool with these settings to the whole terrain", Chip::WholeLand)]);
     }
-    rows.push(vec![("Export Height Map...".to_owned(), "Write the terrain to a PNG or RAW file with 16 bits per pixel", Chip::HeightMap(MapAsked::Give))]);
+    rows.push(vec![("Export Height Map...".to_owned(), "Write elevation in meters to EXR, or export a 16-bit PNG or RAW", Chip::HeightMap(MapAsked::Give))]);
+    rows.push(vec![("Import Height Map as Layer...".to_owned(), "Preview a PNG, RAW or EXR height map and add it as an edit layer", Chip::HeightMap(MapAsked::Layer))]);
     rows
 }
 
@@ -519,6 +684,7 @@ enum Hold {
     Slide(usize),
     /// Moves a slider of the brush, for what it paints.
     SlideBrush(usize, Paints),
+    LayerStrength(Rect),
     /// Moves a slider of the panel for copies.
     SlideTool(u8),
     /// Places a regional cut on the selected model.
@@ -1744,7 +1910,7 @@ impl Viewport3D {
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
         self.dragged.is_some() || self.bend.is_some() || self.range_drag.is_some()
-            || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit | Hold::Kit | Hold::ResizeCut, _)))
+            || matches!(self.hold, Some((Hold::Plan | Hold::ShapeEdit | Hold::Kit | Hold::ResizeCut | Hold::LayerStrength(_), _)))
     }
 
     fn field_preview(&self, document: &Document) -> Option<FieldPreview> {
@@ -1883,7 +2049,9 @@ impl EngineWorkspaceView {
         }
         let first = hits.len();
         let below = view.under_the_plates(area);
-        if let Some(lines) = view.tool_lines() {
+        if let Some(import) = &view.brush.height_import {
+            paint_height_import(ctx, below, import, hits);
+        } else if let Some(lines) = view.tool_lines() {
             let root = self.project.as_deref().unwrap_or(Path::new("."));
             let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
                 // One of several models of a file has the picture of all.
@@ -1899,7 +2067,9 @@ impl EngineWorkspaceView {
             view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {
             let owner = self.document.as_ref().and_then(|document| view.landscape_owner(document));
-            paint_brush(ctx, below, &rows, &view.brush, owner.as_deref(), hits);
+            let layers = chosen.and_then(|(document, index)| edit_layers::rows(document, index));
+            let below = if view.sliders { Rect::new(below.x, below.y, below.width - PANEL.x, below.height) } else { below };
+            paint_brush(ctx, below, &rows, &view.brush, owner.as_deref(), layers.as_deref(), hits);
         }
         if let Some(trial) = &view.trial {
             clips::paint(ctx, below, trial, hits);
@@ -1931,6 +2101,8 @@ impl EngineWorkspaceView {
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
             Chip::Growth if !self.running => return self.open_growth(),
+            Chip::EditLayer(press) if !self.running => return self.edit_terrain_layers(press),
+            Chip::HeightImport(press) if !self.running => return self.edit_height_map(press),
             Chip::MoreLooks => return self.turn_menu(Popup::MoreLooks),
             Chip::ManageViews(menu) if !self.running => {
                 self.popup = Some(Popup::ManageViews(menu));
@@ -2018,9 +2190,10 @@ impl EngineWorkspaceView {
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
             Chip::WholeLand => self.work_everywhere(),
+            Chip::CancelErosion => self.cancel_erosion(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
-            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
+            Chip::Slide(_) | Chip::Brush(_) | Chip::EditLayer(_) | Chip::LayerStrength(..) | Chip::HeightImport(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
@@ -2205,6 +2378,8 @@ impl EngineWorkspaceView {
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.tick_marks(ctx);
         self.tick_cells(ctx);
+        self.tick_erosion(ctx);
+        self.tick_height_maps(ctx);
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
@@ -3071,6 +3246,7 @@ impl EngineWorkspaceView {
     /// Lets go of a handle. The whole drag is one step of undo, or nothing if it is not kept.
     pub(super) fn release_3d(&mut self, keep: bool) {
         self.end_region_size(keep);
+        self.finish_layer_strength(keep);
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
         self.end_plan(keep);
@@ -3184,6 +3360,15 @@ impl EngineWorkspaceView {
                     ctx.open_context_menu(p.position);
                     ctx.focus();
                     ctx.consume();
+                    return true;
+                }
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::LayerStrength(part, track)))) = (free, open, p.button, &hit)
+                    && self.begin_layer_strength(*part, parts::share_at(*track, p.position.x))
+                {
+                    if let Some(view) = self.view3d.get_mut() { view.take_hold(Hold::LayerStrength(*track), p.position); }
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.redraw();
                     return true;
                 }
                 if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Slide(which))))) = (free, open, p.button, &hit) {
@@ -3389,6 +3574,11 @@ impl EngineWorkspaceView {
                 match hold {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
+                    Hold::LayerStrength(track) => {
+                        if let Some(drag) = &mut view.brush.layer_strength {
+                            drag.value = parts::share_at(track, p.position.x);
+                        }
+                    }
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
                     Hold::CutRegion => { self.pick_region(p.position, area); }
                     Hold::ResizeCut => self.drag_region_size(p.position),
@@ -3488,6 +3678,13 @@ impl EngineWorkspaceView {
             InputEvent::Key { key, down: true, .. }
                 if !open && !event.modifiers.primary() && self.kit_key(*key, self.hover, area) =>
             {
+                ctx.redraw();
+                true
+            }
+            InputEvent::Key { key: Key::Escape, down: true, .. }
+                if !open && self.view3d.get_mut().as_ref().is_some_and(|view| view.brush.height_import.is_some()) =>
+            {
+                self.edit_height_map(height_maps::Press::Cancel);
                 ctx.redraw();
                 true
             }
@@ -5931,6 +6128,49 @@ entity Wall {
             assert!((shown.threshold_px - settings.threshold_px).abs() < 1e-3);
             assert!(shown.triangle_budget.abs_diff(settings.triangle_budget) < 100, "{shown:?}");
             assert!((shown.lod_distance - settings.lod_distance).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn paint_height_import_keeps_all_controls_inside_a_narrow_viewport() {
+        let import = height_maps::test_preview_with_custom_coverage();
+        let narrow = Rect::new(16.0, 24.0, 220.0, 420.0);
+        let mut canvas = horizon_graphics::Canvas::new();
+        let font = horizon_graphics::Font::ui();
+        let theme = horizon_ui::Theme::dark();
+        let mut ctx = Paint {
+            canvas: &mut canvas,
+            font: &font,
+            theme: &theme,
+            bounds: narrow,
+            viewport: narrow,
+            scale: 1.0,
+            focused: false,
+            hovered: false,
+            pressed: false,
+            enabled: true,
+        };
+        let mut hits = Vec::new();
+        paint_height_import(&mut ctx, narrow, &import, &mut hits);
+        let controls: Vec<_> = hits.iter().filter(|region| matches!(region.hit, Hit::View3D(Chip::HeightImport(_)))).collect();
+        assert_eq!(controls.len(), 12, "expected Cancel, Add Layer, 6 fields, 2 modes, 2 coverage toggles");
+        for region in &controls {
+            assert!(
+                region.area.x >= narrow.x
+                    && region.area.right() <= narrow.right()
+                    && region.area.y >= narrow.y
+                    && region.area.bottom() <= narrow.bottom(),
+                "control {:?} ({:?}) outside narrow viewport {narrow:?}",
+                region.hit,
+                region.area
+            );
+        }
+        for (i, a) in controls.iter().enumerate() {
+            for b in &controls[i + 1..] {
+                let overlap_x = a.area.x < b.area.right() && b.area.x < a.area.right();
+                let overlap_y = a.area.y < b.area.bottom() && b.area.y < a.area.bottom();
+                assert!(!(overlap_x && overlap_y), "controls {:?} and {:?} overlap", a.hit, b.hit);
+            }
         }
     }
 }

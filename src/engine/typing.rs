@@ -202,6 +202,7 @@ impl Editor {
         match &self.kind {
             Edit::ToolNumber(_) => "Number",
             Edit::CutName(_) => "Cut name",
+            Edit::TerrainMap(field) => field.label(),
             Edit::Values => "Search properties",
             Edit::Component => "Search components",
             Edit::New => "Search entity types",
@@ -249,6 +250,7 @@ impl EngineWorkspaceView {
                 find(&Hit::View3D(Chip::Tool(Part::Row(CUT_ROWS, *row))))
             }
             Edit::ToolNumber(which) => find(&Hit::View3D(super::viewport3d::Chip::Tool(super::viewport3d::tool_panel::Part::Number(*which)))),
+            Edit::TerrainMap(field) => find(&Hit::View3D(super::viewport3d::Chip::HeightImport(super::sculpt3d::height_maps::Press::Edit(*field)))),
             Edit::Values => find(&Hit::FindValues),
             Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset | Edit::SelectionSet | Edit::RenameSet(_) | Edit::SavedView(_) => None,
             Edit::Field(_, property) => {

@@ -1041,10 +1041,11 @@ impl super::HexApp {
     fn engine_ask_for_map(&mut self, asked: MapAsked) {
         let folder = self.engine_root().map(|root| root.to_string_lossy().into_owned()).unwrap_or_default();
         let request = match asked {
-            MapAsked::Take => FileDialogRequest::open("Import Height Map", folder),
-            MapAsked::Give => FileDialogRequest::save("Export Height Map", folder, "Height Map.png"),
+            MapAsked::Take | MapAsked::Layer => FileDialogRequest::open("Import Height Map", folder),
+            MapAsked::Give => FileDialogRequest::save("Export Height Map", folder, "Height Map.exr"),
         };
-        let kinds = vec![FileFilter::new("Height maps", "*.png;*.raw;*.r16"), FileFilter::all()];
+        let endings = if asked == MapAsked::Take { "*.png;*.raw;*.r16" } else { "*.exr;*.png;*.raw;*.r16" };
+        let kinds = vec![FileFilter::new("Height maps", endings), FileFilter::all()];
         self.pick(&request.with_filters(kinds), move |app, file| {
             if let Some(view) = workspace_mut!(app) {
                 view.with_map(asked, Path::new(&file));

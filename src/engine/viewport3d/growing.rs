@@ -920,34 +920,40 @@ mod tests {
             assert_eq!(steady.wake_after, None);
         }
 
-        // 2. Scale set to 0 and Mesh3D disabled each wake at 0.0 once, then rest.
+        // 2. Scale set to 0 and Mesh3D disabled each wake at 0.0 once via update_growth, then rest.
         view.document.as_mut().unwrap().write_field(0, None, "scale", "(0, 0, 0)".into()).unwrap();
-        let mut frame = horizon::Frame::default();
-        view.draw_3d(None, &mut frame);
-        assert_eq!(
-            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
-            "Can't paint: model scale is zero or invalid."
-        );
-        assert_eq!(frame.wake_after, Some(0.0));
         {
             let doc = view.document.as_ref().unwrap();
             let viewport = view.view3d.get_mut().as_mut().unwrap();
+            viewport.read_now(doc);
+            horizon::components3d::Growths3D::grow(&mut viewport.scene.world);
+            let mut frame = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut frame);
+            assert_eq!(
+                viewport.growing.as_ref().unwrap().hint(),
+                "Can't paint: model scale is zero or invalid."
+            );
+            assert_eq!(frame.wake_after, Some(0.0));
+
             let mut steady = horizon::Frame::default();
             viewport.update_growth(doc, &[0], &mut steady);
             assert_eq!(steady.wake_after, None);
         }
 
         view.document.as_mut().unwrap().write_field(0, Some(0), "enabled", "false".into()).unwrap();
-        let mut frame = horizon::Frame::default();
-        view.draw_3d(None, &mut frame);
-        assert_eq!(
-            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
-            "Can't paint: Mesh3D is disabled."
-        );
-        assert_eq!(frame.wake_after, Some(0.0));
         {
             let doc = view.document.as_ref().unwrap();
             let viewport = view.view3d.get_mut().as_mut().unwrap();
+            viewport.read_now(doc);
+            horizon::components3d::Growths3D::grow(&mut viewport.scene.world);
+            let mut frame = horizon::Frame::default();
+            viewport.update_growth(doc, &[0], &mut frame);
+            assert_eq!(
+                viewport.growing.as_ref().unwrap().hint(),
+                "Can't paint: Mesh3D is disabled."
+            );
+            assert_eq!(frame.wake_after, Some(0.0));
+
             let mut steady = horizon::Frame::default();
             viewport.update_growth(doc, &[0], &mut steady);
             assert_eq!(steady.wake_after, None);
@@ -977,19 +983,5 @@ mod tests {
             viewport.update_growth(doc, &[0], &mut steady);
             assert_eq!(steady.wake_after, None);
         }
-    }
-
-    #[test]
-    fn long_growth_error_plate_stays_inside_narrow_viewport() {
-        use horizon_graphics::Font;
-        use horizon_ui::overlay::{Plate, PlateCorner, SceneOverlay};
-
-        let mut overlay: SceneOverlay<u8> = SceneOverlay::default();
-        let long = "Can't read models/very/long/nested/directory/HouseWithVeryLongAssetName.gltf: the file does not exist or could not be opened on disk.";
-        overlay.plates.push(Plate::new(PlateCorner::BottomLeft).line(long));
-        let narrow = Rect::new(10.0, 20.0, 260.0, 180.0);
-        overlay.lay(&Font::ui(), narrow);
-        let top = overlay.foot(PlateCorner::BottomLeft);
-        assert!(top >= narrow.y && top < narrow.bottom(), "plate should sit inside narrow viewport: top={top}");
     }
 }

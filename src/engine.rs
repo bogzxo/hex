@@ -503,6 +503,7 @@ struct Regions {
 enum Edit {
     ToolNumber(u8),
     CutName(usize),
+    TerrainMap(sculpt3d::height_maps::Field),
     /// Which values the Inspector or the tab Environment shows.
     Values,
     Component,
@@ -768,6 +769,7 @@ pub(crate) struct EngineWorkspaceView {
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
     /// A height map that the person is to be asked for.
     asks_map: Option<MapAsked>,
+    last_height_range: [f32; 2],
     scripts: Vec<(Rc<document::Script>, PathBuf)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
     prefab_target: Option<Option<usize>>,
@@ -887,6 +889,7 @@ impl EngineWorkspaceView {
             elsewhere: None,
             files_to_open: Vec::new(),
             asks_map: None,
+            last_height_range: [0.0, 50.0],
             incoming: Vec::new(),
             scripts: Vec::new(),
             behaviours: HashMap::new(),
@@ -2224,6 +2227,13 @@ impl EngineWorkspaceView {
             Edit::ToolNumber(which) => {
                 if let Err(why) = self.type_tool_number(which, editor.text()) {
                     editor.fault = Some(why.to_owned());
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::TerrainMap(field) => {
+                if let Err(why) = self.write_height_map_field(field, editor.text()) {
+                    editor.fault = Some(why);
                     self.edit = Some(editor);
                     return;
                 }

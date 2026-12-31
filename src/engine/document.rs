@@ -985,7 +985,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-pub(super) const SEVERAL: [&str; 7] = ["Material3D", "TerrainLayer3D", "PlantKind3D", "Garment3D", "PathMesh3D", "Tube3D", "Cut3D"];
+pub(super) const SEVERAL: [&str; 8] = ["Material3D", "TerrainLayer3D", "TerrainEditLayer3D", "PlantKind3D", "Garment3D", "PathMesh3D", "Tube3D", "Cut3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -2667,10 +2667,14 @@ impl Document {
         })
     }
 
-    #[cfg(test)]
     pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {
         let removal = self.removal(&self.entities[index].components[component].range);
         self.patch(vec![(removal, String::new())], true)
+    }
+
+    pub(super) fn kept_path_in_history(&self, path: &str) -> bool {
+        let path = quoted(path);
+        self.undo.iter().chain(&self.redo).any(|step| step.source.contains(&path))
     }
 
     pub fn prefab_source(&self, index: usize) -> String {

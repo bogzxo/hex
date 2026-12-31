@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 use glam::{Affine3A, Vec3};
 use horizon::components3d::{AssetPath, BlockCsg3D, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D, TerrainHole3D};
 use horizon::scatter::Cut;
-use horizon::scene::EntityId;
+use horizon::scene::{EntityId, World};
 use horizon::scene_view::join;
 use horizon_ui::overlay::{Span, corners_of};
 
@@ -112,6 +112,14 @@ fn written(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+fn pending_terrain_heights(world: &World) -> Vec<String> {
+    world.iter().filter_map(|(id, entity)| {
+        let terrain = entity.enabled_components::<Terrain3D>().next()?;
+        terrain.area().filter(|_| !Terrain3D::has_heights_of(world, id))?;
+        Some(terrain.heights.as_str().to_owned())
+    }).collect()
+}
+
 impl Measurer {
     /// Lets the chosen things fall together and puts each one where it came to rest.
     pub fn drop_all(&self, document: &mut Document, chosen: &[usize], goes_on: &dyn Fn() -> bool) -> Result<Vec<usize>, String> {
@@ -133,7 +141,7 @@ impl Measurer {
         let files = files.into_iter().map(|file| (file.clone(), written(&file))).collect();
         let lands = if world.resources.get::<TerrainHeights3D>().is_some() {
             let shown = world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id));
-            shown.filter_map(|(id, terrain)| Some((view.scene.index_of(id), Lies::of(world, terrain, world.world_matrix(id)?)?))).collect()
+            shown.filter_map(|(id, terrain)| Some((view.scene.index_of(id), Lies::of(world, id, terrain, world.world_matrix(id)?)?))).collect()
         } else {
             vec![]
         };
@@ -422,9 +430,7 @@ impl Viewport3D {
             library.models.borrow_mut().poll(&mut vec![]);
             library.provide(&mut self.scene.world);
             let world = &self.scene.world;
-            let heights = world.resources.get::<TerrainHeights3D>();
-            let flat = world.query::<Terrain3D>().map(|(_, terrain)| &terrain.heights).filter(|path| !path.as_str().is_empty());
-            let flat: Vec<String> = flat.filter(|path| heights.is_none_or(|heights| heights.get(path).is_none())).map(|path| path.as_str().to_owned()).collect();
+            let flat = pending_terrain_heights(world);
             let is_busy = models && (library.models.borrow().is_busy()
                 || library.cooks().lock().is_ok_and(|mut cooks| cooks.building_meshes_pending(world)));
             // What lies on the land is painted in files of their own.
@@ -481,6 +487,28 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn measurement_skips_disabled_terrain_and_waits_for_enabled_layers() {
+        use horizon::components3d::TerrainEditLayer3D;
+        use horizon::terrain::Heights;
+
+        let mut world = World::new();
+        let land = world.spawn("Land");
+        let base = AssetPath::new("terrain/base");
+        let soil = world.add(land, Terrain3D { heights: base.clone(), ..Default::default() }).unwrap();
+        let layer = AssetPath::new("terrain/layer");
+        world.add(land, TerrainEditLayer3D { heights: layer.clone(), ..Default::default() });
+        world.set_enabled(soil, false);
+        assert!(pending_terrain_heights(&world).is_empty());
+        world.set_enabled(soil, true);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&base, &Heights::default(), None);
+        TerrainHeights3D::refresh(&mut world);
+        assert_eq!(pending_terrain_heights(&world), ["terrain/base"]);
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&layer, &Heights::default(), None);
+        TerrainHeights3D::refresh(&mut world);
+        assert!(pending_terrain_heights(&world).is_empty());
+    }
 
     /// A hall whose floor is 3 m high with a table on it, and beside it nothing but the lamp above.
     const HALL: &str = "scene 3d\nentity Floor {\n    position: (0, 2.5, 0),\n    PrototypeBlock3D block { size: (40, 1, 40) },\n}\n\

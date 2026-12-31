@@ -934,7 +934,7 @@ fn without(biome: &Biome, unknown: &[&Plant], has_plants: bool) -> Option<String
 /// The size of a field of plants that covers a whole terrain.
 fn field_size(world: &World, id: EntityId) -> Option<Vec3> {
     let terrain = world.get::<Terrain3D>(id)?;
-    let land = Lies::of(world, terrain, world.world_matrix(id)?);
+    let land = Lies::of(world, id, terrain, world.world_matrix(id)?);
     let (low, high) = land.and_then(|land| land.range(world)).unwrap_or_default();
     // Room for hills that come later, as rays look for the ground from the top of the field to its bottom.
     let tall = (2.0 * low.abs().max(high.abs()) + 40.0).max(100.0).ceil();

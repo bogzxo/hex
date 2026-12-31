@@ -112,7 +112,7 @@ impl Viewport3D {
             return vec![];
         }
         let shown = world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id));
-        shown.filter_map(|(id, terrain)| Lies::of(world, terrain, world.world_matrix(id)?)).collect()
+        shown.filter_map(|(id, terrain)| Lies::of(world, id, terrain, world.world_matrix(id)?)).collect()
     }
 
     /// What a ray meets first within `far` metres, with the normal there. What is in `without` doesn't count.

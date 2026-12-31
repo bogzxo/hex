@@ -361,6 +361,9 @@ impl EngineWorkspaceView {
         if !self.running {
             view.navigation.draw(over, theme);
         }
+        if let Some(outline) = view.brush.height_import.as_ref().and_then(super::sculpt3d::height_maps::Import::outline) {
+            over.shapes.push(Shape::new(Form::Line { places: outline.to_vec(), is_closed: true }).lined(2.0, theme.accent));
+        }
         over.axes = Some(view.stage.camera.rotation());
         let cut_open = view.breaking.as_ref().is_some_and(breaking::Breaking::region_is_open);
         self.lay_marks(over, sight, &view.sight(), pointer, self.resized_audio_area(view), cut_open);

@@ -94,6 +94,8 @@ impl Paints {
 pub(crate) enum MapAsked {
     /// A height map to read.
     Take,
+    /// A height map to preview for an edit layer.
+    Layer,
     /// Where the terrain is written to as one.
     Give,
 }
@@ -150,11 +152,20 @@ pub(super) struct Brush {
     turn: f32,
     /// Metres of a step.
     step: f32,
+    /// The angle a scree slope settles at, in degrees.
+    talus: f32,
     /// How far a ramp runs out to its sides, as a share of its width, and how much higher its end is than the ground.
     shoulder: f32,
     higher: f32,
     /// The height map that was chosen last, with its name.
     map: Option<(String, Arc<HeightMap>)>,
+    pub edit_layer: Option<AssetPath>,
+    pub shows_edit_layers: bool,
+    pub layer_menu: Option<usize>,
+    pub layer_strength: Option<sculpt3d::layers::StrengthDrag>,
+    pub erosion: Option<sculpt3d::weather::Erosion>,
+    pub height_import: Option<sculpt3d::height_maps::Import>,
+    pub height_export: Option<sculpt3d::height_maps::Export>,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
     /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
@@ -180,9 +191,17 @@ impl Default for Brush {
             tall: 20.0,
             turn: 0.0,
             step: 2.0,
+            talus: 35.0,
             shoulder: 0.5,
             higher: 0.0,
             map: None,
+            edit_layer: None,
+            shows_edit_layers: false,
+            layer_menu: None,
+            layer_strength: None,
+            erosion: None,
+            height_import: None,
+            height_export: None,
             stroke: None,
             canvas: Canvas3D::default(),
             lacks: vec![],
@@ -344,6 +363,7 @@ impl Brush {
                 Paints::Land(terrain::Tool::Terrace) => {
                     ((self.step / STEP.0).ln() / (STEP.1 / STEP.0).ln(), format!("Step height  {:.1} m", self.step))
                 }
+                Paints::Land(terrain::Tool::Thermal) => ((self.talus - 5.0) / 80.0, format!("Talus angle  {:.0}°", self.talus)),
                 Paints::Land(_) => (self.edge as f32 / 2.0, format!("Edge  {}", sculpt3d::EDGES[self.edge].1)),
             },
         ]
@@ -368,6 +388,7 @@ impl Brush {
                 Paints::Stamp(_) => self.tall = TALL.0 * (TALL.1 / TALL.0).powf(share),
                 Paints::Ramp => self.higher = ((share * 2.0 - 1.0) * HIGHER * 2.0).round() * 0.5,
                 Paints::Land(terrain::Tool::Terrace) => self.step = STEP.0 * (STEP.1 / STEP.0).powf(share),
+                Paints::Land(terrain::Tool::Thermal) => self.talus = (5.0 + 80.0 * share).round(),
                 Paints::Land(_) => self.edge = (share * 2.0).round() as usize,
             },
         }
@@ -494,8 +515,7 @@ pub(super) struct Canvas3D {
 impl Canvas3D {
     /// Takes the model of the chosen entity. An entity without one is touched where the scene collides.
     pub fn take(&mut self, scene: &World, chosen: Option<EntityId>, provide: impl FnOnce(&mut World)) {
-        let land = chosen.and_then(|id| Some((scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
-        self.land = land.and_then(|(terrain, place)| Lies::of(scene, terrain, place));
+        self.land = chosen.and_then(|id| Lies::of(scene, id, scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?));
         let model = chosen.and_then(|id| {
             scene.get::<Terrain3D>(id)?;
             Some((scene.get::<Mesh3D>(id)?.asset.clone(), scene.world_matrix(id)?))
@@ -521,10 +541,10 @@ impl Canvas3D {
 
     /// Whether another entity has been chosen since, or its model is another one.
     pub fn is_of_another(&self, scene: &World, chosen: Option<EntityId>) -> bool {
-        let land = chosen.and_then(|id| Some((scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
-        let land = land.filter(|(terrain, _)| !terrain.heights.is_empty());
+        let land = chosen.and_then(|id| Some((id, scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
+        let land = land.filter(|(_, terrain, _)| !terrain.heights.is_empty());
         // Until its heights are read it is asked for in every frame.
-        let same = self.land.as_ref().zip(land).is_some_and(|(own, (terrain, place))| own.is_of(terrain, place));
+        let same = self.land.as_ref().zip(land).is_some_and(|(own, (id, terrain, place))| own.is_of(id, terrain, place));
         if !same && (self.land.is_some() || land.is_some()) {
             return true;
         }
@@ -692,12 +712,14 @@ impl EngineWorkspaceView {
     /// Begins a stroke on the land. A press beside it does nothing, as whoever holds a brush doesn't want to lose it there.
     fn begin_sculpting(&mut self, tool: terrain::Tool, point: Vec2, area: Rect, erase: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        if view.brush.erosion.is_some() || view.brush.height_import.is_some() { return true; }
         let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
         let Some(lies) = view.brush.canvas.land.clone() else { return true };
-        let Brush { wide: radius, strength, edge, step, .. } = view.brush;
-        let brush = terrain::Brush { tool, radius, strength, step, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
+        let Brush { wide: radius, strength, edge, step, talus, .. } = view.brush;
+        let brush = terrain::Brush { tool, radius, strength, step, talus, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
         let before = document.source.clone();
+        let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
         match sculpt3d::begin(document, &view.library.root, &view.scene.world, lies, brush, at) {
             Ok(land) => {
                 let on = On::Land(Box::new(land));
@@ -711,6 +733,7 @@ impl EngineWorkspaceView {
     /// Places a landform or begins a ramp. Until the button is let go it follows the pointer.
     fn begin_placing(&mut self, paints: Paints, point: Vec2, area: Rect, digs: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        if view.brush.erosion.is_some() || view.brush.height_import.is_some() { return true; }
         let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
         let Some(lies) = view.brush.canvas.land.clone() else { return true };
@@ -726,6 +749,7 @@ impl EngineWorkspaceView {
             sculpt3d::Places::Ramp { from: at, higher: brush.higher, reach }
         };
         let before = document.source.clone();
+        let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
         match sculpt3d::Placed::begin(document, &view.library.root, &view.scene.world, lies, what) {
             Ok(mut placed) => {
                 placed.show(document, at);
@@ -738,19 +762,21 @@ impl EngineWorkspaceView {
 
     /// Whether what the brush does can be done to the whole terrain at once.
     pub(super) fn works_everywhere(paints: Paints) -> bool {
-        use terrain::Tool::{Erode, Smooth, Terrace};
-        matches!(paints, Paints::Stamp(sculpt3d::MAP) | Paints::Land(Erode | Smooth | Terrace))
+        use terrain::Tool::{Erode, Smooth, Terrace, Thermal};
+        matches!(paints, Paints::Stamp(sculpt3d::MAP) | Paints::Land(Erode | Smooth | Terrace | Thermal))
     }
 
     /// Does what the brush is set to on the whole terrain, as one step of undo.
     pub(super) fn work_everywhere(&mut self) {
         let Some(paints) = self.paints().filter(|paints| Self::works_everywhere(*paints)) else { return };
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
+        if view.brush.erosion.is_some() || view.brush.height_import.is_some() { return; }
         let Some(lies) = view.brush.canvas.land.clone() else { return };
-        let Brush { strength, step, tall, .. } = view.brush;
+        let Brush { strength, step, tall, talus, .. } = view.brush;
         let map = if let Paints::Stamp(which) = paints { view.brush.map(which) } else { None };
         let work = match (paints, &map) {
             (Paints::Land(terrain::Tool::Erode), _) => Work::Everywhere(terrain::Shape::Erode(strength, document::next_revision())),
+            (Paints::Land(terrain::Tool::Thermal), _) => Work::Everywhere(terrain::Shape::Thermal { amount: strength, talus }),
             (Paints::Land(terrain::Tool::Terrace), _) => Work::Everywhere(terrain::Shape::Terrace(step)),
             (Paints::Land(terrain::Tool::Smooth), _) => Work::Everywhere(terrain::Shape::Smooth(strength)),
             (_, Some(map)) => Work::Map(map, [0.0, tall]),
@@ -760,6 +786,13 @@ impl EngineWorkspaceView {
             }
         };
         let before = document.source.clone();
+        let lies = lies.brush_layer(&view.scene.world, view.brush.edit_layer.as_ref());
+        if let Work::Everywhere(shape @ (terrain::Shape::Erode(..) | terrain::Shape::Thermal { .. })) = work {
+            let result = sculpt3d::weather::Erosion::start(document, &view.library.root, &view.scene.world, lies, shape)
+                .map(|job| view.brush.erosion = Some(job));
+            self.result(result);
+            return;
+        }
         let result = sculpt3d::work(document, &view.library.root, &view.scene.world, &lies, work, before);
         self.result(result.map(|_| ()));
     }
@@ -775,6 +808,16 @@ impl EngineWorkspaceView {
 
     /// Reads a height map for the stamp, or writes the chosen terrain into one.
     pub(crate) fn with_map(&mut self, asked: MapAsked, file: &Path) {
+        if asked == MapAsked::Layer {
+            let result = self.prepare_height_map(file);
+            self.result(result);
+            return;
+        }
+        if asked == MapAsked::Give {
+            let result = self.export_height_map(file);
+            self.result(result);
+            return;
+        }
         let done = match asked {
             MapAsked::Take => sculpt3d::read_map(file).map(|map| {
                 let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -784,19 +827,12 @@ impl EngineWorkspaceView {
                 }
                 format!("Loaded {name}, {wide} x {deep} pixels. Click the terrain to place it.")
             }),
-            MapAsked::Give => self.write_map(file),
+            MapAsked::Give | MapAsked::Layer => unreachable!(),
         };
         match done {
             Ok(said) => self.push_console(said, false),
             Err(error) => self.push_console(error, true),
         }
-    }
-
-    fn write_map(&mut self, file: &Path) -> Result<String, String> {
-        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return Err("No scene is open.".into()) };
-        let lies = view.brush.canvas.land.as_ref().ok_or("Select a terrain first.")?;
-        let [low, high] = sculpt3d::write_map(document, &view.scene.world, lies, file)?;
-        Ok(format!("Exported {}. Black is {low:.2} m, white is {high:.2} m.", file.display()))
     }
 
     /// Goes on sculpting for the time of a frame, also where the pointer rests. Whether anything is sculpted.
