@@ -145,14 +145,18 @@ impl EngineWorkspaceView {
             note = files.note;
             Ok(())
         });
-        if result.is_ok()
+        let floor = if result.is_ok()
             && shown
             && let SceneChange::Shape(Some(target)) = &save.change
             && let Some((name, parent)) = target.split_last()
             && let (Some(document), Some(selected)) = (&self.document, self.selected())
             && super::pipeline::path(document, selected).as_slice() == parent
-            && let Some(index) = document.children_of(selected).find(|&child| document.entities[child].name == *name)
         {
+            document.children_of(selected).find(|&child| document.entities[child].name == *name)
+        } else {
+            None
+        };
+        if let Some(index) = floor {
             self.choose(vec![index]);
         }
         if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == save.path) {
