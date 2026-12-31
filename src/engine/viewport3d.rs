@@ -5449,7 +5449,17 @@ entity Wall {
             modified(&mut view, front, ctrl);
             assert!(cover(&draw(&view), front) < before, "Ctrl removes paint");
             view.history(false);
-            assert_eq!(cover(&draw(&view), front), before);
+            // Undo updates the document paint and asks Growths3D to recompute the cover on a worker thread.
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let frame = draw(&view);
+                if cover(&frame, front) == before {
+                    break;
+                }
+                assert!(frame.wake_after.is_some(), "undoing growth paint still needs a frame");
+                assert!(Instant::now() < until, "undone growth cover stayed at {} instead of {before}", cover(&frame, front));
+                std::thread::sleep(Duration::from_millis(5));
+            }
 
             let shift = Modifiers { shift: true, ..Modifiers::default() };
             modified(&mut view, front + Vec3::X * 0.35, shift);
