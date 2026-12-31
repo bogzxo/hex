@@ -20,9 +20,8 @@ use super::asked::Lent;
 use super::assets_dock::Category;
 use super::document::{self, Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
-use super::growth_paint::{GrowthConflict, GrowthPaint, disk_stamp, paint_file};
+use super::growth_paint::{GrowthConflict, GrowthPaint, GrowthStamp, disk_stamp, paint_file};
 use super::lands::{self, Land};
-use super::listing::Stamp;
 use super::landscape_brush::RecoveryCopy;
 use super::masks::Mask;
 use super::scene_change::ShapeSave;
@@ -159,7 +158,7 @@ impl Saves {
         self.offer_growth_change(document, conflict, finish_save)
     }
 
-    pub(super) fn ask_growth_stroke(&mut self, document: &Document, file: &str, from: Option<Stamp>) -> bool {
+    pub(super) fn ask_growth_stroke(&mut self, document: &Document, file: &str, from: Option<GrowthStamp>) -> bool {
         self.offer_growth_change(document, document.growth.conflict_at(file, from), false)
     }
 

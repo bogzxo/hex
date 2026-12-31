@@ -17,9 +17,8 @@ use horizon_ui::overlay::{Form, Shape};
 use super::super::document::{self, Document, FileChange, Stroke as Step, next_revision};
 use super::super::file_editor::{ProjectSave, project_file, remove_project_file, save_project_file};
 use super::super::ground3d::{Kept, free_path};
-use super::super::growth_paint::{self, GrownStroke, GrowthPaints, disk_stamp, painted_name};
+use super::super::growth_paint::{self, GrownStroke, GrowthPaints, GrowthStamp, disk_stamp, painted_name};
 use super::super::library3d::Library3D;
-use super::super::listing::Stamp;
 use super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::EngineWorkspaceView;
 use super::tool_panel::{Line, Part, Tracks, grown, share_of};
@@ -337,7 +336,7 @@ struct Stroke {
     original: String,
     name: String,
     file: PathBuf,
-    from: Option<Stamp>,
+    from: Option<GrowthStamp>,
     base: Arc<GrowthFile3D>,
     paint: Arc<Paint>,
     patch: Patch,
@@ -363,7 +362,7 @@ impl Drop for NewMaterial {
 
 fn source_paint(
     library: &Library3D, document: &Document, saves: &mut super::super::saves::Saves, name: &str, size: f32,
-) -> Result<Option<(PathBuf, Arc<GrowthFile3D>, Option<Stamp>)>, String> {
+) -> Result<Option<(PathBuf, Arc<GrowthFile3D>, Option<GrowthStamp>)>, String> {
     let file = growth_paint::paint_file(&library.root, name)?;
     let from = disk_stamp(&file);
     if saves.ask_growth_stroke(document, name, from) {
@@ -375,7 +374,7 @@ fn source_paint(
     let path = AssetPath::new(name);
     let mut cooks = library.cooks().lock().unwrap_or_else(PoisonError::into_inner);
     let paint = match cooks.growth_update(&path) {
-        Some(CookState::Ready(paint)) if from.is_some() && cooks.growth_stamp(&path) == from => paint,
+        Some(CookState::Ready(paint)) if from.is_some() && cooks.growth_stamp(&path) == from.map(|stamp| stamp.meta) => paint,
         Some(CookState::Ready(_)) if from.is_some() => {
             cooks.changed(&path);
             return Err(format!("Wait for Hex to read the changed file {name}."));

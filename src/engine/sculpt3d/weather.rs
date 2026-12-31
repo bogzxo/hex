@@ -278,10 +278,6 @@ mod tests {
     fn tick_erosion_redraws_only_when_progress_changes() {
         let (_folder, mut ui, widget, base_path, _lies) = setup_steep_terrain();
         let bounds = Rect::new(0.0, 0.0, 1000.0, 600.0);
-        // Settle initial UI draw so needs_redraw starts false.
-        ui.update(&InputState::default(), bounds, 1.0 / 60.0);
-        ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
-
         let (_send, answer) = mpsc::channel();
         let status = Arc::new(Status::default());
         {
@@ -296,9 +292,27 @@ mod tests {
                 path: base_path,
             });
         }
-        // Progress unchanged (0 == 0): must NOT trigger immediate redraw, only redraw_after(0.05).
-        ui.update(&InputState::default(), bounds, 1.0 / 60.0);
-        assert!(!ui.needs_redraw(), "unchanged erosion progress must not request immediate redraw");
+        // Let one-time scene startup (tree/dock placement and background cell planning) settle before checking rest.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut last_askers = Vec::new();
+        let mut settled = false;
+        while Instant::now() < deadline {
+            ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
+            let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
+            let planned = ui.get::<EngineWorkspaceView>(widget).unwrap().cells_planned();
+            if planned && !ui.needs_redraw() {
+                settled = true;
+                break;
+            }
+            last_askers = askers;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(settled, "erosion viewport never settled at steady 0%, redraw requested by {last_askers:?}");
+        assert!(ui.redraw_after_seconds().is_some_and(|s| s <= 0.051));
+
+        // Another steady tick at 0% must stay quiet and only keep the 50 ms poll timer.
+        let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
+        assert!(!ui.needs_redraw(), "unchanged erosion progress must not request immediate redraw, asked by {askers:?}");
         assert!(ui.redraw_after_seconds().is_some_and(|s| s <= 0.051));
 
         // Progress advances to 35%: must request immediate redraw once, then stay quiet at 35%.
@@ -307,8 +321,8 @@ mod tests {
         assert!(ui.needs_redraw(), "changed erosion progress must request redraw");
         ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
 
-        ui.update(&InputState::default(), bounds, 1.0 / 60.0);
-        assert!(!ui.needs_redraw(), "steady erosion progress at 35% must not request immediate redraw");
+        let (_, askers) = horizon_ui::costs::askers_of(|| ui.update(&InputState::default(), bounds, 1.0 / 60.0));
+        assert!(!ui.needs_redraw(), "steady erosion progress at 35% must not request immediate redraw, asked by {askers:?}");
         assert!(ui.redraw_after_seconds().is_some_and(|s| s <= 0.051));
     }
 }
