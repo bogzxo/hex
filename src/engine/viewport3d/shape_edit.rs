@@ -187,24 +187,34 @@ impl ShapeEdit {
 
 impl EngineWorkspaceView {
     pub(in super::super) fn edit_shape(&mut self) {
-        let Some(index) = self.selected() else { return };
+        let (Some(selected), Some(document)) = (self.selected(), self.document.as_ref()) else { return };
+        if self.running || document.entities[selected].locked(&document.source) {
+            return;
+        }
+        let index = block_mesh::converted_child(document, selected).unwrap_or(selected);
+        if document.entities[index].locked(&document.source) {
+            return;
+        }
+        if index != selected {
+            self.choose(vec![index]);
+        }
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
             return;
         };
-        if self.running || document.entities[index].locked(&document.source) {
-            return;
-        }
         view.keep_scene_tool(super::SceneTool::Shape);
-        let of = pipeline::path(document, index);
+        let mut of = pipeline::path(document, index);
         if block_mesh::file(document, index).is_some_and(|file| !file.is_empty()) {
             view.shape_target = Some(ShapeTarget::new(of));
             self.follow_shape();
         } else {
+            if component(document, index, crate::engine::floor_plan::PLAN).is_some() {
+                of.push(document.free_name(Some(index), block_mesh::GROUND_FLOOR));
+            }
             self.start_shape_change(Some(of), move |root, document| {
                 let mut scene = DocumentWorld3D::new(root);
                 scene.read(document);
                 let id = scene.id_of(index).ok_or("The entity has no scene object.")?;
-                block_mesh::convert(root, document, index, &scene.world, id)
+                block_mesh::convert(root, document, index, &scene.world, id).map(|_| ())
             });
         }
     }

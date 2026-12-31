@@ -174,13 +174,25 @@ pub(super) fn set_file(document: &mut Document, index: usize, file: &str) -> Res
     document.write_field(index, Some(part), "mesh", document::quoted(file))
 }
 
+pub(super) const GROUND_FLOOR: &str = "Ground Floor";
+
+pub(super) fn converted_child(document: &Document, index: usize) -> Option<usize> {
+    let tag = document::quoted(horizon::components3d::FLOOR_PLAN_PART_TAG);
+    document.children_of(index).find(|&child| {
+        let entity = &document.entities[child];
+        document::field_value(&entity.fields, &document.source, &["tags"])
+            .is_some_and(|tags| tags.contains(&tag))
+            && file(document, child).is_some_and(|path| !path.is_empty())
+    })
+}
+
 pub(super) fn convert(
     root: &Path,
     document: &mut Document,
     index: usize,
     world: &horizon::scene::World,
     id: horizon::scene::EntityId,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let path = document.path.clone();
     convert_with(document, index, world, id, |mesh| store(root, &path, &mesh))
 }
@@ -190,81 +202,92 @@ pub(super) fn convert_with(
     index: usize,
     world: &horizon::scene::World,
     id: horizon::scene::EntityId,
-    file_of: impl FnOnce(PolygonMesh) -> Result<String, String>,
-) -> Result<(), String> {
+    mut file_of: impl FnMut(PolygonMesh) -> Result<String, String>,
+) -> Result<usize, String> {
     use super::floor_plan::{PLAN, component};
-    use horizon::components3d::{FloorPlan3D, PrototypeBlock3D, block_tree, floor_plan};
-    let plan = world.get::<FloorPlan3D>(id);
-    let block = world.get::<PrototypeBlock3D>(id);
-    let (mesh, source, collision, materials) =
-        if let (Some(plan), Some(geometry)) = (plan, floor_plan(world, id)) {
-            let mesh = geometry.solid().map_err(|why| why.to_string())?;
-            let materials = mesh
-                .slots
-                .iter()
-                .map(|slot| {
-                    match slot.name.as_str() {
-                        "Outer" => plan.outer_material.as_str(),
-                        "Inner" => plan.inner_material.as_str(),
-                        "Floor" => plan.floor_material.as_str(),
-                        "Roof" => plan.roof_material.as_str(),
-                        "Trim" => plan.roof_trim().as_str(),
-                        _ => "",
-                    }
-                    .to_owned()
-                })
-                .collect::<Vec<_>>();
-            (mesh, PLAN, plan.collision, materials)
-        } else if let (Some(block), Some(tree)) = (block, block_tree(world, id)) {
-            (
-                tree.mesh().map_err(|why| why.to_string())?,
-                "PrototypeBlock3D",
-                block.collision,
-                Vec::new(),
-            )
-        } else {
-            return Err("Select a block or a floor plan to edit its shape.".into());
-        };
-    let mesh = PolygonMesh::from_triangles(&mesh).map_err(|why| {
-        match (source, why) {
-            (PLAN, EditError::Intersection) => {
-                "This floor plan can't be converted to an editable shape because some faces overlap.".into()
-            }
-            (PLAN, EditError::Face) => {
-                "This floor plan can't be converted to an editable shape because some faces don't form flat polygons.".into()
-            }
-            (_, why) => why.to_string(),
+    use horizon::components3d::{FLOOR_PLAN_PART_TAG, FloorPlan3D, PrototypeBlock3D, block_tree, floor_plan};
+
+    let disabled = |part| Write::Fields(Some(part), vec![("enabled".into(), "false".into())]);
+    if let (Some(plan), Some(geometry)) = (world.get::<FloorPlan3D>(id), floor_plan(world, id)) {
+        let source = component(document, index, PLAN).ok_or("Can't find the original floor plan.")?;
+        let editable = geometry.editable_parts().map_err(|why| match why {
+            horizon::build3d::PlanEditError::Plan(why) => why.to_string(),
+            why => format!("This floor plan can't be converted to an editable shape. {why}."),
+        })?;
+        let origin = editable.origin;
+        let yaw = editable.yaw.to_degrees();
+        let floors = editable.storeys.into_iter().enumerate().map(|(floor, mesh)| {
+            let name = if floor == 0 { GROUND_FLOOR.to_owned() } else { format!("Floor {floor}") };
+            (name, floor as f32 * geometry.height, mesh)
+        });
+        let roof = editable.roof.into_iter().map(|mesh| ("Roof".to_owned(), geometry.floors as f32 * geometry.height, mesh));
+        let mut children = Vec::new();
+        let mut first = None;
+        for (name, y, mesh) in floors.chain(roof) {
+            let name = document.free_name(Some(index), &name);
+            first.get_or_insert_with(|| name.clone());
+            let materials = mesh.materials.iter().map(|slot| {
+                match slot.as_str() {
+                    "Outer" => plan.outer_material.as_str(),
+                    "Inner" => plan.inner_material.as_str(),
+                    "Floor" => plan.floor_material.as_str(),
+                    "Roof" => plan.roof_material.as_str(),
+                    "Trim" => plan.roof_trim().as_str(),
+                    _ => "",
+                }
+            }).map(document::quoted).collect::<Vec<_>>().join(", ");
+            let file = document::quoted(&file_of(mesh)?);
+            let block = document::block_text("BlockMesh3D shape", &[
+                format!("mesh: {file}"),
+                format!("collision: {}", plan.collision),
+                format!("materials: [{materials}]"),
+            ]);
+            children.push(document::block_text(
+                &format!("entity {}", document::entity_label(&name)),
+                &[
+                    format!("tags: [{}]", document::quoted(FLOOR_PLAN_PART_TAG)),
+                    format!("position: ({}, {y}, {})", origin.x, origin.y),
+                    format!("rotation: (0, {yaw}, 0)"),
+                    block,
+                ],
+            ));
         }
-    })?;
+        let first = first.ok_or("The floor plan has no editable storeys.")?;
+        let mut ground = index;
+        document.as_one_edit(|document| {
+            document.write_all(vec![(index, disabled(source))], false)?;
+            document.preview_parts(index, &children)?;
+            ground = document.children_of(index).find(|&child| document.entities[child].name == first)
+                .ok_or("The ground floor could not be found.")?;
+            Ok(())
+        })?;
+        return Ok(ground);
+    }
+
+    let (Some(block), Some(tree)) = (world.get::<PrototypeBlock3D>(id), block_tree(world, id)) else {
+        return Err("Select a block or a floor plan to edit its shape.".into());
+    };
+    let solid = tree.mesh().map_err(|why| why.to_string())?;
+    let mesh = PolygonMesh::from_triangles(&solid).map_err(|why| why.to_string())?;
     let file = file_of(mesh)?;
-    let source = component(document, index, source).ok_or("Can't find the original shape.")?;
-    let materials = format!(
-        "[{}]",
-        materials
-            .iter()
-            .map(|path| document::quoted(path))
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let source = component(document, index, "PrototypeBlock3D").ok_or("Can't find the original shape.")?;
     let options = vec![
         ("mesh".into(), document::quoted(&file)),
-        ("collision".into(), collision.to_string()),
-        ("materials".into(), materials),
+        ("collision".into(), block.collision.to_string()),
+        ("materials".into(), "[]".into()),
     ];
-    let disabled = |part| Write::Fields(Some(part), vec![("enabled".into(), "false".into())]);
     let mut writes = vec![
         (index, disabled(source)),
         (index, Write::Component(BLOCK_MESH.into(), options)),
     ];
-    if block.is_some() && plan.is_none() {
-        writes.extend(document.children_of(index).filter_map(|child| {
-            let part = component(document, child, "PrototypeBlock3D")?;
-            let fields = &document.entities[child].components[part].fields;
-            let value = document::field_value(fields, &document.source, &["csg"])?;
-            matches!(value.trim(), "subtract" | "union").then(|| (child, disabled(part)))
-        }));
-    }
-    document.write_all(writes, true)
+    writes.extend(document.children_of(index).filter_map(|child| {
+        let part = component(document, child, "PrototypeBlock3D")?;
+        let fields = &document.entities[child].components[part].fields;
+        let value = document::field_value(fields, &document.source, &["csg"])?;
+        matches!(value.trim(), "subtract" | "union").then(|| (child, disabled(part)))
+    }));
+    document.write_all(writes, true)?;
+    Ok(index)
 }
 
 #[cfg(test)]
@@ -297,10 +320,13 @@ mod tests {
     }
 
     #[test]
-    fn refusing_a_turned_plan_leaves_the_house_and_scene_untouched() {
+    fn refusing_a_crossing_plan_leaves_the_house_and_scene_untouched() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("House.scene.hor");
-        let source = house(17.0, 0.0, 0.0);
+        let mut source = house(17.0, 0.0, 0.0);
+        let start = source.find("points: [").unwrap() + "points: [".len();
+        let end = start + source[start..].find(']').unwrap();
+        source.replace_range(start..end, "(0, 0, 0), (8, 0, 7), (8, 0, 0), (0, 0, 7)");
         std::fs::write(&path, &source).unwrap();
         let mut document = Document::parse(path.clone(), source.clone()).unwrap();
         let mut scene = DocumentWorld3D::new(root.path());
@@ -312,7 +338,7 @@ mod tests {
 
         assert_eq!(
             convert(root.path(), &mut document, 0, &scene.world, house).unwrap_err(),
-            "This floor plan can't be converted to an editable shape because some faces overlap."
+            "the outline must be a closed polygon without crossing edges"
         );
         assert_eq!(document.source, source);
         assert_eq!(std::fs::read(&path).unwrap(), source.as_bytes());
@@ -322,7 +348,7 @@ mod tests {
     #[test]
     fn moving_and_turning_a_house_entity_keeps_its_editable_faces() {
         let mut original = None;
-        for offset in [0.0, 2_000.0] {
+        for offset in [0.0, 60.0, 2_000.0] {
             for turn in [17.0, 30.0, 45.0] {
                 let root = tempfile::tempdir().unwrap();
                 let path = root.path().join("House.scene.hor");
@@ -335,12 +361,30 @@ mod tests {
                 assert!(pose.transform_vector3(Vec3::X).abs_diff_eq(
                     glam::Quat::from_rotation_y(turn.to_radians()) * Vec3::X, 1.0e-5,
                 ));
-                convert(root.path(), &mut document, 0, &scene.world, house)
+                let opening_poses = |scene: &DocumentWorld3D, house| {
+                    scene.world.children_of(house).unwrap_or_default().iter().filter_map(|&child| {
+                        scene.world.get::<horizon::components3d::Opening3D>(child)?;
+                        scene.world.world_matrix(child)
+                    }).collect::<Vec<_>>()
+                };
+                let openings = opening_poses(&scene, house);
+                let before = document.source.clone();
+                let ground = convert(root.path(), &mut document, 0, &scene.world, house)
                     .unwrap_or_else(|why| panic!("house at {offset} m, turned {turn} degrees: {why}"));
-                let shape = read(root.path(), &file(&document, 0).unwrap()).unwrap();
-                assert_eq!(&*original.get_or_insert_with(|| shape.clone()), &shape);
+                assert_eq!(document.entities[ground].name, GROUND_FLOOR);
+                let pieces = document.children_of(0)
+                    .filter_map(|child| file(&document, child).map(|file| (document.entities[child].name.as_str(), file)))
+                    .collect::<Vec<_>>();
+                assert_eq!(pieces.iter().map(|(name, _)| *name).collect::<Vec<_>>(), [GROUND_FLOOR, "Floor 1", "Roof"]);
+                let shapes = pieces.iter().map(|(_, file)| read(root.path(), file).unwrap()).collect::<Vec<_>>();
+                assert_eq!(&*original.get_or_insert_with(|| shapes.clone()), &shapes);
+
                 assert!(scene.read(&document), "{:?}", scene.problems);
-                assert_eq!(scene.world.world_matrix(scene.id_of(0).unwrap()).unwrap(), pose);
+                let house = scene.id_of(0).unwrap();
+                assert_eq!(scene.world.world_matrix(house).unwrap(), pose);
+                assert_eq!(opening_poses(&scene, house), openings);
+                document.undo();
+                assert_eq!(document.source, before);
             }
         }
     }
