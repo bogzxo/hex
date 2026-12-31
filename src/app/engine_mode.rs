@@ -2695,7 +2695,7 @@ impl super::HexApp {
         }
         let (mut open, mut asked_map) = (Vec::new(), None);
         let mut editor_dialog = None;
-        let mut install_characters = false;
+        let mut install_modules = false;
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_workspace_bounds();
         // A name that changes in every file leaves those alone.
@@ -2742,7 +2742,7 @@ impl super::HexApp {
             open = view.drain_open();
             asked_map = view.take_asked_map();
             editor_dialog = view.take_editor_file_dialog();
-            install_characters = view.take_character_install_request();
+            install_modules = view.take_character_install_request() | view.take_modules_request();
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {
@@ -2781,7 +2781,7 @@ impl super::HexApp {
         if let Some(asked) = asked_map {
             self.engine_ask_for_map(asked);
         }
-        if install_characters {
+        if install_modules {
             self.updates_run_command("help.modules");
         }
         if let Some(dialog) = editor_dialog {
