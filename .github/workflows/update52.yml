@@ -1,0 +1,62 @@
+# The draft of 5.2.0 takes the place of the versions that are public, on fresh machines. It reads the draft and publishes nothing.
+name: Update from the public versions
+
+on:
+  push:
+    branches: [update-52-trial]
+
+permissions:
+  contents: write # A draft can only be read with this.
+
+concurrency:
+  group: update-52-trial
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update:
+    name: From ${{ matrix.from }} on ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: windows-2025, from: "5.0.0" }
+          - { on: windows-2025, from: "5.0.1" }
+          - { on: windows-2025, from: "5.1.0" }
+          - { on: windows-2025, from: "5.1.1" }
+          - { on: ubuntu-22.04, from: "5.1.1" }
+          - { on: ubuntu-24.04, from: "5.1.0" }
+          - { on: macos-15, from: "5.1.1" }
+          - { on: macos-26, from: "5.1.0" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what Linux needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          more="libudev1 mesa-vulkan-drivers libvulkan1 xvfb xauth xclip libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core"
+          sudo apt-get install -y -q --no-install-recommends libasound2 $more || sudo apt-get install -y -q --no-install-recommends libasound2t64 $more
+      - name: Take the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v5.2.0 --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/new" && ls "$RUNNER_TEMP/new" | wc -l
+      - name: Update
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export GALLIUM_DRIVER=llvmpipe; with="xvfb-run -a"; fi
+          python=python3; [ "$RUNNER_OS" != Windows ] || python=python
+          ${with:-} $python -X utf8 .github/update/update52.py ${{ matrix.from }} 5.2.0 "$RUNNER_TEMP/new" 2>&1 | tee result.txt; exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: update-${{ matrix.from }}-${{ matrix.on }}
+          path: |
+            seen
+            result.txt
+          retention-days: 10
