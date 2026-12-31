@@ -5509,8 +5509,8 @@ entity Wall {
             assert_eq!(std::fs::read(&sidecar).unwrap(), external);
             assert!(view.follow_folder().assets.is_empty());
 
-            view.select(Some(0));
-            view.press_3d(Chip::Growth);
+            // Undo of a field keeps the selection and the brush, and pressing Growth once more would close it.
+            assert!(view.view3d.get_mut().as_ref().unwrap().growing.is_some(), "Undo closed the brush");
             begin(&mut view, other);
             assert!(view.end_growth(true));
             wait_for(&view, other, true);
@@ -6127,6 +6127,13 @@ entity Wall {
         view.press_3d(Chip::HeightMap(MapAsked::Give));
         assert_eq!(view.take_asked_map(), Some(MapAsked::Give));
         view.with_map(MapAsked::Give, &file);
+        // The file is written on a thread, and the view ticks until it is done.
+        let until = Instant::now() + Duration::from_secs(20);
+        while view.view3d.get_mut().as_ref().unwrap().brush.height_export.is_some() {
+            view.tick_height_maps(&mut context());
+            assert!(Instant::now() < until, "the height map export never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(file.is_file());
         let document = view.document.as_mut().unwrap();
         document.undo();
