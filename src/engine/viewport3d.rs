@@ -5536,7 +5536,9 @@ entity Wall {
             assert_eq!(std::fs::read(&sidecar).unwrap(), external);
             assert!(view.follow_folder().assets.is_empty());
 
-            // Undo of a field keeps the selection and the brush, and pressing Growth once more would close it.
+            // The step was made before anything was selected, so Undo selects nothing. The brush is still open until the next
+            // draw, and pressing Growth once more would close it.
+            view.select(Some(0));
             assert!(view.view3d.get_mut().as_ref().unwrap().growing.is_some(), "Undo closed the brush");
             begin(&mut view, other);
             assert!(view.end_growth(true));
