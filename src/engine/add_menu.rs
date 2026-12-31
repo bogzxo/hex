@@ -3,7 +3,6 @@
 
 use horizon_ui::ContextMenuEntry;
 
-use super::character::woman;
 use super::viewport3d::Arrange;
 use super::{EngineWorkspaceView, Hit, heading};
 
@@ -72,9 +71,6 @@ impl EngineWorkspaceView {
         self.woman_installed_for_menu.set(None);
         let entry = |(name, hit): (String, Hit)| match hit {
             Hit::Create(None) => ContextMenuEntry::new("empty", name),
-            Hit::Create(Some(kind)) if kind == woman::ENTRY && !self.woman_is_installed_for_menu() => {
-                ContextMenuEntry::new(format!("{CREATE}{kind}"), name).with_end("Module not installed")
-            }
             Hit::Create(Some(kind)) => ContextMenuEntry::new(format!("{CREATE}{kind}"), name),
             _ => ContextMenuEntry::new("", name).with_enabled(false),
         };
@@ -209,6 +205,7 @@ impl EngineWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::character::woman;
     use super::super::script_saved_tests::Shown;
     use super::super::Popup;
     use super::*;
@@ -275,23 +272,51 @@ mod tests {
         assert!(matches!(shown.view().popup, Some(Popup::Create)));
     }
 
+    /// Everything that Add and the menu of an entity say.
+    fn labels(menu: &[ContextMenuEntry]) -> Vec<String> {
+        menu.iter().flat_map(|entry| std::iter::once(entry.label.clone()).chain(labels(&entry.entries))).collect()
+    }
+
     #[test]
-    fn player_is_the_default_and_missing_woman_requests_modules() {
+    fn without_the_module_add_offers_the_player_alone() {
         let mut shown = Shown::new("scene 3d\nentity Existing {}\n");
         let temp = tempfile::tempdir().unwrap();
         let view = shown.view_mut();
+        view.woman_module = Some(temp.path().join("missing"));
+        view.toggle_create();
+        let list: Vec<_> = view.options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(list[..3], ["Empty Entity", "Player with Own Script", "Terrain"]);
+        let menu = view.create_menu();
+        assert_eq!(menu.entries[1].id, format!("{CREATE}Player with Own Script"));
+        for name in list.into_iter().chain(labels(&menu.entries)) {
+            assert!(!["Woman", "Player Templates", "Player"].contains(&&*name), "{name}");
+        }
+    }
+
+    #[test]
+    fn with_the_module_add_offers_both_characters() {
+        let mut shown = Shown::new("scene 3d\nentity Existing {}\n");
+        let temp = tempfile::tempdir().unwrap();
+        let module = temp.path().join("module");
+        woman::write_test_module(&module);
+        let view = shown.view_mut();
+        view.woman_module = Some(module);
+        view.toggle_create();
+        let list: Vec<_> = view.options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(list[..5], ["Empty Entity", "Player Templates", "Player", "Woman", "Terrain"]);
+        let menu = view.create_menu();
+        assert_eq!((menu.entries[1].label.as_str(), labels(&menu.entries[1].entries)), ("Player Templates", vec!["Player".into(), "Woman".into()]));
+
         view.choose_character();
-        let choices = view.options(&Popup::Characters);
-        assert_eq!(choices.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Player", "Woman"]);
+        assert!(matches!(view.popup, Some(Popup::Characters)));
         assert_eq!(view.menu_at.get(), Some(0));
         assert!(horizon_ui::Widget::wants_drawing(view), "the list comes with the next frame");
+        // The module can go while the list is open.
         view.woman_module = Some(temp.path().join("missing"));
-        let Hit::Create(Some(variant)) = &choices[1].1 else { panic!("Woman entry"); };
-        view.create_beside(Some(variant));
+        view.create_beside(Some(woman::ENTRY));
         assert!(view.take_character_install_request());
         assert!(!view.take_character_install_request());
         assert_eq!(shown.source(), "scene 3d\nentity Existing {}\n");
-        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -342,7 +367,7 @@ mod tests {
     #[test]
     fn the_character_picker_works_without_a_3d_scene() {
         for had_scene in [false, true] {
-            for (choice, installed) in [(0, false), (1, false), (1, true)] {
+            for (choice, installed) in [(None, false), (Some(0), true), (Some(1), true)] {
                 let temp = tempfile::tempdir().unwrap();
                 let module = temp.path().join("module");
                 if installed {
@@ -361,19 +386,17 @@ mod tests {
                 view.woman_module = Some(module);
                 let before = view.document.as_ref().map(|doc| doc.source.clone());
                 view.choose_character();
-                let choices = view.options(&Popup::Characters);
-                let Hit::Create(Some(entry)) = &choices[choice].1 else { panic!("character entry"); };
-                view.create_beside(Some(entry));
-
-                let missing = choice == 1 && !installed;
-                assert_eq!(view.take_character_install_request(), missing);
-                if missing {
+                if let Some(choice) = choice {
                     assert_eq!(view.document.as_ref().map(|doc| &doc.source), before.as_ref());
-                    assert!(!root.join("prefabs").exists());
+                    let choices = view.options(&Popup::Characters);
+                    let Hit::Create(Some(entry)) = &choices[choice].1 else { panic!("character entry"); };
+                    view.create_beside(Some(entry));
                 } else {
-                    assert!(view.is_3d());
-                    assert!(view.document.as_ref().unwrap().source.contains(": prefabs.player {"));
+                    assert!(view.popup.is_none(), "there is nothing to choose from");
                 }
+                assert!(!view.take_character_install_request());
+                assert!(view.is_3d());
+                assert!(view.document.as_ref().unwrap().source.contains(": prefabs.player {"));
             }
         }
     }

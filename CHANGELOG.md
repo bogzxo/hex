@@ -16,7 +16,7 @@ Changes in Hex, by version.
 ### Installation and updates
 
 - **macOS and Linux** have the installer that Windows has. It installs the modules you select and later updates, and it replaces a Hex 5.1 that was installed from the archive on Linux.
-- **New modules:** Clothes, Characters and Bistro Sample. An update doesn't add them. Select them in the installer. Bistro Sample is always downloaded and isn't part of the offline installer.
+- **New module:** Bistro Sample. An update doesn't add it. Select it in the installer. It is always downloaded and isn't part of the offline installer.
 - **Forest Sample** is available on macOS and Linux too.
 
 ### Materials
@@ -47,8 +47,6 @@ Changes in Hex, by version.
 
 - **Garments** (`*.garment.hor`) appear in the assets, and the viewport shows figures with the `Garment3D` components they wear. Export includes the models and materials of the garments that scenes and scripts use.
 - **Edit Character** replaces **Edit Rig** in the inspector of a `Mesh3D`. The Character Editor has a page for the rig and one for the outfit: try garments on, edit their slot, material and support, detect which parts of the body they cover, and apply the outfit to the selected entity.
-- **Clothes module:** the Outfit page also shows the garments of the installed module. Wearing one copies it into the project with its credits.
-- **Characters module:** Add offers the template Woman beside Player. It copies a clothed and animated character into the project.
 - **Layers** set which garment is worn over another one. The Outfit page warns when two garments of one layer cover the same part of the body. **Save as Outfit** stores a combination in a file.
 - **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes, **P** draws a Parting Line and **T** places a Hair Tie. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
 

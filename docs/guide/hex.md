@@ -271,12 +271,6 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Building Kit:** Open the palette to place project prefabs that have a `KitPiece3D` on their root. Press **R** to turn a piece. Matching connections snap together. Use **Row** or **Area** to place several at once.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
-## Clothes module
-
-The optional Clothes module has garments that fit the Woman character. If it is installed, the Outfit page shows them with the badge **Module**. Double-click a garment or drag it onto the figure to wear it. Hex copies its folder into `clothes` in the project, with a `.credits.json` file beside each model, so the project and an exported game don't need the module. Files of the project aren't overwritten: if another file has the same name, the copy gets a folder with a number, such as `clothes/flats_2`. Then choose **Detect Covers**, because other garments name the measured zones by the first folder. Without the module, choose **Install…** in the Outfit page to open the modules of the installer.
-
-The Double Breasted Jacket includes a shirt and tie. Don't wear the Fisherman Sweater below it: the sweater shows through the jacket.
-
 ## Garment layers
 
 The Outfit page lists the outermost garment first. In the garment inspector, choose **Layer** to set its order from 0 to 9. **Default** follows the slot. For example, set a tucked top to layer 3 so it sits below trousers at layer 4. The Outfit page warns when two garments on the same layer cover a common measured skin zone. Choose **Detect Covers** after changing the layers.

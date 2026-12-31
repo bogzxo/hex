@@ -4,10 +4,9 @@
 //! and behind the names, and what the keys do.
 
 use horizon_core::Rect;
-use horizon_graphics::{Filter, Image};
 use horizon_input::Key;
 use horizon_ui::accessibility::{AccessNode, Role};
-use horizon_ui::look::{Icon, height, icon, parts, space, tool_rows};
+use horizon_ui::look::{Icon, height, icon, parts, space};
 use horizon_ui::menus::{PickList, PickPart, PickRow, PickSign};
 use horizon_ui::{EventCtx, Paint, Widget};
 
@@ -38,7 +37,7 @@ impl EngineWorkspaceView {
             Hit::ManageTags => Icon::LIST,
             Hit::OpenSample(_) => Icon::SCENE,
             Hit::Create(None) => Icon::ENTITY,
-            Hit::Create(Some(entry)) if entry == woman::ENTRY => return PickSign::Own,
+            Hit::Create(Some(entry)) if entry == woman::ENTRY => Icon::PERSON,
             Hit::Create(Some(what)) => match what.split_once(": ") {
                 Some(("Block" | "Blockout", _)) => Icon::BLOCK,
                 Some(("Particles", _)) => Icon::PARTICLES,
@@ -68,16 +67,7 @@ impl EngineWorkspaceView {
 
     /// Draws the thumbnail of a file, or the icon of a kind of marker in its color.
     fn paint_sign(&self, ctx: &mut Paint<'_>, area: Rect, hit: &Hit) {
-        if matches!(hit, Hit::Create(Some(entry)) if entry == woman::ENTRY) {
-            thread_local! {
-                static THUMBNAIL: Option<Image> = Image::decode(include_bytes!("character/woman.png"), Filter::Linear).ok();
-            }
-            THUMBNAIL.with(|image| {
-                if let Some(image) = image {
-                    tool_rows::preview(ctx, area, image);
-                }
-            });
-        } else if let Hit::PlaceKind(name) = hit {
+        if let Hit::PlaceKind(name) = hit {
             let Some(kind) = self.names.index.kinds.iter().find(|kind| kind.kind.name == *name) else { return };
             let marker = &kind.kind.marker;
             let disc = Rect::new(area.x, area.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
@@ -102,7 +92,6 @@ impl EngineWorkspaceView {
             let (folder, name) = if self.option_file(hit).is_some() { said.rsplit_once('/').unwrap_or(("", said)) } else { ("", &**said) };
             let row = PickRow::new(name).with_place(folder).with_sign(self.sign_of(hit));
             match hit {
-                Hit::Create(Some(entry)) if entry == woman::ENTRY && !self.woman_is_installed_for_menu() => row.with_end("Module not installed"),
                 Hit::Arrange(Arrange::SetDown) => row.with_end("End"),
                 Hit::Arrange(Arrange::Isolate) => row.with_end("Shift+H"),
                 Hit::Arrange(Arrange::Low(axis) | Arrange::Middle(axis) | Arrange::High(axis) | Arrange::Spread(axis) | Arrange::Mirror(axis)) => {

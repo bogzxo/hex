@@ -212,8 +212,8 @@ mod tests {
         let (mut card, bins) = read(&body).unwrap();
         let bin_len = bins.len();
         let mut data = bins.to_vec();
-        let texture = include_bytes!("woman.png");
-        data.extend_from_slice(texture);
+        let texture = horizon::desktop::encode_png_rgba(1, 1, &[90, 60, 40, 255]).unwrap();
+        data.extend_from_slice(&texture);
         let views = card["bufferViews"].as_array_mut().unwrap();
         let view = views.len();
         views.push(json!({ "buffer": 0, "byteOffset": bin_len, "byteLength": texture.len() }));

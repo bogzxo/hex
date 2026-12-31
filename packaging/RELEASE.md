@@ -19,8 +19,6 @@ cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs
    - `<kept>` stores files from previous versions to generate delta updates from the last two releases, so back it up safely.
    - Repeat with `--platform macos-arm64` and `--platform linux-x64`. Each system needs its own `--kept` and `--to`, and as its first `--files` the unpacked `HexRS-<version>-<system>-files.tar` from steps 11 and 13. The other `--files` are the same. `modules.json` names programs as on Windows, and `hexrs-pack` drops `.exe` for the other systems.
    - An extra file root supplies `bistro/project.hor`. The plan adds the Bistro credits and MIT notice from this repository. `hexrs-pack credits --files FOLDER` checks an unpacked module's credits before staging. The release checks the credits against `THIRD_PARTY.md`.
-   - The Clothes input supplies the garment folders, license texts and `clothes/credits.json`. Check that the download size in the list is at most about 200 MB.
-   - The Characters input supplies a folder for each character, license texts and `characters/credits.json`. Its credits name the source and license of each part.
 6. Sign each manifest: `hexrs-pack sign --to publish --kept <kept> --keys <keys>` (scans packed artifacts for private keys or passwords first; public releases must use a key embedded in the installer, never a test key).
 7. Build the installers with `hexrs-pack finish --plan packaging/modules.json --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe`. It verifies signatures and downloads as the installer does. `download_only` in the plan keeps those modules out of the default online installation and leaves their exclusive downloads out of the offline installers. The signed list still names every module. For the other systems pass their `hexrs-setup-window` and omit `--starter`:
    - Linux: `HexRS-<version>-linux-x64.tar.gz` with the installer, `HexRS-<version>-offline-linux-x64`, `HexRS-Setup-linux-x64`, and the version file `hexrs-linux-x64.json`.
@@ -39,6 +37,33 @@ cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs
     - `installer/HexRS-<version>-macos-arm64-files.tar` is for step 5 and `installer/HexRS-<version>-macos-arm64.dmg` for the release. Both have the same installer. Compare their checksums and that of `hidl-<version>-macos-arm64.tar.gz` against the workflow log.
     - `HexRS-<version>-macos-arm64-app.dmg` is Hex as one whole app, only for the trial.
     - Unsigned app bundles prompt macOS Gatekeeper on first launch.
+
+## Modules that aren't shipped
+
+Hex supports a module with another character and one with garments, but `modules.json` has neither, because `hexrs-pack` stops at a missing folder. Without the modules, Hex shows nothing of them. To ship them, add these entries to `modules` in `modules.json`:
+
+```json
+    {
+      "id": "clothes",
+      "name": "Clothes",
+      "about": "Clothes and accessories for the wardrobe and sample projects",
+      "needs": ["engine"],
+      "credits": "clothes/credits.json",
+      "files": [{ "from": "clothes" }]
+    },
+    {
+      "id": "characters",
+      "name": "Characters",
+      "about": "One additional female character with rig, hair and textures",
+      "needs": ["engine"],
+      "credits": "characters/credits.json",
+      "files": [{ "from": "characters" }]
+    }
+```
+
+- The Clothes input supplies the garment folders, license texts and `clothes/credits.json`. Check that the download size in the list is at most about 200 MB.
+- The Characters input supplies a folder for each character, license texts and `characters/credits.json`. Its credits name the source and license of each part.
+- Name the works of both modules in `THIRD_PARTY.md`, and add the modules to `check_sample_modules` and the counts in the tests of `setup/src/release.rs`.
 
 ## Bundled runtime dependencies
 

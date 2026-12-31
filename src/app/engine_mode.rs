@@ -487,7 +487,7 @@ impl super::HexApp {
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
             command(
                 "engine.duplicate_character",
-                "Engine: Add 3D Player...",
+                "Engine: Add 3D Player with Script",
                 "",
             ),
             command(
@@ -2743,7 +2743,7 @@ impl super::HexApp {
             open = view.drain_open();
             asked_map = view.take_asked_map();
             editor_dialog = view.take_editor_file_dialog();
-            install_modules = view.take_character_install_request() | view.take_modules_request();
+            install_modules = view.take_character_install_request();
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {

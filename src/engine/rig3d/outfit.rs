@@ -522,7 +522,6 @@ impl Outfit {
     fn build_shelf(&self, parts: &mut Parts<'_>) {
         parts.field(SEARCH, Field { is_search: true, hint: "Search by name, slot or fabric", ..Field::new(&self.search) });
         self.build_import(parts);
-        self.build_installed(parts);
         let chip = |id: &str, name: &str, is_chosen: bool| Tool::new(id, name).chosen(is_chosen);
         let mut chips = vec![chip(ALL, ALL, self.slot.is_none())];
         for slot in GarmentSlot::ALL {
@@ -1183,10 +1182,6 @@ impl PageModel for Outfit {
 
     fn take_source_request(&mut self) -> Option<PathBuf> {
         self.open_source.take()
-    }
-
-    fn take_modules_request(&mut self) -> bool {
-        std::mem::take(&mut self.installed.wants_modules)
     }
 
     fn take_wardrobe_dialog(&mut self) -> Option<(horizon_ui::file_browser::FileDialogRequest, WardrobeDialog)> {

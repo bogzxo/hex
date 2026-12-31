@@ -591,7 +591,7 @@ mod tests {
             };
             let to = format!("{platform}-to");
             let made = list(&order(&format!("{platform}-kept"), &to, platform, "5.2.0")).unwrap();
-            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 10));
+            assert_eq!((made.platform.as_str(), made.starts["HexRS"].as_str(), made.modules.len()), (platform, "hex-ide", 8));
             check_sample_modules(&made);
             assert!(place(&to).join(format!("hexrs-files-{platform}.json")).is_file());
             let mut programs: Vec<_> = made.modules.iter().flat_map(|module| &module.files).filter(|entry| entry.run).map(|entry| entry.kept().to_string()).collect();
@@ -626,7 +626,7 @@ mod tests {
         };
         fs::write(folder.path().join("changes.md"), "## HexRS 5.0.2\n### New\n- Three.\n## HexRS 5.0.1\n### New\n- Two.\n## HexRS 5.0\n### New\n- One.\n").unwrap();
         let first = list(&order("5.0.0", "a")).unwrap();
-        assert_eq!((first.serial, first.modules.len()), (1, 10));
+        assert_eq!((first.serial, first.modules.len()), (1, 8));
         check_sample_modules(&first);
         has_only_what_5_0_0_reads(&folder.path().join("a").join(published(WINDOWS)));
         assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published(WINDOWS)).is_file());
@@ -663,10 +663,8 @@ mod tests {
     }
 
     fn check_sample_modules(list: &List) {
-        let expected: [(&str, &[&str]); 3] = [
+        let expected: [(&str, &[&str]); 1] = [
             ("bistro", &["samples/bistro/project.hor", "samples/bistro/credits.json", "samples/bistro/LICENSE"]),
-            ("clothes", &["clothes/scarf/shape.glb", "clothes/credits.json"]),
-            ("characters", &["characters/woman/models/body.glb", "characters/credits.json"]),
         ];
         for (id, files) in expected {
             let module = list.modules.iter().find(|module| module.id == id).unwrap();

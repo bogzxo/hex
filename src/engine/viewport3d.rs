@@ -2758,8 +2758,12 @@ impl EngineWorkspaceView {
         let lands = sculpt3d::LANDS.iter().map(|(name, _)| makes("Terrain", name));
         let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let fogs = environment3d::FOGS.iter().map(|(name, ..)| makes(environment3d::FOG_MENU, name));
-        let blocks = [super::heading("Player Templates")].into_iter()
-            .chain(Self::character_choices()).chain([super::heading("Terrain")]).chain(lands);
+        let characters = if self.woman_is_installed_for_menu() {
+            std::iter::once(super::heading("Player Templates")).chain(Self::character_choices()).collect()
+        } else {
+            vec![(PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())))]
+        };
+        let blocks = characters.into_iter().chain([super::heading("Terrain")]).chain(lands);
         let blocks = blocks.chain([super::heading("Block")]).chain(shapes);
         let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
@@ -2977,9 +2981,13 @@ impl EngineWorkspaceView {
         [entry("Player", PLAYER), entry(woman, woman)]
     }
 
+    /// Adds the player, or asks which character it is to be if the module has another one.
     pub(crate) fn choose_character(&mut self) {
         self.leave_edit();
         self.woman_installed_for_menu.set(None);
+        if !self.woman_is_installed_for_menu() {
+            return self.add_character();
+        }
         self.popup = Some(super::Popup::Characters);
         self.menu_at.set(Some(0));
         self.is_behind = true;

@@ -14,8 +14,6 @@ const HOME: &str = "clothes";
 /// The credits of the module. Publishing looks for a file with this ending beside each model.
 const CREDITS: &str = "credits.json";
 
-pub(super) const INSTALL: &str = "install clothes";
-const MISSING: &str = "Clothes module not installed";
 /// The garments of the module are made for one body.
 pub(super) const FITS: &str = "Fits the Woman character.";
 
@@ -38,7 +36,6 @@ pub(super) struct Installed {
     pub chosen: Option<AssetPath>,
     pub lifts: Option<AssetPath>,
     pub menu_of: RefCell<Option<AssetPath>>,
-    pub wants_modules: bool,
 }
 
 /// What a copy wrote, or found in the project already.
@@ -261,13 +258,6 @@ impl Installed {
 }
 
 impl Outfit {
-    /// The line that leads to the module while it isn't installed.
-    pub(super) fn build_installed(&self, parts: &mut Parts<'_>) {
-        if !self.installed.is_there() {
-            parts.actions(INSTALL, vec![Tool::words(MISSING), Tool::new(INSTALL, "Install…").with_variant(Variant::Secondary)]);
-        }
-    }
-
     /// The garment of the module on a card.
     pub(super) fn offer_at(&self, list: &str, line: usize) -> Option<AssetPath> {
         (list == CARDS).then(|| self.shelf().offer(line).cloned()).flatten()
@@ -287,10 +277,6 @@ impl Outfit {
 
     /// Whether what was said is about the module.
     pub(super) fn installed_heard(&mut self, part: &str, said: &Said) -> bool {
-        if part == INSTALL {
-            self.installed.wants_modules |= matches!(said, Said::Pressed(_));
-            return true;
-        }
         let line = match said {
             Said::Chose(Some(line)) | Said::Took(line, _) | Said::Lifted(line) => *line,
             _ => return false,
@@ -474,13 +460,10 @@ mod tests {
     }
 
     #[test]
-    fn without_the_module_a_line_leads_to_the_installer() {
+    fn without_the_module_the_page_has_only_the_garments_of_the_project() {
         let (root, program) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut own = page(root.path(), program.path());
+        let own = page(root.path(), program.path());
         assert!(!own.installed.is_there() && cards(&own).is_empty());
-        assert!(!own.take_modules_request());
-        own.heard(Side::Cards, INSTALL, Said::Pressed(INSTALL.into()));
-        assert_eq!([own.take_modules_request(), own.take_modules_request()], [true, false]);
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
