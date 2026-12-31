@@ -1247,6 +1247,61 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// In a program of its own, since other tests open files as well.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_game_can_be_published_again_and_again_without_files_that_stay_open() {
+        const CHILD: &str = "HEX_TEST_PUBLISHED_FILES";
+        const MODELS: usize = 60;
+        if std::env::var_os(CHILD).is_none() {
+            let name = "engine::publish::tests::a_game_can_be_published_again_and_again_without_files_that_stay_open";
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            // Without the cache that all projects share, where an earlier run has left the same models cooked.
+            child.env(CHILD, "1").env("HORIZON_COOK_CACHE", "");
+            let run = child.args([name, "--exact", "--nocapture"]).output().unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        let root = project();
+        fs::create_dir_all(root.join("models")).unwrap();
+        let mut scene = "scene 3d\n".to_owned();
+        for at in 1..=MODELS {
+            scene += &format!("entity Part{at} {{ Mesh3D mesh {{ asset: \"models/{at}.obj\" }} }}\n");
+        }
+        fs::write(root.join("scenes/Main.scene.hor"), scene).unwrap();
+        let open = || fs::read_dir(if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" }).unwrap().count();
+        let before = open();
+        for (round, is_stopped) in [false, false, true, true].into_iter().enumerate() {
+            // Other models each time, so that the cache has none of them.
+            for at in 1..=MODELS {
+                let text = format!("v 0 0 0\nv {at} 0 0\nv 0 {} 0\nf 1 2 3\n", round + 2);
+                fs::write(root.join(format!("models/{at}.obj")), text).unwrap();
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            if is_stopped {
+                let cancel = cancel.clone();
+                std::thread::spawn(move || {
+                    // By then some models are done.
+                    while open() < before + MODELS / 4 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    cancel.store(true, Ordering::Relaxed);
+                });
+            }
+            let options = Options { cancel: Some(cancel), ..options(&root, Target::PackOnly) };
+            let why = publish(&options, &mut |_| {}).err();
+            assert_eq!(why.is_some(), is_stopped, "{why:?}");
+            // The last worker may still be on its way out.
+            let began = Instant::now();
+            while open() > before + MODELS / 10 {
+                assert!(began.elapsed().as_secs() < 10, "round {round}: {} files are open, {before} were before", open());
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// The model names five pictures. Four of them somebody else reads as well, each in another way.
     #[test]
     fn a_cooked_model_leaves_the_pictures_that_others_read() {
