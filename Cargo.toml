@@ -139,6 +139,26 @@ opt-level = 2
 [profile.dev.package.horizon-nanite]
 opt-level = 2
 
+# Cutting a model and letting its rubble fall take many seconds without these, and tests do both. The engine's own workspace has the
+# same lines. Their checks stay on.
+[profile.dev.package.horizon-blockout3d]
+opt-level = 2
+
+[profile.dev.package.boolmesh]
+opt-level = 2
+
+[profile.dev.package.horizon-physics3d]
+opt-level = 2
+
+[profile.dev.package.rapier3d]
+opt-level = 2
+
+[profile.dev.package.parry3d]
+opt-level = 2
+
+[profile.dev.package.horizon-surface]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1

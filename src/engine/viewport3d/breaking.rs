@@ -1118,7 +1118,11 @@ mod tests {
         region::test_cut(open(&mut shown));
         shown.view_mut().press_break(Part::Press(region::ADD));
         shown.view().wait_scene_change_ready();
-        assert_eq!(shown.view_mut().save_all_aside(), Some((1, 0)));
+        // The cut is taken in at once. A busy disk may still be writing the scene then.
+        let (saved, writing) = shown.view_mut().save_all_aside().unwrap();
+        assert_eq!(saved + writing, 1);
+        assert!(!shown.view().cut_saving());
+        assert!(shown.source().contains("Cut3D "));
         assert!(!shown.view_mut().cancel_region());
         shown.view_mut().finish_saves().unwrap();
         let on_disk = std::fs::read_to_string(&path).unwrap();
