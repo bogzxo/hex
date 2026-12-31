@@ -7,6 +7,7 @@ Changes in Hex, by version.
 ### Projects
 
 - **3D projects made with 5.1:** the hair file of the character has a new version. Until it is replaced, the character shows its simple hair, and Problems names the file. Copy `models/figure.groom` from a new 3D project over the one in your project. Hex doesn't replace it by itself.
+- **`Fence3D` is now `PathMesh3D`**, and `FenceSide3D` is `PathSide3D`. Scenes with the old name aren't loaded, and Convert All in Project doesn't rename it. Replace both names in the scenes, prefabs and scripts of the project.
 - **Convert All in Project** rewrites the old fields of `Material3D` in all scenes, prefabs and scripts. It is offered when a game can't start because of them, in Problems and as a command, and it lists the files before it changes them. One Undo takes it back.
 - **Painted edits of generated landscapes** made with 5.1 have an older format and aren't loaded. Hex names the files and doesn't change them. Paint these places again.
 - **Full screen:** the project settings have a switch that starts a game in full screen.
@@ -40,7 +41,7 @@ Changes in Hex, by version.
 
 ### Growth
 
-- **Growth** paints moss, lichen and ivy on models. The strokes are stored in a file, and the model isn't changed.
+- **Growth** paints moss, lichen, ivy and grass on models. The strokes are stored in a file, and the model isn't changed.
 
 ### Characters and clothes
 
@@ -49,7 +50,7 @@ Changes in Hex, by version.
 - **Clothes module:** the Outfit page also shows the garments of the installed module. Wearing one copies it into the project with its credits.
 - **Characters module:** Add offers the template Woman beside Player. It copies a clothed and animated character into the project.
 - **Layers** set which garment is worn over another one. The Outfit page warns when two garments of one layer cover the same part of the body. **Save as Outfit** stores a combination in a file.
-- **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
+- **Hair** in the Character Editor edits the groom with Comb, Cut, Grow, Thicken, Thin Out, Clump, Wave, Frizz and Smooth. Keys 1 through 8 select the brushes, **P** draws a Parting Line and **T** places a Hair Tie. Keep length controls whether the guides can stretch. Regions, Handles and History support local edits. Drop a reference image beside the head and use Compare to preview the last saved groom.
 
 ### Buildings
 
@@ -75,7 +76,7 @@ Changes in Hex, by version.
 - **SQL:** Ctrl+Enter in a `.sql` file runs the statement at the cursor, or the selected ones. The rows appear below the editor, 500 at a time. Errors are marked at their place in the file.
 - **Completion** in `.sql` files offers the tables and columns of the connected database.
 - **Allow Changes** is off for each new connection. SQLite files are then opened for reading only, and PostgreSQL runs each statement in a read-only transaction. With it on, Hex asks before `DELETE` or `UPDATE` without `WHERE` and before `TRUNCATE` and `DROP`.
-- **Agents** can read a database after you allow it. For a server on another computer Hex asks for each query. They can't change a database.
+- **Agents** can read a database after you allow it. For a server on another computer Hex asks for each query. These queries only read.
 
 ## HexRS 5.1.1
 
