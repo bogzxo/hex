@@ -228,9 +228,9 @@ pub(super) fn apply(
                     document.preview_field(index, Some(part), key, value)?;
                 }
             } else {
-                let mut pairs: Vec<String> = entries.into_iter().map(|(key, value)| format!("{key}: {value}")).collect();
+                let mut pairs: Vec<(&str, String)> = entries.into_iter().collect();
                 if preset.climbs {
-                    pairs.push("climbs: true".into());
+                    pairs.push(("climbs", "true".into()));
                 }
                 let name = if document.part_name_taken(index, preset.name) {
                     (2usize..).map(|n| format!("{}_{n}", preset.name)).find(|name| !document.part_name_taken(index, name))
@@ -238,7 +238,8 @@ pub(super) fn apply(
                 } else {
                     preset.name.to_owned()
                 };
-                document.preview_parts(index, &[format!("Growth3D {name} {{ {} }}", pairs.join(", "))])?;
+                let formatted = entries_of(pairs, true);
+                document.preview_parts(index, &[block_text(&format!("Growth3D {name}"), &formatted)])?;
             }
         }
     }
