@@ -4260,7 +4260,6 @@ mod script_saved_tests {
     /// What is new in the folder, looked at now.
     fn look(view: &mut EngineWorkspaceView) -> FolderNews {
         view.lister.hurry();
-        view.follow_folder();
         for _ in 0..2_000 {
             let has_looked = view.lister.has_looked();
             let news = view.follow_folder();
