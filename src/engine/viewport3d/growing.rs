@@ -5,7 +5,7 @@ use std::sync::{Arc, PoisonError};
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::assets3d::CookState;
-use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, Growths3D, Mesh3D, MeshShapes3D, painted_parts};
+use horizon::components3d::{AssetPath, Growth3D, GrowthFile3D, GrowthStatus, Growths3D, Mesh3D, MeshShapes3D, painted_parts};
 use horizon::physics3d::{MeshRay, Physics3D, ShapeKey};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::surface::{Brush, Mode, Paint, Patch};
@@ -91,6 +91,17 @@ struct Coat {
     look: Growth3D,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SurfaceState {
+    NeedsCoat,
+    LoadingModel,
+    PreparingCollision,
+    PreparingCover,
+    PreparingBoth,
+    Ready,
+    Error(String),
+}
+
 pub(super) struct Growing {
     of: Vec<String>,
     selected: String,
@@ -103,15 +114,23 @@ pub(super) struct Growing {
     place: Affine3A,
     stroke: Option<Stroke>,
     pub(super) tracks: Tracks,
-    ready: bool,
+    state: SurfaceState,
 }
 
 impl Growing {
     fn new(of: Vec<String>) -> Self {
         Self {
             of, selected: KINDS[0].into(), coats: vec![], known: None, recipe: Recipe::preset(0), saved_recipe: None,
-            brush: Brush::default(), mesh: None, place: Affine3A::IDENTITY, stroke: None, tracks: vec![], ready: false,
+            brush: Brush::default(), mesh: None, place: Affine3A::IDENTITY, stroke: None, tracks: vec![], state: SurfaceState::NeedsCoat,
         }
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self.state, SurfaceState::Ready)
+    }
+
+    pub(super) fn awaits_model(&self) -> bool {
+        matches!(self.state, SurfaceState::LoadingModel)
     }
 
     fn coat(&self) -> Option<&Coat> {
@@ -128,11 +147,12 @@ impl Growing {
         self.recipe = self.saved_recipe.unwrap_or_else(|| Recipe::preset(self.preset().unwrap_or(0)));
     }
 
-    fn follow(&mut self, scene: &super::DocumentWorld3D, document: &Document, index: usize) {
+    fn follow(&mut self, scene: &super::DocumentWorld3D, library: &Library3D, document: &Document, index: usize) {
         let Some(id) = scene.id_of(index) else { return };
         let world = &scene.world;
         self.place = world.world_matrix(id).map_or(Affine3A::IDENTITY, Into::into);
-        let key = world.get::<Mesh3D>(id).and_then(|mesh| world.resources.get::<MeshShapes3D>()?.get(&mesh.asset));
+        let active_mesh = world.entity(id).and_then(|entity| entity.enabled_components::<Mesh3D>().next());
+        let key = active_mesh.and_then(|mesh| world.resources.get::<MeshShapes3D>()?.get(&mesh.asset));
         if self.mesh.as_ref().map(|(known, _)| *known) != key {
             self.mesh = key.and_then(|key| world.resources.get::<Physics3D>()?.shapes().mesh_ray(key).map(|mesh| (key, mesh)));
             if let Some((_, mesh)) = &self.mesh
@@ -162,8 +182,84 @@ impl Growing {
             self.known = Some(seen);
         }
 
-        self.ready = self.mesh.as_ref().is_some_and(|(_, mesh)| mesh.ready())
-            && self.coat().is_some_and(|coat| world.resources.get::<Growths3D>().is_some_and(|growth| growth.cells(coat.id).is_some()));
+        let Some(coat) = self.coat() else {
+            self.state = SurfaceState::NeedsCoat;
+            return;
+        };
+        let Some(mesh) = active_mesh else {
+            let reason = if world.get::<Mesh3D>(id).is_some() {
+                "Can't paint: Mesh3D is disabled."
+            } else {
+                "Can't paint: entity has no Mesh3D."
+            };
+            self.state = SurfaceState::Error(reason.into());
+            return;
+        };
+        if mesh.asset.is_empty() {
+            self.state = SurfaceState::Error("Can't paint: Mesh3D has no asset.".into());
+            return;
+        }
+        let coat_enabled = world.entity(id).is_some_and(|entity| {
+            entity.component_infos().any(|info| info.id == coat.id && info.enabled)
+        });
+        if !coat_enabled {
+            self.state = SurfaceState::Error(format!("Can't paint: Growth3D '{}' is disabled.", coat.name));
+            return;
+        }
+        if let Some(why) = library.models.borrow().fault(mesh.asset.as_str()) {
+            let reason = if why.ends_with('.') { why } else { format!("{why}.") };
+            self.state = SurfaceState::Error(reason);
+            return;
+        }
+        let Some(growths) = world.resources.get::<Growths3D>() else {
+            self.state = SurfaceState::Error("Can't paint: growth system is not active for this scene.".into());
+            return;
+        };
+        let cover_ready = match growths.status(coat.id) {
+            GrowthStatus::Ready => growths.cells(coat.id).is_some(),
+            GrowthStatus::PreparingCover => false,
+            GrowthStatus::WaitingForModel => {
+                self.state = SurfaceState::LoadingModel;
+                return;
+            }
+            GrowthStatus::Disabled => {
+                self.state = SurfaceState::Error(format!("Can't paint: Growth3D '{}' is disabled.", coat.name));
+                return;
+            }
+            GrowthStatus::NoMesh => {
+                self.state = SurfaceState::Error("Can't paint: Mesh3D is disabled or has no asset.".into());
+                return;
+            }
+            GrowthStatus::InvalidScale => {
+                self.state = SurfaceState::Error("Can't paint: model scale is zero or invalid.".into());
+                return;
+            }
+            GrowthStatus::EmptyMesh => {
+                self.state = SurfaceState::Error("Can't paint: model has no triangles.".into());
+                return;
+            }
+            GrowthStatus::NoGrowableSurfaces => {
+                self.state = SurfaceState::Error("Can't paint: all material slots exclude growth.".into());
+                return;
+            }
+        };
+        if key.is_none() {
+            self.state = SurfaceState::LoadingModel;
+            return;
+        }
+        let Some((_, ray)) = &self.mesh else {
+            self.state = SurfaceState::Error("Can't paint: model has no collision mesh.".into());
+            return;
+        };
+        if !ray.ready() {
+            self.state = if cover_ready { SurfaceState::PreparingCollision } else { SurfaceState::PreparingBoth };
+            return;
+        }
+        if !ray.has_triangles() {
+            self.state = SurfaceState::Error("Can't paint: model has no usable triangles.".into());
+            return;
+        }
+        self.state = if cover_ready { SurfaceState::Ready } else { SurfaceState::PreparingCover };
     }
 
     pub(super) fn lines(&self) -> Vec<Line> {
@@ -191,7 +287,7 @@ impl Growing {
     }
 
     pub(super) fn ring(&self, ray: (Vec3, Vec3), theme: &Theme) -> Option<Shape> {
-        if !self.ready {
+        if !self.is_ready() {
             return None;
         }
         let (point, facing) = self.touch(ray)?;
@@ -205,10 +301,16 @@ impl Growing {
         Some(Shape::new(Form::Line { places, is_closed: true }).lined(1.5, theme.accent))
     }
 
-    pub(super) fn hint(&self) -> &'static str {
-        if self.ready { "Drag to paint. Ctrl erases, Shift smooths. [ and ] change the size." }
-        else if self.coat().is_some() { "Waiting for the model surface." }
-        else { "Choose a kind and press Grow to prepare it for painting." }
+    pub(super) fn hint(&self) -> &str {
+        match &self.state {
+            SurfaceState::Ready => "Drag to paint. Ctrl erases, Shift smooths. [ and ] change the size.",
+            SurfaceState::NeedsCoat => "Choose a kind and press Grow to prepare it for painting.",
+            SurfaceState::LoadingModel => "Preparing model mesh...",
+            SurfaceState::PreparingCollision => "Preparing collision mesh...",
+            SurfaceState::PreparingCover => "Preparing growth cover grid...",
+            SurfaceState::PreparingBoth => "Preparing collision mesh and growth cover grid...",
+            SurfaceState::Error(reason) => reason,
+        }
     }
 
     fn touch(&self, (from, along): (Vec3, Vec3)) -> Option<(Vec3, Vec3)> {
@@ -287,16 +389,22 @@ fn source_paint(
 }
 
 impl Viewport3D {
+    pub(super) fn prune_growth(&mut self, document: &Document, chosen: &[usize]) {
+        let Some(open) = &self.growing else { return };
+        let keep = document.at_path(&open.of).is_some_and(|index| chosen == [index])
+            && open.stroke.as_ref().is_none_or(|stroke| stroke.revision == document.revision());
+        if !keep {
+            self.discard_growth();
+        }
+    }
+
     pub(super) fn update_growth(&mut self, document: &Document, chosen: &[usize], frame: &mut horizon::Frame) {
+        self.prune_growth(document, chosen);
         let Some(open) = &mut self.growing else { return };
-        let index = document.at_path(&open.of).filter(|index| chosen == [*index]);
-        if let Some(index) = index.filter(|_| open.stroke.as_ref().is_none_or(|stroke| stroke.revision == document.revision())) {
-            open.follow(&self.scene, document, index);
-            if open.mesh.as_ref().is_some_and(|(_, ray)| !ray.ready()) {
-                wake(frame, LOADING);
-            }
-        } else if let Some(open) = self.growing.take() && let Some(stroke) = open.stroke {
-            stroke.release(&mut self.scene.world);
+        let Some(index) = document.at_path(&open.of).filter(|index| chosen == [*index]) else { return };
+        open.follow(&self.scene, &self.library, document, index);
+        if matches!(open.state, SurfaceState::PreparingCollision | SurfaceState::PreparingBoth) {
+            wake(frame, LOADING);
         }
     }
 
@@ -520,7 +628,7 @@ impl EngineWorkspaceView {
         self.refresh_growth_history();
         let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(open) = &mut view.growing else { return false };
-        if !open.ready || open.stroke.is_some() {
+        if !open.is_ready() || open.stroke.is_some() {
             return false;
         }
         let Some((at, face)) = open.touch(view.stage.ray(point, area)) else { return false };
@@ -676,5 +784,80 @@ mod tests {
         view.history(false);
         assert_eq!(view.document.as_ref().unwrap().source, before);
         assert_eq!(std::fs::read(material).unwrap(), original_material);
+    }
+
+    #[test]
+    fn growth_hint_names_preparation_steps_and_error_reasons() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let scene = root.join("House.scene.hor");
+        let setup = |source: &str| {
+            std::fs::write(&scene, source).unwrap();
+            let mut view = EngineWorkspaceView::new();
+            view.document = Some(Document::parse(scene.clone(), source.into()).unwrap());
+            view.project = Some(root.to_owned());
+            let library = view.library_3d(root);
+            *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, &scene)));
+            view.view_area.set(Rect::new(0.0, 0.0, 640.0, 360.0));
+            view.select(Some(0));
+            view.open_growth();
+            view
+        };
+
+        let points = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)];
+        let mesh_bytes: Vec<_> = points.iter().flat_map(|p| p.to_array()).flat_map(f32::to_le_bytes).collect();
+        std::fs::write(root.join("wall.bin"), &mesh_bytes).unwrap();
+        std::fs::write(
+            root.join("wall.gltf"),
+            r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+            "buffers":[{"byteLength":36,"uri":"wall.bin"}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,0,0],"max":[1,2,0]}]}"#,
+        ).unwrap();
+
+        // Missing model file: initially preparing, then reports the cook error reason.
+        let view = setup("scene 3d\nentity Wall { Mesh3D mesh { asset: \"missing.gltf\" }, Growth3D moss { amount: 0.5 } }\n");
+        let mut frame = horizon::Frame::default();
+        view.draw_3d(None, &mut frame);
+        let first_hint = view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint().to_owned();
+        assert!(
+            first_hint == "Preparing model mesh..." || first_hint.starts_with("Can't read missing.gltf:"),
+            "{first_hint}"
+        );
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let final_hint = loop {
+            let mut frame = horizon::Frame::default();
+            view.draw_3d(None, &mut frame);
+            let hint = view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint().to_owned();
+            if hint.starts_with("Can't read missing.gltf:") {
+                break hint;
+            }
+            assert!(std::time::Instant::now() < until, "expected cook error hint, stayed at: {hint}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(final_hint.contains("missing.gltf"), "{final_hint}");
+
+        // Zero scale reports why painting is unavailable.
+        let view = setup("scene 3d\nentity Wall { scale: (0, 0, 0), Mesh3D mesh { asset: \"wall.gltf\" }, Growth3D moss { amount: 0.5 } }\n");
+        let wall_mesh = horizon::render3d::nanite::CollisionMesh {
+            positions: Arc::from([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]]),
+            indices: Arc::from([[0, 1, 2]]),
+            ..Default::default()
+        };
+        horizon::components3d::provide_collision(&mut view.view3d.borrow_mut().as_mut().unwrap().scene.world, &AssetPath::new("wall.gltf"), &wall_mesh);
+        view.draw_3d(None, &mut horizon::Frame::default());
+        assert_eq!(
+            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
+            "Can't paint: model scale is zero or invalid."
+        );
+
+        // Disabled Growth3D reports that the component is disabled.
+        let view = setup("scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.gltf\" }, Growth3D moss { enabled: false, amount: 0.5 } }\n");
+        horizon::components3d::provide_collision(&mut view.view3d.borrow_mut().as_mut().unwrap().scene.world, &AssetPath::new("wall.gltf"), &wall_mesh);
+        view.draw_3d(None, &mut horizon::Frame::default());
+        assert_eq!(
+            view.view3d.borrow().as_ref().unwrap().growing.as_ref().unwrap().hint(),
+            "Can't paint: Growth3D 'moss' is disabled."
+        );
     }
 }
