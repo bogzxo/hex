@@ -427,6 +427,7 @@ impl EngineWorkspaceView {
 
     /// Makes a new group for what is chosen: along a path, around anything else, or in an area that is to be drawn.
     pub(in super::super) fn begin_scatter(&mut self) {
+        self.end_ruin(true);
         self.end_array(true);
         self.end_scatter(true);
         if self.chosen_scatter().is_some() {

@@ -727,6 +727,8 @@ pub(super) struct Viewport3D {
     kit_catalogue: super::building_art::Catalogue<horizon::components3d::KitPiece3D>,
     breaking: Option<breaking::Breaking>,
     ruining: Option<ruining::Ruining>,
+    /// Last draft recipe submitted to the extractor, so tools never clash and tests can verify it stays intact.
+    pub(super) cut_draft: Option<(horizon::scene::ComponentId, Arc<horizon::assets3d::MadeMesh>)>,
     growing: Option<growing::Growing>,
     falling: Option<drop::Falling>,
     ruler: ruler::Ruler,
@@ -895,6 +897,7 @@ impl Viewport3D {
             kit_catalogue: Default::default(),
             breaking: None,
             ruining: None,
+            cut_draft: None,
             growing: None,
             falling: None,
             ruler: ruler::Ruler::default(),
@@ -1713,7 +1716,15 @@ impl Viewport3D {
         }
     }
 
+    pub(super) fn set_cut_draft(&mut self, draft: Option<(horizon::scene::ComponentId, Arc<horizon::assets3d::MadeMesh>)>) {
+        self.cut_draft = draft.clone();
+        self.stage.extractor.set_cut_draft(draft);
+    }
+
     fn keep_scene_tool(&mut self, tool: SceneTool) {
+        if self.ruining.take().is_some() {
+            self.set_cut_draft(None);
+        }
         if tool != SceneTool::Art {
             self.art = None;
         }
@@ -1934,7 +1945,10 @@ impl EngineWorkspaceView {
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
             Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
-            Chip::Growth if !self.running => return self.open_growth(),
+            Chip::Growth if !self.running => {
+                self.end_ruin(true);
+                return self.open_growth();
+            }
             Chip::MoreLooks => return self.turn_menu(Popup::MoreLooks),
             Chip::ManageViews(menu) if !self.running => {
                 self.popup = Some(Popup::ManageViews(menu));

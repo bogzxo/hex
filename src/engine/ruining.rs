@@ -1,20 +1,14 @@
-//! Applies a seeded [`Ruin3D`] recipe (and optional surface growth) to an entity's original geometry.
+//! Applies or removes a seeded [`Ruin3D`] recipe (and its ruin-owned surface growth) on an entity's original geometry.
 
 use std::path::{Path, PathBuf};
 
-use glam::Vec3;
-use horizon::assets3d::{CutModel, Whole};
-use horizon::components3d::{Growth3D, PrototypeBlock3D, Ruin3D, ruin_of};
-use horizon::physics3d::{Ground3D, Physics3D};
+use horizon::components3d::{Growth3D, Ruin3D, ruin_of};
 
-use super::breaking::{file_name, has_solid};
-use super::cutting::{Applied, CUT, cut_value, mesh_part, write_model};
-use super::document::{Document, FileChange, block_text, entries_of, quoted, stem_of};
+use super::breaking::has_solid;
+use super::cutting::{self, Applied, RUIN, remove_parts};
+use super::document::{Document, FileChange, block_text, entries_of, quoted};
 use super::file_editor::{ProjectSave, project_file, remove_project_file, save_project_file};
 use super::world3d::DocumentWorld3D;
-
-pub(super) const RUIN: &str = "Ruin3D";
-const COLLIDER: &str = "cut_collider";
 
 pub(super) const GROWTH_KINDS: [&str; 7] = [
     "None",
@@ -28,6 +22,8 @@ pub(super) const GROWTH_KINDS: [&str; 7] = [
 
 struct GrowthPreset {
     name: &'static str,
+    label: &'static str,
+    component: &'static str,
     color: u32,
     surface: &'static str,
     climbs: bool,
@@ -35,10 +31,10 @@ struct GrowthPreset {
 }
 
 const PRESETS: [GrowthPreset; 4] = [
-    GrowthPreset { name: "moss", color: 0x607049, surface: "grass", climbs: false, base: (0.56, 1.5, 0.82, 0.48, 0.62) },
-    GrowthPreset { name: "ivy", color: 0x4c6135, surface: "grass", climbs: true, base: (0.65, 5.0, 0.45, 0.2, 0.2) },
-    GrowthPreset { name: "lichen", color: 0xa6a072, surface: "stone", climbs: false, base: (0.38, 0.0, 0.32, 0.45, 0.2) },
-    GrowthPreset { name: "grass", color: 0x77884c, surface: "grass", climbs: false, base: (0.62, 1.2, 0.15, 0.96, 0.1) },
+    GrowthPreset { name: "moss", label: "Moss", component: "ruin_moss", color: 0x607049, surface: "grass", climbs: false, base: (0.56, 1.5, 0.82, 0.48, 0.62) },
+    GrowthPreset { name: "ivy", label: "Ivy", component: "ruin_ivy", color: 0x4c6135, surface: "grass", climbs: true, base: (0.65, 5.0, 0.45, 0.2, 0.2) },
+    GrowthPreset { name: "lichen", label: "Lichen", component: "ruin_lichen", color: 0xa6a072, surface: "stone", climbs: false, base: (0.38, 0.0, 0.32, 0.45, 0.2) },
+    GrowthPreset { name: "grass", label: "Grass", component: "ruin_grass", color: 0x77884c, surface: "grass", climbs: false, base: (0.62, 1.2, 0.15, 0.96, 0.1) },
 ];
 
 /// A newly created growth material file that is removed if its scene edit is discarded.
@@ -78,22 +74,32 @@ impl AppliedRuin {
     }
 }
 
+fn format_number(value: f32) -> String {
+    let text = format!("{value:.3}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 pub(super) fn fields(ruin: &Ruin3D) -> Vec<(&'static str, String)> {
     vec![
-        ("amount", format!("{:.3}", ruin.amount)),
-        ("missing", format!("{:.3}", ruin.missing)),
-        ("chips", format!("{:.3}", ruin.chips)),
-        ("cracks", format!("{:.3}", ruin.cracks)),
-        ("lean", format!("{:.3}", ruin.lean)),
-        ("rubble", format!("{:.3}", ruin.rubble)),
-        ("growth", format!("{:.3}", ruin.growth)),
+        ("amount", format_number(ruin.amount)),
+        ("missing", format_number(ruin.missing)),
+        ("chips", format_number(ruin.chips)),
+        ("cracks", format_number(ruin.cracks)),
+        ("lean", format_number(ruin.lean)),
+        ("rubble", format_number(ruin.rubble)),
+        ("growth", format_number(ruin.growth)),
         ("seed", ruin.seed.to_string()),
     ]
 }
 
 pub(super) fn set(document: &mut Document, index: usize, values: &[(&str, &str)]) -> Result<(), String> {
     if !has_solid(document, index) {
-        return Err("Choose an entity with its own Mesh3D or PrototypeBlock3D.".to_owned());
+        return Err("Can't ruin this entity: choose an entity with its own Mesh3D or PrototypeBlock3D.".to_owned());
     }
     if let Some(part) = document.entities[index].components.iter().position(|component| component.kind == RUIN) {
         for (key, value) in values {
@@ -111,9 +117,124 @@ pub(super) fn set(document: &mut Document, index: usize, values: &[(&str, &str)]
     document.preview_parts(index, &[block_text(&format!("{RUIN} {name}"), &entries)])
 }
 
-fn selected_presets(kinds: &str) -> Vec<&'static GrowthPreset> {
-    let lower = kinds.to_ascii_lowercase();
-    PRESETS.iter().filter(|preset| lower.contains(preset.name)).collect()
+/// Validates and normalizes growth kind names from an agent command or UI choice.
+pub(super) fn parse_kinds(kinds: &str) -> Result<Vec<&'static str>, String> {
+    let trimmed = kinds.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let mut selected = Vec::new();
+    for raw in trimmed.split(',') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if token.eq_ignore_ascii_case("none") {
+            return Err("Can't combine 'None' with other growth kinds. Use 'None' alone or choose from: Moss, Ivy, Lichen, Grass.".to_owned());
+        }
+        let Some(preset) = PRESETS.iter().find(|preset| preset.name.eq_ignore_ascii_case(token)) else {
+            return Err(format!("Unknown growth kind '{token}'. Valid kinds are: None, Moss, Ivy, Lichen, Grass."));
+        };
+        if !selected.contains(&preset.name) {
+            selected.push(preset.name);
+        }
+    }
+    Ok(selected)
+}
+
+/// Reads the ruin-managed growth kinds currently attached to `index`.
+pub(super) fn detect_kinds(document: &Document, index: usize) -> String {
+    let has_ruin = document.entities[index].components.iter().any(|component| component.kind == RUIN);
+    if !has_ruin {
+        return "Moss, Grass".to_owned();
+    }
+    let labels: Vec<&'static str> = PRESETS
+        .iter()
+        .filter(|preset| {
+            document.entities[index]
+                .components
+                .iter()
+                .any(|component| component.kind == "Growth3D" && component.name == preset.component)
+        })
+        .map(|preset| preset.label)
+        .collect();
+    if labels.is_empty() {
+        "None".to_owned()
+    } else {
+        labels.join(", ")
+    }
+}
+
+fn is_ruin_growth(kind: &str, name: &str) -> bool {
+    kind == "Growth3D" && PRESETS.iter().any(|preset| preset.component == name)
+}
+
+fn selected_presets(kinds: &str) -> Result<Vec<&'static GrowthPreset>, String> {
+    let names = parse_kinds(kinds)?;
+    Ok(PRESETS.iter().filter(|preset| names.contains(&preset.name)).collect())
+}
+
+/// Removes `Ruin3D` and all ruin-managed `Growth3D` components from `index`.
+/// Returns `Ok(true)` if enabled manual cuts remain and should be re-baked; otherwise restores the original model.
+pub(super) fn remove(document: &mut Document, index: usize) -> Result<bool, String> {
+    let ruin_parts: Vec<usize> = document.entities[index]
+        .components
+        .iter()
+        .enumerate()
+        .filter_map(|(part, component)| {
+            (component.kind == RUIN || is_ruin_growth(&component.kind, &component.name)).then_some(part)
+        })
+        .collect();
+    if !document.entities[index].components.iter().any(|component| component.kind == RUIN) {
+        return Err("Can't remove ruin: this entity has no Ruin3D.".to_owned());
+    }
+    let has_cuts = cutting::has_enabled_cut(document, index);
+    if !has_cuts {
+        restore_before_removing_ruin(document, index, ruin_parts)?;
+        return Ok(false);
+    }
+    remove_parts(document, index, ruin_parts)?;
+    Ok(true)
+}
+
+fn restore_before_removing_ruin(document: &mut Document, index: usize, mut gone: Vec<usize>) -> Result<(), String> {
+    // Temporarily inspect the baked mesh against Ruin3D to restore the original model or remove generated block mesh/collider.
+    let restore_asset = document.entities[index]
+        .components
+        .iter()
+        .enumerate()
+        .find(|(_, component)| component.kind == RUIN)
+        .and_then(|(ruin_part, _)| {
+            let mesh = cutting::mesh_part(document, index)?;
+            let baked = super::document::field_value(&document.entities[index].components[ruin_part].fields, &document.source, &["baked"])
+                .map(super::document::unquote)
+                .unwrap_or_default();
+            let current = super::document::field_value(&document.entities[index].components[mesh].fields, &document.source, &["asset"])
+                .map(super::document::unquote)
+                .unwrap_or_default();
+            if baked != current {
+                return None;
+            }
+            let model = super::document::field_value(&document.entities[index].components[ruin_part].fields, &document.source, &["model"])
+                .map(super::document::unquote)
+                .unwrap_or_default();
+            Some((mesh, model))
+        });
+    if let Some((mesh, model)) = restore_asset {
+        if model.is_empty() {
+            gone.push(mesh);
+            if let Some(collider) = document.entities[index]
+                .components
+                .iter()
+                .position(|component| component.kind == "Collider3D" && component.name == "cut_collider")
+            {
+                gone.push(collider);
+            }
+        } else {
+            document.preview_field(index, Some(mesh), "asset", quoted(&model))?;
+        }
+    }
+    remove_parts(document, index, gone)
 }
 
 pub(super) fn apply(
@@ -125,77 +246,30 @@ pub(super) fn apply(
     height: impl Fn(&Document, f32, f32, f32) -> Option<f32>,
     goes_on: &dyn Fn() -> bool,
 ) -> Result<AppliedRuin, String> {
-    let id = scene.id_of(index).ok_or("The entity could not be read.")?;
-    if !goes_on() {
-        return Err("Stopped.".to_owned());
-    }
-    let (base, ruin) = ruin_of(&scene.world, id).ok_or("No active Ruin3D or no original model to ruin.")?;
-    let original = match &base.of {
-        Whole::Model(model) => model.as_str(),
-        Whole::Block(_) => "",
-        Whole::Made(_) => return Err("Choose an imported model or a prototype block to ruin.".to_owned()),
-    };
-    let place = scene.world.world_matrix(id).ok_or("The ruin needs a 3D transform.")?;
-    let mut model = CutModel::with_ruin(root, &base, &ruin, false).map_err(|error| error.to_string())?;
-    if !goes_on() {
-        return Err("Stopped.".to_owned());
-    }
-    if model.pieces() > 0 && goes_on() {
-        let mut positions = model.rest().positions.iter().copied().map(|point| place.transform_point3(point));
-        let first = positions.next().unwrap_or_else(|| place.translation.into());
-        let [low, high] = positions.fold([first; 2], |[low, high], point| [low.min(point), high.max(point)]);
-        let (low, high) = (low - Vec3::splat(2.0), high + Vec3::splat(2.0));
-        let ground = Ground3D::sampled(low, high, 0.5, |x, z| height(document, x, high.y, z));
-        let gravity = scene
-            .world
-            .resources
-            .get::<Physics3D>()
-            .map_or(Vec3::new(0.0, -9.81, 0.0), Physics3D::gravity);
-        model.settle(&place.into(), vec![ground], gravity, goes_on);
-    }
-    if !goes_on() {
-        return Err("Stopped.".to_owned());
-    }
-    let bake = model.bake().map_err(|error| error.to_string())?;
-    if !goes_on() {
-        return Err("Stopped.".to_owned());
-    }
-    let file = document.path.file_name().and_then(|file| file.to_str()).unwrap_or_default();
-    let name = format!("{}_{}", file_name(stem_of(file)), file_name(&document.entities[index].name));
-    let baked = write_model(root, &name, &bake.bytes)?;
-    let mut note = format!("Applied ruin to {baked}");
-    if bake.chunks > 0 {
-        let pieces = if bake.chunks == 1 { "piece" } else { "pieces" };
-        note.push_str(&format!(", with {} rubble {pieces}", bake.chunks));
-    }
-    note.push('.');
-    let applied = Applied::new(root.join(&baked), note);
-
-    let ruin_parts: Vec<usize> = document.entities[index]
-        .components
-        .iter()
-        .enumerate()
-        .filter_map(|(part, component)| matches!(component.kind.as_str(), RUIN | CUT).then_some(part))
-        .collect();
-    for part in ruin_parts {
-        document.preview_field(index, Some(part), "model", quoted(original))?;
-        document.preview_field(index, Some(part), "baked", quoted(&baked))?;
-    }
-    if let Some(mesh) = mesh_part(document, index) {
-        document.preview_field(index, Some(mesh), "asset", quoted(&baked))?;
-    } else {
-        let mut parts = vec![block_text("Mesh3D cut_mesh", &[format!("asset: {}", quoted(&baked))])];
-        let block_collision = scene.world.get::<PrototypeBlock3D>(id).is_some_and(|block| block.collision);
-        if block_collision && document.entities[index].component("Collider3D").is_none() {
-            parts.push(block_text(&format!("Collider3D {COLLIDER}"), &["shape: mesh".to_owned()]));
-        }
-        document.preview_parts(index, &parts)?;
-    }
+    let chosen = selected_presets(kinds)?;
+    let id = scene.id_of(index).ok_or("Can't read the selected entity from the scene. Fix scene errors and try again.")?;
+    let (_, ruin) = ruin_of(&scene.world, id).ok_or("Can't apply ruin: add an active Ruin3D on an imported model or prototype block first.")?;
+    let applied = cutting::apply(root, scene, document, index, height, goes_on)?;
 
     let mut materials = Vec::new();
     let mut changes = Vec::new();
+    let active_presets: Vec<&'static GrowthPreset> = if ruin.growth(Growth3D::default()).is_some() { chosen } else { Vec::new() };
+    let stale: Vec<usize> = document.entities[index]
+        .components
+        .iter()
+        .enumerate()
+        .filter_map(|(part, component)| {
+            (is_ruin_growth(&component.kind, &component.name)
+                && !active_presets.iter().any(|preset| preset.component == component.name))
+            .then_some(part)
+        })
+        .collect();
+    if !stale.is_empty() {
+        remove_parts(document, index, stale)?;
+    }
+
     if let Some(grown) = ruin.growth(Growth3D::default()) {
-        for preset in selected_presets(kinds) {
+        for preset in active_presets {
             let file = format!("growth/materials/{}.material.hor", preset.name);
             let relative = Path::new(&file);
             let path = project_file(root, relative)?;
@@ -212,16 +286,16 @@ pub(super) fn apply(
             let amount = (grown.amount * preset.base.0).clamp(0.0, 1.0);
             let (_, max_height, joints, top_faces, damp_side) = preset.base;
             let entries = [
-                ("amount", format!("{amount:.4}")),
-                ("max_height", format!("{max_height:.4}")),
-                ("joints", format!("{joints:.4}")),
-                ("top_faces", format!("{top_faces:.4}")),
-                ("damp_side", format!("{damp_side:.4}")),
+                ("amount", format_number(amount)),
+                ("max_height", format_number(max_height)),
+                ("joints", format_number(joints)),
+                ("top_faces", format_number(top_faces)),
+                ("damp_side", format_number(damp_side)),
                 ("seed", grown.seed.to_string()),
                 ("material", quoted(&file)),
             ];
             let existing = document.entities[index].components.iter().position(|component| {
-                component.kind == "Growth3D" && component.name == preset.name
+                component.kind == "Growth3D" && component.name == preset.component
             });
             if let Some(part) = existing {
                 for (key, value) in entries {
@@ -232,17 +306,10 @@ pub(super) fn apply(
                 if preset.climbs {
                     pairs.push(("climbs", "true".into()));
                 }
-                let name = if document.part_name_taken(index, preset.name) {
-                    (2usize..).map(|n| format!("{}_{n}", preset.name)).find(|name| !document.part_name_taken(index, name))
-                        .expect("a scene uses only finitely many growth names")
-                } else {
-                    preset.name.to_owned()
-                };
                 let formatted = entries_of(pairs, true);
-                document.preview_parts(index, &[block_text(&format!("Growth3D {name}"), &formatted)])?;
+                document.preview_parts(index, &[block_text(&format!("Growth3D {}", preset.component), &formatted)])?;
             }
         }
     }
-    let _ = cut_value;
     Ok(AppliedRuin { applied, materials, changes })
 }

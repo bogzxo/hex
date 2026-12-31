@@ -253,16 +253,26 @@ impl Scene {
         let path = self.path_of(index);
         let mut raw = step.fields.clone();
         let kinds = match raw.remove("kinds") {
-            Some(Value::String(text)) => text,
-            Some(Value::Array(items)) => items
-                .into_iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect::<Vec<_>>()
-                .join(", "),
-            Some(_) => return Err("kinds must be a string or a list of growth names.".to_owned()),
+            Some(Value::String(text)) => {
+                super::super::ruining::parse_kinds(&text)?;
+                text
+            }
+            Some(Value::Array(items)) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(name) = item.as_str() else {
+                        return Err("kinds list items must be growth kind names (None, Moss, Ivy, Lichen, Grass).".to_owned());
+                    };
+                    names.push(name.to_owned());
+                }
+                let joined = names.join(", ");
+                super::super::ruining::parse_kinds(&joined)?;
+                joined
+            }
+            Some(_) => return Err("kinds must be a string or a list of growth names (None, Moss, Ivy, Lichen, Grass).".to_owned()),
             None => "Moss, Grass".to_owned(),
         };
-        let fields = self.fields_of(super::super::ruining::RUIN, &raw)?;
+        let fields = self.fields_of(super::super::cutting::RUIN, &raw)?;
         if fields.iter().any(|(field, _)| matches!(field.as_str(), "model" | "baked" | "enabled")) {
             return Err("The ruin tool sets model and baked and applies an enabled ruin.".to_owned());
         }
@@ -1176,6 +1186,10 @@ mod tests {
         assert!(!folder.path().join("ruins").exists());
         let why = refused(json!([step, { "do": "ruin", "entity": "Ground", "fields": { "baked": "ruins/ground.glb" } }]));
         assert!(why.contains("ruin tool sets model and baked"), "{why}");
+        let bad_kind = refused(json!([{ "do": "ruin", "entity": "Ground", "fields": { "kinds": "Fern" } }]));
+        assert!(bad_kind.contains("Unknown growth kind") && bad_kind.contains("Moss"), "{bad_kind}");
+        let non_text = refused(json!([{ "do": "ruin", "entity": "Ground", "fields": { "kinds": ["Moss", 42] } }]));
+        assert!(non_text.contains("growth kind names") && non_text.contains("Grass"), "{non_text}");
     }
 
     #[test]

@@ -189,6 +189,7 @@ fn tidy(metres: f32) -> f32 {
 impl EngineWorkspaceView {
     /// Opens the panel for copies of what is chosen, and shows the first ones.
     pub(in super::super) fn begin_array(&mut self) {
+        self.end_ruin(true);
         self.end_array(true);
         self.end_scatter(true);
         let chosen = self.chosen();

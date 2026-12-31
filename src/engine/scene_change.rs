@@ -18,10 +18,10 @@ pub(super) enum SceneChange {
 }
 
 impl SceneChange {
-    fn finished(self, view: &mut Viewport3D, result: &Result<(), String>) {
+    fn finished(self, view: &mut Viewport3D, result: &Result<(), String>, note: Option<&str>) {
         match self {
             Self::Shape(open) => view.shape_write_finished(open, result),
-            Self::Cut(of) => view.cut_write_finished(&of, result),
+            Self::Cut(of) => view.cut_write_finished(&of, result, note),
             Self::Ruin(of) => view.ruin_write_finished(&of, result),
             Self::Growth => {}
         }
@@ -172,7 +172,7 @@ impl EngineWorkspaceView {
             self.choose(vec![index]);
         }
         if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == save.path) {
-            save.change.finished(view, &result);
+            save.change.finished(view, &result, note.as_deref());
         }
         if let Some(note) = note {
             self.push_console(note, false);
