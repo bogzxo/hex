@@ -16,6 +16,11 @@ pub(super) const PATH_MESH: &str = "PathMesh3D";
 pub(super) const TUBE: &str = "Tube3D";
 pub(super) const LAYER: &str = "TerrainLayer3D";
 
+/// A bent curb starts at the road edge when no offset is given.
+pub(super) fn curb_offset(document: &Document, index: usize, fit: &str) -> Option<&'static str> {
+    (fit == "bend" && document.entities[index].component(ROAD).is_some()).then_some("0")
+}
+
 /// The layer that a terrain gets for a road when it has none that would do, and its color.
 const EARTH: (&str, &str) = ("earth", "0x6a5038");
 /// The words in the name of a layer that looks like a road, the best ones first.

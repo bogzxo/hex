@@ -274,8 +274,8 @@ impl Path {
                 }
                 widths[number] = whole(wide.max(*width * NARROWEST));
             }
-            let wide = half * 2.0;
-            return Some((after, format!("{wide:.2} m wide")));
+            let stored = widths.get(number).copied().unwrap_or(*width);
+            return Some((after, format!("{stored:.2} m wide")));
         };
         let to = if how.plan {
             let normal = self.place.matrix3.z_axis.cross(self.place.matrix3.x_axis).try_normalize()?;
@@ -583,9 +583,11 @@ mod tests {
     fn it_is_made_wider_at_one_place_or_everywhere() {
         let mut river = document("        points: [(-8, 0, 0), (0, 0, 0), (8, 0, 0)],\n");
         // It is 4 wide without being told.
-        pull(&mut river, Held::Side(1, 1.0), Vec3::new(10.0, 0.0, 3.02), false, Some(0.5));
+        let at_point = pull(&mut river, Held::Side(1, 1.0), Vec3::new(10.0, 0.0, 3.02), false, Some(0.5));
+        assert_eq!(at_point, "6.00 m wide");
         assert!(river.source.contains("widths: [4, 6]") && !river.source.contains("width: "), "{}", river.source);
-        pull(&mut river, Held::Side(0, -1.0), Vec3::new(2.0, 0.0, -5.0), true, Some(0.5));
+        let all = pull(&mut river, Held::Side(0, -1.0), Vec3::new(2.0, 0.0, -5.02), true, Some(0.5));
+        assert_eq!(all, "10.00 m wide");
         assert!(river.source.contains("width: 10") && river.source.contains("widths: [10, 15]"), "{}", river.source);
     }
 

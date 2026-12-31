@@ -187,7 +187,12 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         let index = lent.document.at_path(&path).ok_or_else(|| format!("Path {target} not found."))?;
         let path = lent.document.entities[index].components.iter().position(|part| part.kind == path3d::PATH)
             .ok_or_else(|| format!("{target} needs a Path3D."))?;
-        let (name, kind, fields) = path_part(folder, asked)?;
+        let (name, kind, mut fields) = path_part(folder, asked)?;
+        if kind == PATH_MESH
+            && let Some(offset) = asked.fit.as_deref().and_then(|fit| ways::curb_offset(&lent.document, index, fit))
+        {
+            fields.push(("edge_distance", offset.to_owned()));
+        }
         let fields: Vec<_> = fields.iter().map(|(field, value)| (*field, value.as_str())).collect();
         let before = lent.document.source.clone();
         let edit = (|| {
@@ -1018,6 +1023,22 @@ mod tests {
         lent.document.undo();
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
+    fn a_bent_model_added_to_a_road_starts_at_its_edge() {
+        let (folder, mut lent) = yard();
+        std::fs::write(folder.path().join("curb.glb"), "").unwrap();
+        doing(folder.path(), &mut lent, json!({"do": "road", "points": [[-30, 0], [30, 0]]})).unwrap();
+        let before = lent.text().to_owned();
+        doing(folder.path(), &mut lent, json!({
+            "do": "path_mesh", "target": "Road", "points": [], "side": "right", "fit": "bend", "with": "curb.glb"
+        })).unwrap();
+        let road = lent.document.at_path(&["Road".to_owned()]).unwrap();
+        let mesh = lent.document.entities[road].component(PATH_MESH).unwrap();
+        assert_eq!(document::field_value(&mesh.fields, lent.text(), &["edge_distance"]), Some("0"));
+        lent.document.undo();
+        assert_eq!(lent.text(), before);
     }
 
     #[test]
