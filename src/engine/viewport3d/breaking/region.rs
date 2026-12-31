@@ -1078,7 +1078,7 @@ mod panel_tests {
     fn wait_bake_missing(shown: &mut Shown) {
         let until = Instant::now() + std::time::Duration::from_secs(20);
         loop {
-            shown.look();
+            shown.frame();
             let ready = shown.view().view3d.borrow().as_ref()
                 .and_then(|view| view.breaking.as_ref())
                 .is_some_and(|open| bake_state(open) == Some(BakeState::Missing));

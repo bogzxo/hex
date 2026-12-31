@@ -759,6 +759,7 @@ mod tests {
         let library = view.library_3d(root);
         *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, &scene)));
         view.select(Some(0));
+        view.view_area.set(Rect::new(0.0, 0.0, 640.0, 360.0));
         view.open_growth();
 
         view.grow_model().unwrap();
