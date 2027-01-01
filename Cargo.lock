@@ -2134,6 +2134,7 @@ dependencies = [
 name = "horizon-gpu"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "horizon-drivers",
  "naga",
  "parking_lot",
