@@ -107,7 +107,8 @@ fn graphics(card: &Card) -> String {
         other => other,
     };
     let memory = card.memory.map(|bytes| format!(", {:.0} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))).unwrap_or_default();
-    format!("{}, {with}{memory}", card.name)
+    let shared = card.unified.map(|budget| format!(", {:.1} GiB unified working set", budget.recommended as f64 / 1073741824.0)).unwrap_or_default();
+    format!("{}, {with}{memory}{shared}", card.name)
 }
 
 /// The window. The program gives it the facts when it opens.
