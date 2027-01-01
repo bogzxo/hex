@@ -1,0 +1,39 @@
+namespace Bistro;
+
+@scene(scenes.Bistro, limit: 60s)
+test "the double doors open to a running visitor and the glass travels with them" {
+    let visitor = scene.Player;
+    visitor.position = vec3(-4.29, 0.6, 0.85);
+    visitor.transform.rotation = vec3(0, -65, 0);
+    await 300ms;
+    input.press(move_y);
+    input.press(sprint);
+    await 1250ms;
+    input.release(sprint);
+    input.release(move_y);
+    assert visitor.position.x > 0.1;
+    assert abs(visitor.Pivot.transform.rotation.y + 65) < 0.01;
+    assert scene.Entrance.Left.transform.rotation.y > 85;
+    assert scene.Entrance.Right.transform.rotation.y < -85;
+    assert scene.Entrance.Left.Door.Glass.breaks.broken == 0;
+    assert scene.Entrance.Right.Door.Glass.breaks.broken == 0;
+}
+
+@scene(scenes.Bistro, limit: 60s)
+test "the doors swing out for a visitor leaving the restaurant" {
+    let visitor = scene.Player;
+    visitor.position = vec3(0.96, 0.4, -1.6);
+    visitor.transform.rotation = vec3(0, 115, 0);
+    await 450ms;
+    assert scene.Entrance.Left.transform.rotation.y < -85;
+    assert scene.Entrance.Right.transform.rotation.y > 85;
+    input.press(move_y);
+    await 1750ms;
+    input.release(move_y);
+    assert visitor.position.x < -2;
+    assert abs(visitor.Pivot.transform.rotation.y - 115) < 0.01;
+    visitor.position = vec3(6.9, 0.6, 9.1);
+    await 1200ms;
+    assert abs(scene.Entrance.Left.transform.rotation.y) < 0.01;
+    assert abs(scene.Entrance.Right.transform.rotation.y) < 0.01;
+}

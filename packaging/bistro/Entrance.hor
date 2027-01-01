@@ -1,0 +1,28 @@
+namespace Bistro;
+
+/// Both leaves swing away from the visitor. Hold them open until the
+/// player and the third-person camera have cleared the doorway.
+behaviour Entrance() for prefabs.entrance {
+    var open: bool = false;
+    var angle: f32 = 0;
+    var direction: f32 = 1;
+
+    on fixed_tick(dt) {
+        let delta = scene.Player.world_position - me.world_position;
+        let along = 0.4242 * delta.x + 0.9056 * delta.z;
+        let through = 0.9056 * delta.x - 0.4242 * delta.z;
+        if !this.open && abs(along) < 1.45 && abs(through) < 3.4 && abs(delta.y) < 1.9 {
+            if this.angle == 0 { this.direction = through > 0 ? -1 : 1; }
+            this.open = true;
+        }
+        if abs(along) > 2.3 || abs(through) > 4.9 || abs(delta.y) > 2.4 {
+            this.open = false;
+        }
+        let turn = move_toward(this.angle, this.open ? 96 : 0, (this.open ? 300 : 120) * dt);
+        if turn == this.angle { return; }
+        this.angle = turn;
+        let yaw = turn * this.direction;
+        nodes.Left.transform.rotation = vec3(0, yaw, 0);
+        nodes.Right.transform.rotation = vec3(0, -yaw, 0);
+    }
+}
