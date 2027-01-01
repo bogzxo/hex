@@ -2112,7 +2112,7 @@ impl EngineWorkspaceView {
         view.stage.paint_in(ctx, area);
         if let Some(window) = view.graphics.as_mut().filter(|w| w.is_open()) {
             view.stage.extractor.read_stats(&mut view.stats);
-            window.draw(ctx.canvas, area, 0., Some(&view.stats), None);
+            window.paint_viewport(ctx, area, &view.stats);
             view.panels.clear();
             return;
         }

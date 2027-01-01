@@ -83,10 +83,11 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 48] = [
+    const TITLES: [(&str, &str); 49] = [
         ("CHANGELOG.md", "HexRS 5.0"),
         ("CHANGELOG.md", "HexRS 5.1"),
         ("CHANGELOG.md", "HexRS 5.2"),
+        ("CHANGELOG.md", "## HexRS 5.5.0"),
         ("README.md", "# HexRS 5.0"),
         ("README.md", "HexRS-5."),
         ("docs/site/index.html", "\"HexRS 5.0"),
