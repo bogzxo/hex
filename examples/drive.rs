@@ -78,7 +78,7 @@ use std::time::{Duration, Instant};
 
 use hex_ide::by_hand::Rule;
 use hex_ide::{AppAction, CodeWindow, HexApp, LaunchOptions};
-use horizon::graphics::{Font, GraphicsDevice, RenderTarget, TextWork, wgpu};
+use horizon::graphics::{Font, GraphicsDevice, RenderTarget, TextWork, gpu};
 use horizon::pipeline2d::{FrameInput2D, Pipeline2D, Pipeline2DStats};
 use horizon::prelude::*;
 use horizon::scene3d::Scenes3D;
@@ -503,7 +503,7 @@ impl Hex {
 
     fn wait_for_gpu(&self) {
         if let Some(gpu) = &self.gpu {
-            _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            _ = gpu.device.poll(gpu::PollType::wait_indefinitely());
         }
     }
 
@@ -515,7 +515,7 @@ impl Hex {
                 .map(|_| {
                     let mut encoder = gpu.encoder("Nothing");
                     // Without a pass the driver has nothing to say it is done with.
-                    drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default()));
+                    drop(encoder.begin_compute_pass(&gpu::ComputePassDescriptor::default()));
                     gpu.submit(encoder);
                     let began = Instant::now();
                     self.wait_for_gpu();

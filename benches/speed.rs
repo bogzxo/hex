@@ -220,7 +220,7 @@ impl Window {
             let _ = card
                 .gpu
                 .device
-                .poll(horizon::graphics::wgpu::PollType::wait_indefinitely());
+                .poll(horizon::graphics::gpu::PollType::wait_indefinitely());
         }
         Timed {
             app,
