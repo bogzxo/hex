@@ -846,6 +846,7 @@ impl DocumentWorld3D {
             *sky = Environment3D {
                 quality: own.quality,
                 ambient_occlusion: own.ambient_occlusion,
+                contact_shadows: own.contact_shadows,
                 antialiasing: own.antialiasing,
                 reflections: own.reflections,
                 lod_error: own.lod_error,
