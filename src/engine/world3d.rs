@@ -859,6 +859,7 @@ impl DocumentWorld3D {
                 ambient_occlusion: own.ambient_occlusion,
                 contact_shadows: own.contact_shadows,
                 ray_shadows: own.ray_shadows,
+                ray_local_shadows: own.ray_local_shadows,
                 ray_occlusion: own.ray_occlusion,
                 ray_reflections: own.ray_reflections,
                 rtxgi: own.rtxgi,
