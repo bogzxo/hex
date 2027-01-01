@@ -982,6 +982,7 @@ impl HexApp {
         frame.clear_color = out.ui.theme.window();
         frame.draw_ui(&mut out.ui);
         let Some(view) = out.ui.get::<EngineWorkspaceView>(out.view) else { return };
+        view.graphics_support(c.resources.get());
         view.draw_3d(c.resources.get::<Card>(), frame);
         let timed = view.shows_counts_3d();
         if c.resources.get::<Pipeline3D>().is_some_and(|pipeline| pipeline.time_steps) != timed {

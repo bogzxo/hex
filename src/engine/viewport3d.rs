@@ -43,6 +43,7 @@ use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
 use horizon::graphics::{Card, Filter, Image};
+use horizon::graphics_menu::quality::{GraphicsSupport3D, GraphicsWindow3D};
 use horizon::Frame;
 use horizon::render3d::nanite::CollisionMesh;
 use horizon::render3d::{Culled3D, CullingCounts, DebugDraw3D, DebugGeometry3D, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -134,6 +135,7 @@ pub(super) enum Chip {
     /// The menu of the quality of this view, and one entry of it.
     Qualities,
     Quality(Quality3D),
+    GraphicsSettings,
     /// The menu of where the view looks from.
     Cameras,
     /// The tools that don't fit on the toolbar.
@@ -1008,6 +1010,7 @@ pub(super) struct Viewport3D {
     own_detail: bool,
     /// Resolved values, including the overrides chosen in the light menu.
     lighting: [bool; 3],
+    graphics: Option<Box<GraphicsWindow3D>>,
     /// How far down the plates reach, whose menus and panels are below them.
     top: f32,
     more_tools: Vec<(String, Hit)>,
@@ -1082,6 +1085,7 @@ impl Viewport3D {
             detail: Detail::default(),
             own_detail: false,
             lighting: [false; 3],
+            graphics: None,
             top: plates::BELOW,
             more_tools: Vec::new(),
             more_looks: Vec::new(),
@@ -1402,6 +1406,9 @@ impl Viewport3D {
         if let Some(view) = shown {
             let settings = &view.settings;
             self.lighting = [settings.contact_shadows, settings.rays.sun_shadows, settings.rays.rtxgi];
+            if let Some(window) = &mut self.graphics {
+                window.observe(settings);
+            }
         }
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
@@ -2068,6 +2075,12 @@ impl EngineWorkspaceView {
             };
         };
         view.stage.paint_in(ctx, area);
+        if let Some(window) = view.graphics.as_mut().filter(|w| w.is_open()) {
+            view.stage.extractor.read_stats(&mut view.stats);
+            window.draw(ctx.canvas, area, 0., Some(&view.stats), None);
+            view.panels.clear();
+            return;
+        }
         view.navigation.set_ink(ctx.theme.info());
         view.tool_warning = ctx.theme.warning();
         let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
@@ -2151,6 +2164,47 @@ impl EngineWorkspaceView {
         }
         view.panels.clear();
         view.panels.extend(hits[first..].iter().filter(|region| region.hit == Hit::View3D(Chip::Panel)).map(|region| region.area));
+    }
+
+    /// Each window uses the capabilities of the device it actually draws on.
+    pub(crate) fn graphics_support(&self, support: Option<&GraphicsSupport3D>) {
+        if let Some(window) = self.view3d.borrow_mut().as_mut().and_then(|v| v.graphics.as_mut())
+            && let Some(support) = support
+            && window.support() != support
+        {
+            window.set_support(support.clone());
+        }
+    }
+
+    pub(super) fn graphics_event(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let Some(view) = self.view3d.get_mut() else { return false };
+        let Some(window) = view.graphics.as_mut().filter(|w| w.is_open()) else { return false };
+        let area = self.view_area.get();
+        if let InputEvent::Pointer(p) = &event.event {
+            if p.phase == Phase::Down {
+                if !area.contains(p.position) { return false; }
+                ctx.focus();
+                ctx.capture();
+            } else if matches!(p.phase, Phase::Up | Phase::Cancel) {
+                ctx.release();
+            }
+        }
+        window.event(area, event);
+        if !window.is_open() { ctx.release(); }
+        let profile = window.preview();
+        let quality = profile.selected;
+        let by_hand = profile.current().graphics;
+        if view.stage.quality != quality || view.stage.by_hand != by_hand {
+            if view.stage.quality != quality || view.stage.by_hand.detail != by_hand.detail {
+                view.own_detail = false;
+            }
+            (view.stage.quality, view.stage.by_hand) = (quality, by_hand);
+            view.stage.extractor.cut();
+        }
+        ctx.request_smooth();
+        ctx.redraw();
+        ctx.consume();
+        true
     }
 
     /// Whether the rendering statistics are open.
@@ -2238,7 +2292,29 @@ impl EngineWorkspaceView {
             Chip::View(shown) => view.stage.debug = shown,
             Chip::Freeze => view.stage.frozen = !view.stage.frozen,
             Chip::Culls(which) => view.stage.culls[which] = !view.stage.culls[which],
-            Chip::Quality(quality) => (view.stage.quality, view.own_detail) = (quality, false),
+            Chip::GraphicsSettings => {
+                let window = view.graphics.get_or_insert_with(|| {
+                    let menu = GraphicsWindow3D::for_game("Hex").unwrap_or_else(|why| {
+                        eprintln!("Viewport graphics settings apply to this session only. {why}");
+                        GraphicsWindow3D::default()
+                    });
+                    Box::new(menu.in_editor())
+                });
+                if view.stage.quality == Quality3D::Auto && view.stage.by_hand == Default::default() {
+                    view.stage.quality = window.applied().selected;
+                    view.stage.by_hand = window.applied().current().graphics;
+                } else {
+                    window.sync_view(view.stage.quality, view.stage.by_hand);
+                }
+                window.open();
+            }
+            Chip::Quality(quality) => {
+                (view.stage.quality, view.own_detail) = (quality, false);
+                if let Some(window) = &mut view.graphics {
+                    window.choose(quality);
+                    view.stage.by_hand = window.preview().current().graphics;
+                }
+            }
             Chip::Frame(is_all) => view.frame(selected.filter(|_| !is_all), self.view_area.get().size()),
             Chip::Look(axis, is_ahead) => view.stage.camera.look_from(axis, is_ahead),
             Chip::Flat => view.stage.camera.is_orthographic = !view.stage.camera.is_orthographic,
@@ -2248,7 +2324,13 @@ impl EngineWorkspaceView {
             }
             Chip::Wind => view.stage.wind.on = !view.stage.wind.on,
             Chip::Detail => view.sliders = !view.sliders,
-            Chip::AsTheScene => (view.stage.quality, view.own_detail) = (Quality3D::Auto, false),
+            Chip::AsTheScene => {
+                (view.stage.quality, view.own_detail) = (Quality3D::Auto, false);
+                if let Some(window) = &mut view.graphics {
+                    window.choose(Quality3D::Auto);
+                    view.stage.by_hand = window.preview().current().graphics;
+                }
+            }
             Chip::Grid => {
                 view.grid = match view.grid {
                     Some(1.0) => Some(0.5),

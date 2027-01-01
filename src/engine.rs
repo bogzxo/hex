@@ -3089,6 +3089,9 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if self.is_3d() && self.graphics_event(ctx, event) {
+            return;
+        }
         let area = ctx.bounds;
         // A press beside the card with the colors keeps the one that was chosen, before anything else is changed.
         if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {

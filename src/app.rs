@@ -4089,7 +4089,7 @@ impl Scene for HexApp {
         };
         timed("the interface of Hex", "draw", || f.draw_ui(&mut self.ui));
         let _slow = SlowRender::scope("the scene in Hex", "draw");
-        let timed = self.engine_draw_3d(c.resources.get(), f);
+        let timed = self.engine_draw_3d(c.resources.get(), c.resources.get(), f);
         // Each step of a frame ends before the next one starts while it is timed, so it is only on while somebody reads the times.
         if c.resources.get::<Pipeline3D>().is_some_and(|pipeline| pipeline.time_steps) != timed {
             c.resources.insert(Pipeline3D { time_steps: timed, ..Pipeline3D::default() });

@@ -311,7 +311,10 @@ impl EngineWorkspaceView {
         let entry = |name: &str, chip| (name.to_owned(), Hit::View3D(chip));
         let own = QUALITIES.map(|(quality, name)| entry(name, Chip::Quality(quality)));
         let first = [entry("Use Scene Quality", Chip::AsTheScene), heading("This Viewport Only")];
-        first.into_iter().chain(own).chain([entry("Level of Detail...", Chip::Detail)]).collect()
+        first.into_iter().chain(own).chain([
+            entry("Graphics Settings...", Chip::GraphicsSettings),
+            entry("Level of Detail...", Chip::Detail),
+        ]).collect()
     }
 
     pub(in crate::engine) fn light_menu(&self) -> Vec<(String, Hit)> {
@@ -726,6 +729,34 @@ mod tests {
         let mut held = shown.view().view3d.borrow_mut();
         let view = held.as_deref_mut().unwrap();
         assert!(view.stage.shows_loading(&view.path), "the menu opened during loading");
+    }
+
+    #[test]
+    fn graphics_window_previews_a_preset_without_editing_the_open_scene() {
+        use horizon_input::Key;
+        let mut shown = shown();
+        let before = shown.source();
+        let initial = settings(&shown);
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().graphics =
+            Some(Box::new(GraphicsWindow3D::default().in_editor()));
+        click(&mut shown, Chip::Qualities);
+        click(&mut shown, Chip::GraphicsSettings);
+        assert!(shown.view().view3d.borrow().as_ref().unwrap().graphics.as_ref().unwrap().is_open());
+        let press = |shown: &mut Shown, key| {
+            shown.send(InputEvent::key(key, true));
+            shown.send(InputEvent::key(key, false));
+        };
+        press(&mut shown, Key::Right);
+        assert_eq!(settings(&shown).threshold_px, Quality3D::Performance.settings().unwrap().threshold_px);
+        press(&mut shown, Key::Down);
+        press(&mut shown, Key::Down);
+        press(&mut shown, Key::Right);
+        assert_eq!(settings(&shown).render_scale, 0.25);
+        press(&mut shown, Key::Escape);
+        assert!(!shown.view().view3d.borrow().as_ref().unwrap().graphics.as_ref().unwrap().is_open());
+        assert_eq!(settings(&shown).threshold_px, initial.threshold_px);
+        assert_eq!(settings(&shown).render_scale, initial.render_scale);
+        assert_eq!(shown.source(), before);
     }
 
     #[test]

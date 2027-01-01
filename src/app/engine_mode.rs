@@ -567,12 +567,18 @@ impl super::HexApp {
 
     /// Gives the frame the world of the 3D document that is on show, after the interface was painted.
     /// Returns whether the rendering statistics of the viewport are open.
-    pub(super) fn engine_draw_3d(&self, card: Option<&horizon::graphics::Card>, frame: &mut horizon::Frame) -> bool {
+    pub(super) fn engine_draw_3d(
+        &self,
+        card: Option<&horizon::graphics::Card>,
+        support: Option<&horizon::graphics_menu::quality::GraphicsSupport3D>,
+        frame: &mut horizon::Frame,
+    ) -> bool {
         if self.engine_state.active
             && let Some(id) = self.engine_state.widget
             && self.ui.is_visible(id)
             && let Some(view) = self.ui.get::<EngineWorkspaceView>(id)
         {
+            view.graphics_support(support);
             view.draw_3d(card, frame);
             return view.shows_counts_3d();
         }

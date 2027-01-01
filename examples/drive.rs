@@ -185,7 +185,9 @@ impl Window {
         let mut engine = GameEngine::new(EngineConfig::new("Hex", size[0], size[1]).application());
         engine.resize(pixels, scale);
         if let Some(gpu) = gpu {
-            engine.resources.insert(horizon::graphics::Card::of(&gpu.adapter));
+            let card = horizon::graphics::Card::of(&gpu.adapter);
+            engine.resources.insert(horizon::graphics_menu::quality::GraphicsSupport3D::inspect(gpu, Some(&card)));
+            engine.resources.insert(card);
         }
         engine.set_scene(scene);
         engine.push_input(InputEvent::Focus(true));
