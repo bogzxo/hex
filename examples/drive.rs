@@ -17,6 +17,7 @@
 //! drag 300 200 400 250 [900]  press, move and let go, in so many milliseconds
 //! fly 600 300 760 280 3000 w e  hold the right button and move from one place to the other in so many milliseconds, with
 //!                          these keys down, which flies the camera of a 3D view
+//! warp 640 300 4 0 a.png b.png   right-drag and compare one rendered view before and after fresh pointer motion
 //! hold alt                 keys held for the pointer steps after it; without a name none
 //! scroll -3                turn the wheel over the pointer by lines
 //! wait 500                 milliseconds, in which nothing is drawn
@@ -129,6 +130,7 @@ struct Window {
     scale: f32,
     at: Vec2,
     held: Modifiers,
+    warp_pair: Option<(Vec2, PathBuf, PathBuf)>,
 }
 
 /// What the frames of a window are drawn on.
@@ -191,7 +193,7 @@ impl Window {
         }
         engine.set_scene(scene);
         engine.push_input(InputEvent::Focus(true));
-        Self { engine, screen, scale, at: Vec2::ZERO, held: Modifiers::default() }
+        Self { engine, screen, scale, at: Vec2::ZERO, held: Modifiers::default(), warp_pair: None }
     }
 
     fn resize(&mut self, gpu: Option<&GraphicsDevice>, size: [u32; 2], scale: f32) {
@@ -206,12 +208,14 @@ impl Window {
     fn render(&mut self, gpu: &GraphicsDevice, scenes: &mut Scenes3D) -> Pipeline2DStats {
         let Some(screen) = &mut self.screen else { return Pipeline2DStats::default() };
         let frame = self.engine.frame();
-        let mut input = FrameInput2D::new(&frame.canvas)
-            .with_clear(Some(frame.clear_color))
-            .with_timing(frame.dt, frame.time);
-        if !frame.ui_canvas.is_empty() {
-            input = input.with_ui(&frame.ui_canvas);
-        }
+        let input_for_view = || {
+            let input = FrameInput2D::new(&frame.canvas)
+                .with_clear(Some(frame.clear_color))
+                .with_timing(frame.dt, frame.time);
+            if frame.ui_canvas.is_empty() { input } else { input.with_ui(&frame.ui_canvas) }
+        };
+        let mut input = input_for_view();
+        screen.pipeline.apply_presentation(&frame.presentation);
         if let Some(world) = &frame.world3d
             && let Some(scenes) = scenes.get(gpu, world)
         {
@@ -220,9 +224,22 @@ impl Window {
             let mut encoder = gpu.encoder("3D scene");
             scenes.draw(&mut encoder, world);
             gpu.submit(encoder);
+            if let Some((pointer, before, after)) = self.warp_pair.take() {
+                // Keep exactly the same lighting, particles, history and HUD.
+                // Only the second composition sees the later pointer sample.
+                let late = frame.late_view.as_ref().expect("enable camera warp and use a lit perspective viewport");
+                let [w, h] = screen.target.size();
+                let original = input_for_view().with_layers(scenes.layers());
+                screen.pipeline.render_target(&screen.target, frame.scale_factor, original).expect("original view");
+                screen.save(gpu, &before, [0, 0, w, h]);
+                let degrees = late.project_pointer(scenes, pointer).expect("fresh camera motion");
+                println!("Viewport warp {degrees:.4} degrees");
+                let stats = screen.pipeline.render_target(&screen.target, frame.scale_factor, input.with_layers(scenes.layers())).expect("corrected view");
+                screen.save(gpu, &after, [0, 0, w, h]);
+                return stats;
+            }
             input = input.with_layers(scenes.layers());
         }
-        screen.pipeline.apply_presentation(&frame.presentation);
         let stats = screen.pipeline.render_target(&screen.target, frame.scale_factor, input).expect("a frame");
         // Hex takes images of its scenes for the start screen.
         if self.engine.wants_capture() {
@@ -841,6 +858,19 @@ impl Hex {
                     None => (1..=8).for_each(|part| self.pointer(Phase::Move, from.lerp(to, part as f32 / 8.0), left)),
                 }
                 self.pointer(Phase::Up, to, left);
+            }
+            "warp" => {
+                let right = MouseButton::Right;
+                let to = at(0);
+                let from = to - Vec2::new(8., 0.);
+                self.pointer(Phase::Move, from, right);
+                self.pointer(Phase::Down, from, right);
+                self.pointer(Phase::Move, to, right);
+                self.draw();
+                self.window().warp_pair = Some((to + at(2), folder.join(words[4]), folder.join(words[5])));
+                self.draw();
+                assert!(self.window().warp_pair.is_none(), "no scene was drawn");
+                self.pointer(Phase::Up, to, right);
             }
             "fly" => {
                 let (from, to, time) = (at(0), at(2), number(4) / 1000.0);

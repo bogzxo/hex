@@ -310,7 +310,7 @@ impl EngineWorkspaceView {
         let own = QUALITIES.map(|(quality, name)| entry(name, Chip::Quality(quality)));
         let first = [entry("Use Scene Quality", Chip::AsTheScene), heading("This Viewport Only")];
         first.into_iter().chain(own).chain([
-            entry("Graphics Settings...", Chip::GraphicsSettings),
+            entry("Viewport Renderer...", Chip::GraphicsSettings),
             entry("Level of Detail...", Chip::Detail),
         ]).collect()
     }
@@ -748,10 +748,19 @@ mod tests {
         };
         press(&mut shown, Key::Right);
         assert_eq!(settings(&shown).threshold_px, Quality3D::Performance.settings().unwrap().threshold_px);
+        press(&mut shown, Key::PageUp);
         press(&mut shown, Key::Down);
         press(&mut shown, Key::Down);
         press(&mut shown, Key::Right);
         assert_eq!(settings(&shown).render_scale, 0.25);
+        press(&mut shown, Key::Down);
+        press(&mut shown, Key::Down);
+        press(&mut shown, Key::Right);
+        #[cfg(any(windows, target_os = "macos"))]
+        assert_eq!(
+            shown.view().view3d.borrow().as_ref().unwrap().graphics.as_ref().unwrap().preview().current().warp,
+            Some(horizon::video::WarpMode::Horizon)
+        );
         press(&mut shown, Key::Escape);
         assert!(!shown.view().view3d.borrow().as_ref().unwrap().graphics.as_ref().unwrap().is_open());
         assert_eq!(settings(&shown).threshold_px, initial.threshold_px);

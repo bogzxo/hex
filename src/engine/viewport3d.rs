@@ -1012,6 +1012,7 @@ pub(super) struct Viewport3D {
     /// Resolved values, including the overrides chosen in the light menu.
     lighting: [bool; 4],
     graphics: Option<Box<GraphicsWindow3D>>,
+    correcting_view: bool,
     /// How far down the plates reach, whose menus and panels are below them.
     top: f32,
     more_tools: Vec<(String, Hit)>,
@@ -1038,6 +1039,24 @@ pub(super) struct Viewport3D {
 const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
+    /// Read the active preset before the first scene draw. Loading preferences
+    /// here keeps offscreen thumbnails and asset imports independent of them.
+    fn renderer_settings(&mut self) -> &mut GraphicsWindow3D {
+        self.graphics.get_or_insert_with(|| {
+            let mut menu = GraphicsWindow3D::for_game("Hex").unwrap_or_else(|why| {
+                eprintln!("Viewport graphics settings apply to this session only. {why}");
+                GraphicsWindow3D::default()
+            }).in_editor();
+            if self.stage.quality == Quality3D::Auto && self.stage.by_hand == Default::default() {
+                self.stage.quality = menu.applied().selected;
+                self.stage.by_hand = menu.applied().current().graphics;
+            } else {
+                menu.sync_view(self.stage.quality, self.stage.by_hand);
+            }
+            Box::new(menu)
+        })
+    }
+
     pub(super) fn landscape_owner(&self, document: &Document) -> Option<PathBuf> {
         self.scene.landscape_edits.as_ref()?.owner().filter(|owner| owner != &document.path)
     }
@@ -1087,6 +1106,7 @@ impl Viewport3D {
             own_detail: false,
             lighting: [false; 4],
             graphics: None,
+            correcting_view: false,
             top: plates::BELOW,
             more_tools: Vec::new(),
             more_looks: Vec::new(),
@@ -1390,6 +1410,20 @@ impl Viewport3D {
         tool_lines::present(&mut self.scene.world, guides);
         let field = self.field_preview(document).and_then(|field| field.take(self, document));
         self.stage.draw(&self.scene.world, area, &[], card, frame);
+        self.correcting_view = false;
+        #[cfg(any(windows, target_os = "macos"))]
+        if game.is_none() && self.stage.looks_around()
+            && let Some(window) = self.graphics.as_ref().filter(|w| !w.is_open())
+            && let profile = window.applied().current()
+            && profile.warp == Some(horizon::video::WarpMode::Horizon)
+        {
+            let limit = profile.warp_limit_mdeg.map_or_else(
+                || horizon::video::LateLook::default().maximum_degrees,
+                |mdeg| mdeg as f32 * 0.001,
+            );
+            self.stage.late_look(frame, limit);
+            self.correcting_view = frame.late_view.is_some();
+        }
         if let Some(field) = field {
             field.restore(&mut self.scene.world);
         }
@@ -2114,7 +2148,9 @@ impl EngineWorkspaceView {
         let pointer = self.hover.filter(|point| {
             area.contains(*point) && !is_covered(hits, *point) && !view.panels.iter().any(|panel| panel.contains(*point))
         });
-        {
+        // The cursor moves independently of the scene during late look.
+        // Avoid drawing handles anchored to the uncorrected camera.
+        if !view.correcting_view {
             let (sight, mut over) = (view.stage.sight(area), self.over_scene.borrow_mut());
             self.lay_over_scene(&mut over, ctx.theme, view, &sight, &rows, pointer);
             over.lay(ctx.font, area);
@@ -2169,8 +2205,9 @@ impl EngineWorkspaceView {
 
     /// Each window uses the capabilities of the device it actually draws on.
     pub(crate) fn graphics_support(&self, support: Option<&GraphicsSupport3D>) {
-        if let Some(window) = self.view3d.borrow_mut().as_mut().and_then(|v| v.graphics.as_mut())
-            && let Some(support) = support
+        if let Some(support) = support
+            && let Some(view) = self.view3d.borrow_mut().as_mut()
+            && let window = view.renderer_settings()
             && window.support() != support
         {
             window.set_support(support.clone());
@@ -2295,19 +2332,9 @@ impl EngineWorkspaceView {
             Chip::Freeze => view.stage.frozen = !view.stage.frozen,
             Chip::Culls(which) => view.stage.culls[which] = !view.stage.culls[which],
             Chip::GraphicsSettings => {
-                let window = view.graphics.get_or_insert_with(|| {
-                    let menu = GraphicsWindow3D::for_game("Hex").unwrap_or_else(|why| {
-                        eprintln!("Viewport graphics settings apply to this session only. {why}");
-                        GraphicsWindow3D::default()
-                    });
-                    Box::new(menu.in_editor())
-                });
-                if view.stage.quality == Quality3D::Auto && view.stage.by_hand == Default::default() {
-                    view.stage.quality = window.applied().selected;
-                    view.stage.by_hand = window.applied().current().graphics;
-                } else {
-                    window.sync_view(view.stage.quality, view.stage.by_hand);
-                }
+                view.renderer_settings();
+                let window = view.graphics.as_mut().unwrap();
+                window.sync_view(view.stage.quality, view.stage.by_hand);
                 window.open();
             }
             Chip::Quality(quality) => {
