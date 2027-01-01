@@ -113,7 +113,7 @@ impl Viewport3D {
 fn numbers(view: &Viewport3D) -> Plate {
     let (stats, plate) = (&view.stats, Plate::new(PlateCorner::BottomLeft));
     let mut plate = plate;
-    if view.lighting[1] || view.lighting[2] {
+    if view.lighting[1..].contains(&true) {
         use horizon::render3d::RayStatus3D;
         let rays = &stats.rays;
         let state = match rays.status {
@@ -122,21 +122,19 @@ fn numbers(view: &Viewport3D) -> Plate {
             RayStatus3D::Loading => format!("{}   Loading ray geometry   {} pending", rays.backend, rays.pending),
             RayStatus3D::NoGeometry => format!("{}   No opaque ray casters in range", rays.backend),
             RayStatus3D::Ready | RayStatus3D::Limited => {
-                let effect = match (rays.sun_shadows, rays.rtxgi) {
-                    (true, true) => "Sun shadows + RTXGI",
-                    (true, false) => "Sun shadows",
-                    (false, true) => "RTXGI",
-                    _ => "No active ray effects",
-                };
+                let effects = [(rays.sun_shadows, "Sun shadows"), (rays.rtxgi, "RTXGI"), (rays.reflections, "Reflections")];
+                let active = effects.into_iter().filter_map(|(on, name)| on.then_some(name)).collect::<Vec<_>>();
+                let effect = if active.is_empty() { "No active ray effects".to_owned() } else { active.join(" + ") };
                 let limited = if rays.skipped > 0 { format!("   {} skipped", rays.skipped) } else { String::new() };
                 format!("{}   {effect}{limited}", rays.backend)
             }
         };
         plate = plate.line(state);
         if let Some(why) = rays.gi_fallback { plate = plate.line(why.to_owned()); }
+        if let Some(why) = rays.reflection_fallback { plate = plate.line(why.to_owned()); }
         if view.counts && rays.meshes > 0 {
             plate = plate.line(format!("Ray scene   {} meshes   {} instances   {} triangles   {:.1} MiB",
-                rays.meshes, rays.instances, short(rays.triangles.min(u32::MAX as u64) as u32), rays.bytes as f64 / 1048576.0));
+                rays.meshes, rays.instances, short(rays.triangles.min(u32::MAX as u64) as u32), (rays.bytes + rays.hit_bytes) as f64 / 1048576.0));
             plate = plate.line(format!("{} scene builds   {} refits", rays.rebuilds, rays.refits));
             if rays.rtxgi {
                 plate = plate.line(format!("RTXGI   {} cells   {} samples   {:.1} MiB", short(rays.gi_entries),
@@ -323,6 +321,7 @@ impl EngineWorkspaceView {
         for (name, chip) in [
             ("Contact Shadows", Chip::ContactShadows),
             ("Ray-Traced Sun Shadows", Chip::RayShadows),
+            ("Ray-Traced Reflections", Chip::RayReflections),
             ("RTXGI", Chip::RtxGi),
             ("Use Scene Effects", Chip::SceneEffects),
         ] {
@@ -387,10 +386,11 @@ impl EngineWorkspaceView {
             Chip::ContactShadows => Some(view.lighting[0]),
             Chip::RayShadows => Some(view.lighting[1]),
             Chip::RtxGi => Some(view.lighting[2]),
+            Chip::RayReflections => Some(view.lighting[3]),
             Chip::SceneEffects => {
                 use horizon::components3d::Switch3D::Auto;
                 let own = &stage.by_hand;
-                Some([own.contact_shadows, own.ray_shadows, own.rtxgi] == [Auto; 3])
+                Some([own.contact_shadows, own.ray_shadows, own.rtxgi, own.ray_reflections] == [Auto; 4])
             }
             Chip::Flat => Some(stage.camera.is_orthographic),
             _ => None,
@@ -679,7 +679,7 @@ mod tests {
     fn light_effects_preview_together_and_restore_the_scene_values() {
         let mut shown = shown();
         let original = settings(&shown);
-        for option in [Chip::ContactShadows, Chip::RayShadows, Chip::RtxGi] {
+        for option in [Chip::ContactShadows, Chip::RayShadows, Chip::RtxGi, Chip::RayReflections] {
             click(&mut shown, Chip::Lights);
             click(&mut shown, option);
             // The UI-only test frame does not extract a render world. Draw
@@ -688,7 +688,7 @@ mod tests {
             assert_eq!(shown.view().is_ticked_3d(option), Some(true), "{option:?}");
         }
         let chosen = settings(&shown);
-        assert!(chosen.contact_shadows && chosen.rays.sun_shadows && chosen.rays.rtxgi);
+        assert!(chosen.contact_shadows && chosen.rays.sun_shadows && chosen.rays.rtxgi && chosen.rays.reflections && chosen.reflections);
         click(&mut shown, Chip::Lights);
         click(&mut shown, Chip::SceneEffects);
         assert_eq!(settings(&shown), original);
