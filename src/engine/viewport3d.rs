@@ -124,6 +124,10 @@ pub(super) enum Chip {
     /// The menu of the light to work in, and one entry of it.
     Lights,
     Light(Light),
+    ContactShadows,
+    RayShadows,
+    RtxGi,
+    SceneEffects,
     /// The menu of what to show in place of the finished picture, and one entry of it.
     Views,
     View(DebugView),
@@ -1002,6 +1006,8 @@ pub(super) struct Viewport3D {
     /// game shows the same.
     detail: Detail,
     own_detail: bool,
+    /// Resolved values, including the overrides chosen in the light menu.
+    lighting: [bool; 3],
     /// How far down the plates reach, whose menus and panels are below them.
     top: f32,
     more_tools: Vec<(String, Hit)>,
@@ -1075,6 +1081,7 @@ impl Viewport3D {
             lit: (vec![], None),
             detail: Detail::default(),
             own_detail: false,
+            lighting: [false; 3],
             top: plates::BELOW,
             more_tools: Vec::new(),
             more_looks: Vec::new(),
@@ -1391,6 +1398,10 @@ impl Viewport3D {
         {
             self.sorted = Some(Instant::now());
             self.library.meshes.nearest_first(&self.scene.world, shown.camera.position);
+        }
+        if let Some(view) = shown {
+            let settings = &view.settings;
+            self.lighting = [settings.contact_shadows, settings.rays.sun_shadows, settings.rays.rtxgi];
         }
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
@@ -2212,6 +2223,18 @@ impl EngineWorkspaceView {
             }
             Chip::SavedView(_) | Chip::SaveView(_) => {}
             Chip::Light(light) => view.scene.set_light(light),
+            Chip::ContactShadows | Chip::RayShadows | Chip::RtxGi | Chip::SceneEffects => {
+                use horizon::components3d::Switch3D::{Auto, Off, On};
+                let switch = |enabled| if enabled { Off } else { On };
+                let settings = &mut view.stage.by_hand;
+                match chip {
+                    Chip::ContactShadows => settings.contact_shadows = switch(view.lighting[0]),
+                    Chip::RayShadows => settings.ray_shadows = switch(view.lighting[1]),
+                    Chip::RtxGi => settings.rtxgi = switch(view.lighting[2]),
+                    _ => (settings.contact_shadows, settings.ray_shadows, settings.rtxgi) = (Auto, Auto, Auto),
+                }
+                view.stage.extractor.cut();
+            }
             Chip::View(shown) => view.stage.debug = shown,
             Chip::Freeze => view.stage.frozen = !view.stage.frozen,
             Chip::Culls(which) => view.stage.culls[which] = !view.stage.culls[which],

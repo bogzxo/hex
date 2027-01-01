@@ -112,6 +112,34 @@ impl Viewport3D {
 /// How much is drawn, and all that the renderer counts while that is on.
 fn numbers(view: &Viewport3D) -> Plate {
     let (stats, plate) = (&view.stats, Plate::new(PlateCorner::BottomLeft));
+    let mut plate = plate;
+    if view.lighting[1] || view.lighting[2] {
+        use horizon::render3d::RayStatus3D;
+        let rays = &stats.rays;
+        let state = match rays.status {
+            RayStatus3D::Off => "Waiting for the renderer".to_owned(),
+            RayStatus3D::Unsupported => "Ray tracing unavailable on this device".to_owned(),
+            RayStatus3D::Loading => format!("{}   Loading ray geometry   {} pending", rays.backend, rays.pending),
+            RayStatus3D::NoGeometry => format!("{}   No opaque ray casters in range", rays.backend),
+            RayStatus3D::Ready | RayStatus3D::Limited => {
+                let effect = match (rays.sun_shadows, rays.rtxgi) {
+                    (true, true) => "Sun shadows + RTXGI",
+                    (true, false) => "Sun shadows",
+                    (false, true) => "RTXGI",
+                    _ => "No active ray effects",
+                };
+                let limited = if rays.skipped > 0 { format!("   {} skipped", rays.skipped) } else { String::new() };
+                format!("{}   {effect}{limited}", rays.backend)
+            }
+        };
+        plate = plate.line(state);
+        if let Some(why) = rays.gi_fallback { plate = plate.line(why.to_owned()); }
+        if view.counts && rays.meshes > 0 {
+            plate = plate.line(format!("Ray scene   {} meshes   {} instances   {} triangles   {:.1} MiB",
+                rays.meshes, rays.instances, short(rays.triangles.min(u32::MAX as u64) as u32), rays.bytes as f64 / 1048576.0));
+            plate = plate.line(format!("{} scene builds   {} refits", rays.rebuilds, rays.refits));
+        }
+    }
     let taken: f32 = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
     let time = if taken > 0.0 { format!("    {taken:.1} ms") } else { String::new() };
     if !view.counts {
@@ -283,7 +311,17 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn light_menu(&self) -> Vec<(String, Hit)> {
-        LIGHTS.map(|(light, name)| (name.to_owned(), Hit::View3D(Chip::Light(light)))).into()
+        let mut entries = LIGHTS.map(|(light, name)| (name.to_owned(), Hit::View3D(Chip::Light(light)))).to_vec();
+        entries.push(heading("This Viewport Only"));
+        for (name, chip) in [
+            ("Contact Shadows", Chip::ContactShadows),
+            ("Ray-Traced Sun Shadows", Chip::RayShadows),
+            ("RTXGI", Chip::RtxGi),
+            ("Use Scene Effects", Chip::SceneEffects),
+        ] {
+            entries.push((name.to_owned(), Hit::View3D(chip)));
+        }
+        entries
     }
 
     pub(in crate::engine) fn camera_menu(&self) -> Vec<(String, Hit)> {
@@ -339,6 +377,14 @@ impl EngineWorkspaceView {
             Chip::Navigation => Some(view.navigation.shows),
             Chip::NavigationPath => Some(view.navigation.tests_path),
             Chip::Light(light) => Some(view.scene.light() == light),
+            Chip::ContactShadows => Some(view.lighting[0]),
+            Chip::RayShadows => Some(view.lighting[1]),
+            Chip::RtxGi => Some(view.lighting[2]),
+            Chip::SceneEffects => {
+                use horizon::components3d::Switch3D::Auto;
+                let own = &stage.by_hand;
+                Some([own.contact_shadows, own.ray_shadows, own.rtxgi] == [Auto; 3])
+            }
             Chip::Flat => Some(stage.camera.is_orthographic),
             _ => None,
         }
@@ -620,6 +666,25 @@ mod tests {
         assert_eq!((problem.line, problem.column, problem.length, problem.is_error()), (2, 25, 14, true));
         assert!(problem.message.contains("figure.groom: ") && problem.message.contains("version 1") && problem.message.contains("a new 3D project"), "{}", problem.message);
         assert!(std::fs::read(folder.path().join("figure.groom")).unwrap() == old, "the file was changed");
+    }
+
+    #[test]
+    fn light_effects_preview_together_and_restore_the_scene_values() {
+        let mut shown = shown();
+        let original = settings(&shown);
+        for option in [Chip::ContactShadows, Chip::RayShadows, Chip::RtxGi] {
+            click(&mut shown, Chip::Lights);
+            click(&mut shown, option);
+            // The UI-only test frame does not extract a render world. Draw
+            // the next view just as the editor does before reading its state.
+            settings(&shown);
+            assert_eq!(shown.view().is_ticked_3d(option), Some(true), "{option:?}");
+        }
+        let chosen = settings(&shown);
+        assert!(chosen.contact_shadows && chosen.rays.sun_shadows && chosen.rays.rtxgi);
+        click(&mut shown, Chip::Lights);
+        click(&mut shown, Chip::SceneEffects);
+        assert_eq!(settings(&shown), original);
     }
 
     #[test]
