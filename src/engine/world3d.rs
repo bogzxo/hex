@@ -845,6 +845,14 @@ impl DocumentWorld3D {
         if let Some(sky) = self.world.get_mut::<Environment3D>(self.sky) {
             *sky = Environment3D {
                 quality: own.quality,
+                shadows: own.shadows,
+                textures: own.textures,
+                foliage: own.foliage,
+                foliage_amount: own.foliage_amount,
+                upscaling: own.upscaling,
+                ray_reconstruction: own.ray_reconstruction,
+                dlss_model: own.dlss_model,
+                ray_model: own.ray_model,
                 ambient_occlusion: own.ambient_occlusion,
                 contact_shadows: own.contact_shadows,
                 ray_shadows: own.ray_shadows,
