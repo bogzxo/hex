@@ -1,6 +1,15 @@
 namespace Bistro;
 
 @scene(scenes.Bistro, limit: 60s)
+test "the visitor starts on the street without a falling animation" {
+    let visitor = scene.Player;
+    let start = visitor.position;
+    await 100ms;
+    assert visitor.body.on_floor();
+    assert abs(visitor.position.y - start.y) < 0.015;
+}
+
+@scene(scenes.Bistro, limit: 60s)
 test "the double doors open to a running visitor and the glass travels with them" {
     let visitor = scene.Player;
     visitor.position = vec3(-4.29, 0.6, 0.85);

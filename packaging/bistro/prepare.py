@@ -116,6 +116,12 @@ def prepare(source, target):
         staged = Path(folder) / "bistro"
         shutil.copytree(source, staged)
         install_doors(source, staged)
+        scene = staged / "scenes/Bistro.scene.hor"
+        # The capsule comes to rest at y=0.153 on the wet cobblestones.
+        # Give it a few millimetres of clearance without starting a fall.
+        replace_once(scene, "position: (6.9, 0.6, 9.1)", "position: (6.9, 0.157, 9.1)")
+        replace_once(scene, "        gi: { mode: sky },",
+                     "        gi: { mode: sky },\n        contact_shadows: on,\n        ray_reflections: on,")
         staged.rename(target)
 
 
@@ -163,7 +169,9 @@ def install_doors(source, target):
     replace_once(target / "scenes/Bistro.scene.hor", room_instance, room_instance +
                  "\nentity Entrance: prefabs.entrance { position: (-0.669, 0.321, -0.839) }")
     replace_once(target / "README.md", "# Bistro\n",
-                 "# Bistro\n\nApproach the double doors under the awning to enter the café. They open in both directions.\n")
+                 "# Bistro\n\nApproach the double doors under the awning to enter the café. They open in both directions.\n\n"
+                 "Press F2 in the player to compare reflections, local shadows and ambient occlusion under Ray tracing. "
+                 "The wet street uses ray-traced reflections when supported and keeps screen reflections on other devices.\n")
     replace_once(target / "SOURCES.md", "## Street and restaurant\n",
                  "## Street and restaurant\n\n`models/entrance.*` splits the original front door at its seam into two hinged leaves. The original materials and breakable glazing are retained.\n")
 
