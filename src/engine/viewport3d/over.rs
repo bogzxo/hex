@@ -138,6 +138,10 @@ fn numbers(view: &Viewport3D) -> Plate {
             plate = plate.line(format!("Ray scene   {} meshes   {} instances   {} triangles   {:.1} MiB",
                 rays.meshes, rays.instances, short(rays.triangles.min(u32::MAX as u64) as u32), rays.bytes as f64 / 1048576.0));
             plate = plate.line(format!("{} scene builds   {} refits", rays.rebuilds, rays.refits));
+            if rays.rtxgi {
+                plate = plate.line(format!("RTXGI   {} cells   {} samples   {:.1} MiB", short(rays.gi_entries),
+                    short(rays.gi_queries.min(u32::MAX as u64) as u32), rays.gi_bytes as f64 / 1048576.0));
+            }
         }
     }
     let taken: f32 = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
