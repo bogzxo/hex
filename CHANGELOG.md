@@ -2,6 +2,23 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.5.0
+
+### Graphics on Mac
+
+- Hex, Play and exported games use Horizon's native Metal renderer. Browser exports keep WebGPU.
+- Open **Quality → Viewport Renderer** to change the editor's presets independently of the game. The **Camera** tab includes optional late mouse look while you hold the right mouse button.
+- Press **F2** in a game to preview and save graphics settings for each preset. Unavailable settings explain which features the device needs.
+- Choose MetalFX spatial, temporal or denoised upscaling when supported. Experimental frame interpolation uses two consecutive game frames and a separate HUD on compatible devices with macOS 26 or later. It starts off.
+- Use Bend contact shadows for foliage. Ray-traced reflections, local and directional shadows, and ambient occlusion require hardware support. Screen reflections, shadow maps and light probes remain available.
+- The player now limits lighting work when presentation falls behind. This reduces stutter around the last pickup and gate in the sample project. Changes in light can take longer to settle on a busy GPU.
+
+### Worlds and samples
+
+- Streaming terrain keeps its contact with the player as tiles change. The renderer prepares large forest buffers in the background and stabilizes fog history as the frame rate changes.
+- Roofs shelter interiors from rain and outdoor mist. The updated Bistro project starts on the cobblestones and has working double doors with breakable panes. The camera follows the player through the entrance.
+- The Bistro and Forest projects are separate downloads for this Mac preview. Existing projects keep their own scenes and assets.
+
 ## HexRS 5.2.2
 
 ### Projects and exports

@@ -1202,7 +1202,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hexrs-setup"
-version = "5.2.2"
+version = "5.5.0"
 dependencies = [
  "aho-corasick",
  "ctrlc",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "hexrs-setup-window"
-version = "5.2.2"
+version = "5.5.0"
 dependencies = [
  "hexrs-setup",
  "horizon",
@@ -2371,6 +2371,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
